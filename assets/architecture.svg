@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="RigLock 3-layer architecture">
+  <defs>
+    <style>
+      .bg { fill: #1C1C1E; }
+      .panel { fill: #242426; stroke: #3A3A3C; stroke-width: 1.5; rx: 12; }
+      .card { fill: #2C2C2E; stroke: #3A3A3C; stroke-width: 1; rx: 8; }
+      .card-blue { fill: #1B2738; stroke: #0A84FF; stroke-width: 1.25; rx: 8; }
+      .card-green { fill: #182C20; stroke: #30D158; stroke-width: 1.25; rx: 8; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #F5F5F7; }
+      .layer-label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #0A84FF; }
+      .layer-label-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #30D158; }
+      .text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #F5F5F7; }
+      .sub { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: #98989D; }
+      .sub-light { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: #D1D1D6; }
+      .arrow { stroke: #636366; stroke-width: 1.5; fill: none; }
+      .arrow-blue { stroke: #0A84FF; stroke-width: 1.5; fill: none; }
+      .arrow-green { stroke: #30D158; stroke-width: 1.5; fill: none; }
+    </style>
+    <marker id="m-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#636366"/>
+    </marker>
+    <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#0A84FF"/>
+    </marker>
+    <marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#30D158"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="960" height="540" rx="14"/>
+
+  <!-- Layer 1: Universal Hosts -->
+  <rect class="panel" x="28" y="24" width="904" height="122" rx="12"/>
+  <text class="layer-label" x="48" y="48">LAYER 1 · UNIVERSAL HOSTS &amp; ADAPTERS</text>
+
+  <rect class="card" x="48" y="64" width="164" height="64" rx="8"/>
+  <text class="text" x="62" y="88">xAI Grok / Codex / Pi</text>
+  <text class="sub" x="62" y="108">AGENTS.md</text>
+
+  <rect class="card" x="224" y="64" width="164" height="64" rx="8"/>
+  <text class="text" x="238" y="88">Orca</text>
+  <text class="sub" x="238" y="108">SOUL.md + dept/</text>
+
+  <rect class="card" x="400" y="64" width="164" height="64" rx="8"/>
+  <text class="text" x="414" y="88">Claude Code</text>
+  <text class="sub" x="414" y="108">CLAUDE.md + .claude/</text>
+
+  <rect class="card" x="576" y="64" width="164" height="64" rx="8"/>
+  <text class="text" x="590" y="88">Cursor</text>
+  <text class="sub" x="590" y="108">.cursor/rules/</text>
+
+  <rect class="card" x="752" y="64" width="160" height="64" rx="8"/>
+  <text class="text" x="766" y="88">Generic / Gemini</text>
+  <text class="sub" x="766" y="108">AGENTS.md + .riglock/</text>
+
+  <!-- Connector Layer 1 -> Layer 2 -->
+  <line class="arrow-blue" x1="480" y1="146" x2="480" y2="174" marker-end="url(#m-blue)"/>
+
+  <!-- Layer 2: Tier Routing & Cold-Start Blind Verification -->
+  <rect class="panel" x="28" y="178" width="904" height="156" rx="12"/>
+  <text class="layer-label" x="48" y="202">LAYER 2 · DETERMINISTIC TIER ROUTING &amp; COLD-START BLIND VERIFICATION</text>
+
+  <rect class="card-blue" x="48" y="218" width="276" height="98" rx="8"/>
+  <text class="text" x="64" y="242">8-Tier Degradation Solver</text>
+  <text class="sub-light" x="64" y="264">3+ providers → full-heterogeneous</text>
+  <text class="sub-light" x="64" y="282">2 providers  → dual-vendor</text>
+  <text class="sub-light" x="64" y="300">1 / 0        → single / gate-only</text>
+
+  <line class="arrow-blue" x1="324" y1="267" x2="354" y2="267" marker-end="url(#m-blue)"/>
+
+  <rect class="card" x="358" y="218" width="276" height="98" rx="8"/>
+  <text class="text" x="374" y="242">Author vs Verifier Isolation</text>
+  <text class="sub-light" x="374" y="264">TIER_BUILD / CORE (isolated wt)</text>
+  <text class="sub-light" x="374" y="282">TIER_VERIFY / AUDIT (cold-start)</text>
+  <text class="sub" x="374" y="300">author_dispatch_id != verifier_id</text>
+
+  <line class="arrow-green" x1="634" y1="267" x2="664" y2="267" marker-end="url(#m-green)"/>
+
+  <rect class="card-green" x="668" y="218" width="244" height="98" rx="8"/>
+  <text class="text" x="684" y="242">HMAC Trust Boundary</text>
+  <text class="sub-light" x="684" y="264">HMAC-SHA256 dispatch receipt</text>
+  <text class="sub" x="684" y="282">~/.riglock_secrets/ (0600)</text>
+  <text class="sub" x="684" y="300">Fail-closed if inside any repo</text>
+
+  <!-- Connector Layer 2 -> Layer 3 -->
+  <line class="arrow-green" x1="480" y1="334" x2="480" y2="362" marker-end="url(#m-green)"/>
+
+  <!-- Layer 3: 0-Token Git Guardrails & Optional BiteLock Rust Spine -->
+  <rect class="panel" x="28" y="366" width="904" height="148" rx="12"/>
+  <text class="layer-label-green" x="48" y="390">LAYER 3 · 0-TOKEN GIT GUARDRAILS &amp; OPTIONAL BITELOCK RUST SPINE</text>
+
+  <rect class="card" x="48" y="406" width="276" height="90" rx="8"/>
+  <text class="text" x="64" y="430">Non-Invasive Hook Chain</text>
+  <text class="sub-light" x="64" y="452">git rev-parse --git-path hooks</text>
+  <text class="sub" x="64" y="470">Preserves .husky &amp; worktrees</text>
+  <text class="sub" x="64" y="486">Restores exact bytes on uninstall</text>
+
+  <line class="arrow" x1="324" y1="451" x2="354" y2="451" marker-end="url(#m-gray)"/>
+
+  <rect class="card-green" x="358" y="406" width="276" height="90" rx="8"/>
+  <text class="text" x="374" y="430">0-Token Staged Gate</text>
+  <text class="sub-light" x="374" y="452">AST · SIMPLICITY_* · anti-gaming</text>
+  <text class="sub-light" x="374" y="470">Strike-1 local repair → Strike-2/3</text>
+  <text class="sub" x="374" y="486">0 LLM tokens on pass/fail</text>
+
+  <line class="arrow" x1="634" y1="451" x2="664" y2="451" marker-end="url(#m-gray)"/>
+
+  <rect class="card" x="668" y="406" width="244" height="90" rx="8"/>
+  <text class="text" x="684" y="430">GateSpine (--spine auto)</text>
+  <text class="sub-light" x="684" y="452">PythonSpine (default 0-dep)</text>
+  <text class="sub-light" x="684" y="470">BiteLock Rust binary (optional)</text>
+  <text class="sub" x="684" y="486">Strict fail-closed fallback</text>
+</svg>

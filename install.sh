@@ -4,7 +4,7 @@
 set -eu
 
 RIGLOCK_VERSION="${RIGLOCK_VERSION:-v0.1.0}"
-RIGLOCK_REPO="${RIGLOCK_REPO:-https://github.com/riglock/riglock}"
+RIGLOCK_REPO="${RIGLOCK_REPO:-https://github.com/Wilson1030/riglock}"
 RIGLOCK_INSTALL_DIR="${RIGLOCK_INSTALL_DIR:-$HOME/.riglock/app}"
 
 find_python() {

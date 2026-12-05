@@ -7,7 +7,7 @@
 $ErrorActionPreference = "Stop"
 
 $RigLockVersion = if ($env:RIGLOCK_VERSION) { $env:RIGLOCK_VERSION } else { "v0.1.0" }
-$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { "https://github.com/riglock/riglock" }
+$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { "https://github.com/Wilson1030/riglock" }
 $InstallDir = if ($env:RIGLOCK_INSTALL_DIR) { $env:RIGLOCK_INSTALL_DIR } else { Join-Path $HOME ".riglock\app" }
 
 function Find-Python {

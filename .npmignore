@@ -2,6 +2,8 @@
 **/*.pyc
 **/*.pyo
 tests/
+assets/
+docs/
 .env*
 dist-release/
 .riglock_secrets/

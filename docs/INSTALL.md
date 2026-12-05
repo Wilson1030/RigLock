@@ -1,0 +1,109 @@
+# Installing RigLock
+
+RigLock requires **Python 3.10+** and **Git**. Node.js 18+ is optional: when present, `npx riglock init` launches the `@clack/prompts` interactive TUI; when absent, the installers and `init.py` launch the zero-dependency Python ANSI wizard with identical flags and output.
+
+## Windows (PowerShell 5.1 & PowerShell 7+)
+
+Run the one-line installer in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/riglock/main/install.ps1 | iex"
+```
+
+What it does:
+1. Downloads `riglock-v0.1.0.zip` from GitHub Releases (or clones the repository if Git is available and the archive is unreachable).
+2. Stages into a temporary directory and refuses to overwrite any existing directory at `%USERPROFILE%\.riglock\app` unless it carries the `.riglock-managed-install` marker.
+3. Launches the Node TUI if `node` and `node_modules` are present, otherwise runs `python -B init.py` (supporting `python`, `python3`, and `py -3`).
+
+Override the install path or version with environment variables:
+
+```powershell
+$env:RIGLOCK_INSTALL_DIR = "$HOME\.riglock\app"
+$env:RIGLOCK_VERSION = "v0.1.0"
+```
+
+## macOS & Linux
+
+Run the POSIX shell installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh | sh
+```
+
+The script checks `python3` and `python` for version 3.10+, stages into `mktemp -d`, verifies `.riglock-managed-install` before replacing `$HOME/.riglock/app`, and starts the setup wizard.
+
+## Node.js TUI vs Zero-Dependency Python Archive
+
+| Method | Runtime Needed | Interactive UI | Best For |
+| :--- | :--- | :--- | :--- |
+| `npx riglock init` | Node.js 18+ & Python 3.10+ | `@clack/prompts` TUI | Repos already using Node/npm |
+| Release `.tar.gz` / `.zip` | Python 3.10+ & Git | Python ANSI wizard | Air-gapped or Node-free machines |
+| `git clone` + `python3 -B init.py` | Python 3.10+ & Git | Python ANSI wizard | Local hacking or custom builds |
+
+To preview without writing any files:
+
+```sh
+npx riglock init --yes --dry-run
+# or
+python3 -B init.py --yes --dry-run
+```
+
+## Configuring 1, 2, or 3+ Subscriptions
+
+RigLock detects CLI tools and provider environment variable presence without reading key values. You can also pass `--preset` in non-interactive runs:
+
+- **3+ providers (`--preset auto`):** Enables `full-heterogeneous` mode. Heavy build/core tiers, verify/audit tiers, and light/recon tiers are assigned to distinct vendors.
+- **2 providers (`--preset dual`):** Enables `dual-vendor` mode. Keeps cross-vendor blind audit between author and verifier while sharing light/recon capacity.
+- **1 provider (`--preset single`):** Enables `single-vendor` mode. Preserves cold-start isolation (`author_dispatch_id != verifier_dispatch_id`).
+- **0 providers (`--preset gate-only`):** Disables LLM routing and enforces only the 0-token deterministic Git pre-commit gates.
+
+To switch providers, host, or cost profile (`lean`, `balanced`, `full`) later:
+
+```sh
+riglock reconfigure
+```
+
+## Coexisting with Husky & Existing Pre-Commit Hooks
+
+RigLock resolves the active hook directory via `git rev-parse --git-path hooks`. This respects `core.hooksPath` (such as `.husky/_` or `.husky`) as well as linked Git worktrees.
+
+When an existing `pre-commit` hook is found:
+1. RigLock copies its exact bytes and POSIX file mode to `pre-commit.riglock.orig` and records metadata in `pre-commit.riglock.meta.json`.
+2. RigLock writes a POSIX wrapper that executes `pre-commit.riglock.orig` first (supporting shell scripts, Python hooks, and non-zero exits) and then runs `riglock pre-commit --spine auto`.
+3. Adding `.project/03_EVIDENCE/` to `.git/info/exclude` is tracked in `riglock-exclude.meta.json` so existing exclude rules are untouched.
+
+## Upgrading Without Losing Custom Mappings
+
+`riglock upgrade` updates rendered host templates and skills while preserving your `manifest.json` tier assignments:
+
+```sh
+riglock upgrade
+```
+
+Target directory and host are inferred automatically from `.riglock/install-state.json` (or `dept/install-state.json` for Orca). Pass `--force` only if you want to overwrite host instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/riglock.mdc`) that you edited manually.
+
+## Clean Uninstall
+
+```sh
+riglock uninstall
+```
+
+`uninstall` checks `install-state.json` and `pre-commit.riglock.meta.json`:
+- Restores `pre-commit.riglock.orig` byte-for-byte with its original file mode (or removes `pre-commit` if RigLock created it).
+- Removes only RigLock-added lines from `.git/info/exclude`.
+- In multi-worktree repositories, shared Git hooks and excludes are kept alive until the last RigLock-managed worktree uninstalls.
+- Removes only RigLock-owned files; user-created manifests and host files are left intact.
+
+## Troubleshooting
+
+Run the built-in health check first:
+
+```sh
+riglock doctor
+```
+
+Common checks and fixes:
+- **`python` fail:** Ensure Python 3.10+ is on `PATH` (`python3 --version` or `py -3 --version`).
+- **`hmac_key` fail (`UNSAFE_KEY_LOCATION`):** Your `RIGLOCK_HMAC_KEY_FILE` points inside a Git repository or `.git` directory. Unset it or move it outside any repo (default: `~/.riglock_secrets/coordinator_hmac.key`).
+- **`git_hook` warn:** Run `riglock init` inside the target Git repository, or pass `--target-dir /path/to/repo`.
+- **BiteLock spine (`--spine bitelock`):** If you enforce `--spine bitelock` explicitly, make sure `bitelock` is on `PATH` and `.project/RISK_POLICY.json` and a current `.project/.verified_receipt.json` exist. Otherwise, keep the default `--spine auto`.
