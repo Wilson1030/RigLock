@@ -1,0 +1,28 @@
+---
+name: deep-trace
+description: Trace cross-module call chains, shared state, and side effects before modifying core/high-risk code.
+---
+
+# Deep Trace
+
+Mount this skill before editing `TIER_CORE` or `high` risk-tier modules when call chains span multiple files.
+
+## 1. 0-Token Slice & Reverse Caller Scan
+1. Generate the bounded feature slice (includes AST entrypoints and external reverse callers):
+   ```sh
+   python "{{HARNESS_DIR}}/context_slice.py" --repo "<repo>" --feature "<id>" --max-lines 200
+   ```
+2. Record every external caller listed under `## Reverse Callers (0-Token AST Scan)`.
+
+## 2. Targeted Call-Chain Walk
+1. Read only the relevant symbol ranges (never whole unrelated files) at each hop:
+   - Entrypoint -> internal helpers -> state/DB/IO sinks.
+   - External callers -> how arguments are constructed and return values/exceptions are handled.
+2. Identify shared locks, global/module state mutations, transaction boundaries, and schema assumptions.
+
+## 3. Output Before Editing
+Document in your working notes or `02_PROGRESS.md`:
+- **Call Graph**: `caller -> entrypoint -> sink` (file:line).
+- **State & Locks**: shared tables, files, or locks touched.
+- **Invariants to Preserve**: contracts that callers depend on.
+- **Blast Radius**: any file outside `owned_files` that would break if signatures change.

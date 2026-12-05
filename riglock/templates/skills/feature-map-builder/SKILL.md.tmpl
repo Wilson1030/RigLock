@@ -1,0 +1,32 @@
+---
+name: feature-map-builder
+description: Build, update, and validate `.project/FEATURE_MAP.json` (v1 schema) for 0-token surgical context slicing and parallel wave planning.
+---
+
+# Feature Map Builder
+
+Mount this skill when initializing or updating `.project/FEATURE_MAP.json` in a repository.
+
+## 1. Schema (`version: 1`)
+Each key under `"features"` is a `feature_id` object with:
+- `summary` (string, required): 1-line purpose of the feature/module.
+- `risk_tier` (`"fast" | "standard" | "high"`, required): blast-radius tier.
+- `owned_files` (list of POSIX relative paths, required): files owned exclusively by this feature.
+- `entrypoints` (list of `"path:symbol"` strings): primary functions/classes to slice via AST.
+- `fast_test_cmd` (string): targeted deterministic test command for this feature.
+- `prerequisites` (list of strings): setup/env preconditions.
+- `invariants` (list of strings): persistent boundary contracts that must never break.
+- `gotchas` (list of strings): known pitfalls or ordering constraints.
+- `shared_locks` (list of strings): shared DBs, ports, or global state preventing parallel waves.
+
+## 2. Build & Validate
+1. Inspect the module layout and identify natural, non-overlapping feature boundaries.
+2. Write or update `.project/FEATURE_MAP.json` using relative POSIX paths (`/`).
+3. Validate with 0-token drift check:
+   ```sh
+   python "{{HARNESS_DIR}}/context_slice.py" --repo "<repo>" --validate-map
+   ```
+4. Confirm `{"status":"pass","violations":[]}` (exit `0`) and test a slice:
+   ```sh
+   python "{{HARNESS_DIR}}/context_slice.py" --repo "<repo>" --feature "<id>" --max-lines 200
+   ```

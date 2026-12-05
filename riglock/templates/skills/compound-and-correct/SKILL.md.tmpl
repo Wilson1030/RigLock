@@ -1,0 +1,22 @@
+---
+name: compound-and-correct
+description: >-
+  Harden repeated mistakes, user corrections, and project closeout lessons into
+  harnesses, skills, or MEMORY.md, then prune superseded memory.
+---
+
+# Compound & Hardening
+
+## Hardening Priority (Strict Order)
+1. **0-Token Automated Script (`{{HARNESS_DIR}}`)**: If the mistake can be caught by lint, typecheck, regex, schema check, or unit test, add a deterministic check that prints an actionable fix hint to `stderr`.
+2. **Hard Validation Rule**: Add a concise check item to verification rubrics.
+3. **Skill Update**: Add 1-3 lines under `Gotchas` in the relevant skill file (keep `SKILL.md` <= 150 lines).
+4. **`MEMORY.md` Entry (Last Resort)**: Record only durable user preferences or non-automatable constraints (keep `MEMORY.md` <= 150 lines).
+
+## Mandatory Pruning Rule
+- Whenever a rule is hardened into an automated script or repo CI, immediately delete its prose copy from `MEMORY.md`.
+- On project closeout: update `.project/02_PROGRESS.md` with final status + hardened items, and set the project status in `{{DEPT_DIR}}/PROJECTS.md` to `Delivered` or `Archived`.
+
+## Gotchas
+- Never turn a single accidental error into a global rule unless it is high-severity or repeated.
+- Record only `Root Cause -> Hardened Guardrail -> File Path`.

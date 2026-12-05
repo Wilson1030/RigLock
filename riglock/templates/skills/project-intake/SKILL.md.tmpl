@@ -1,0 +1,20 @@
+---
+name: project-intake
+description: >-
+  Align ambiguous project ideas, decide Fast-Path vs Standard Project, and initialize
+  `.project/00_PRD.md` (<= 1 page) and `.project/01_VERIFY_SPEC.md`.
+---
+
+# Project Intake & Alignment
+
+## Steps
+1. **Silent Context Lookup**: Read `{{DEPT_DIR}}/PROJECTS.md`, `MEMORY.md`, and relevant `VAULTS.md` entries before asking the user anything.
+2. **Mandatory Pre-Start Playback**: Before starting any project, restate the project's goal, core logic, workflow/causal chain, and boundaries to the user in {{USER_LANGUAGE}} so the user can confirm alignment.
+3. **Route Decision**:
+   - **Fast-Path** (bounded blast radius: no core logic/schema/public-API change, verifiable by a deterministic 0-token check): skip PRD and independent verifier after Pre-Start Playback confirmation.
+   - **Standard Project**: continue to Step 4.
+4. **One Packed Question Batch**: Ask all missing scope, constraint, deadline, and mode (`DOER` default vs `COACH`) questions in one concise message with recommended defaults.
+5. **Scaffold `.project/`**:
+   - `00_PRD.md` (**strictly <= 1 page**): Goal, Non-Goals, Mode (`DOER`/`COACH`), I/O Contract, Key Constraints.
+   - `01_VERIFY_SPEC.md`: Split into **Immutable Acceptance Baseline** and **Mutable Verification Scripts**.
+6. **Single Sign-Off Gate**: Present both files in <= 10 lines summary + paths, wait for user approval, then execute.

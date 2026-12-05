@@ -1,0 +1,25 @@
+---
+name: interrogate
+description: Adversarial review for high-risk code, designs, or plans. Tries to break the change; only findings proven by an actual command run survive. Report findings only—never apply fixes.
+---
+
+# Interrogate (Adversarial Run-Proven Review)
+
+Adversaries try to break a change or a design. A finding survives **only** when a real run proves it. Report the findings; do **not** apply fixes.
+
+## 1. Frame
+- Define the exact scope (user-specified target, Git branch diff from merge-base through working tree, or Changed Files list).
+- Restate the real intent in your own words from the PRD, prompt, commits, or spec.
+
+## 2. Adversarial Break
+- Try to break the change or design against its stated intent by running failing tests, edge-case repro scripts, or boundary probes against the real code.
+- Keep temporary repro scripts isolated (or clean them up after recording outputs) and never modify production files.
+- **Hard Filter**: Exclude style nits, naming opinions, or unproven claims.
+- For each candidate finding, record: Title, Exact command executed, Actual printed output, Expected output.
+
+## 3. Verify & Deduplicate
+- Re-run each candidate finding's command to confirm reproducibility.
+- Keep a finding **only** when actual output demonstrates failure AND violates stated intent.
+
+## 4. Output Format
+Write the report using 3 sections: **Intent**, **Verified Findings** (or `No verified findings.`), and **Dropped**.

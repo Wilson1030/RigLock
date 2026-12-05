@@ -1,0 +1,23 @@
+---
+name: laziness-refactor
+description: Refactor code for simplicity, shallow nesting, and zero duplication to pass `git_gate.py` AST simplicity gates.
+---
+
+# Laziness Refactor
+
+Mount this skill when `git_gate.py` flags `SIMPLICITY_*` violations or when simplifying verbose/duplicated code.
+
+## 1. Mechanical Thresholds (`RISK_POLICY.json` -> `simplicity`)
+Default 0-token AST gate limits for modified/added Python functions:
+- `max_function_lines`: `<= 60`
+- `max_nesting_depth`: `<= 4`
+- `max_cyclomatic_complexity`: `<= 10`
+- `loc_budget`: `<= 400` net LOC added per task
+- Zero unused imports (`SIMPLICITY_UNUSED_IMPORT`)
+
+## 2. Refactoring Rules
+1. **Extract Shared Helpers**: Never duplicate logic across two branches or functions; parameterize differences into one small helper or data table.
+2. **Flatten Nesting**: Use early returns and guard clauses to keep nesting shallow (`<= 4`).
+3. **Uniform Dispatch**: Replace long `if/elif` chains over types/modes/formats with a mapping or shared code path.
+4. **Delete Dead Code**: Remove unused imports, unreachable branches, and speculative flags.
+5. **Preserve Behavior**: Re-run the feature's `fast_test_cmd` and `git_gate.py` after refactoring; never weaken assertions.
