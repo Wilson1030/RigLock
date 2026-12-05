@@ -1,0 +1,736 @@
+"""Zero-dependency Python ANSI Wizard for RigLock (stdlib only, Python 3.10+)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from riglock import __version__
+from riglock.adapters import (
+    SUPPORTED_HOSTS,
+    chain_pre_commit_hook,
+    ensure_git_info_exclude,
+    install_host_adapter,
+)
+from riglock.detect import PROVIDER_BY_KEY, detect_environment
+from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
+from riglock.lifecycle import run_doctor
+from riglock.solver import COST_PROFILES, PROVIDER_CATALOG, PROVIDER_PRIORITY, TIERS, solve_tiers
+
+THEMES = ("blue", "purple")
+PRESETS = ("auto", "dual", "single", "gate-only")
+LANGUAGES: tuple[tuple[str, str], ...] = (
+    ("English", "English"),
+    ("Chinese (zh-CN)", "Chinese (zh-CN)"),
+    ("Follow user", "Follow user"),
+)
+
+PROVIDER_LABELS: dict[str, str] = {
+    "anthropic": "Anthropic (Claude / claude)",
+    "openai": "OpenAI (GPT / codex)",
+    "gemini": "Google (Gemini / gemini)",
+    "deepseek": "DeepSeek (pi / deepseek)",
+    "openrouter": "OpenRouter (opencode)",
+    "xai": "xAI (Grok / grok — external research)",
+}
+
+CLI_TO_PROVIDER: dict[str, str] = {
+    "claude": "anthropic",
+    "codex": "openai",
+    "gemini": "gemini",
+    "antigravity": "gemini",
+    "pi": "deepseek",
+    "opencode": "openrouter",
+    "grok": "xai",
+}
+
+HOST_LABELS: dict[str, str] = {
+    "orca": "Orca (SOUL.md + dept/ + skills)",
+    "claude-code": "Claude Code (CLAUDE.md + .claude/skills)",
+    "codex": "Codex CLI (AGENTS.md + .agents/skills)",
+    "cursor": "Cursor (.cursor/rules/riglock.mdc)",
+    "generic": "Generic (AGENTS.md)",
+}
+
+
+def _enable_windows_vt() -> None:
+    """Best-effort enablement of ANSI VT100 sequences on Windows consoles."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+
+
+def _supports_truecolor() -> bool:
+    ct = os.environ.get("COLORTERM", "").lower()
+    return ct in ("truecolor", "24bit") or os.environ.get("WT_SESSION") is not None
+
+
+class ThemePalette:
+    """Apple HIG semantic color palette with --no-color / NO_COLOR=1 support."""
+
+    def __init__(self, theme: str = "blue", no_color: bool = False) -> None:
+        env_no_color = bool(os.environ.get("NO_COLOR"))
+        self.enabled = not (no_color or env_no_color)
+        self.theme = theme if theme in THEMES else "blue"
+        if self.enabled:
+            _enable_windows_vt()
+        tc = _supports_truecolor()
+
+        if not self.enabled:
+            self.reset = ""
+            self.bold = ""
+            self.dim = ""
+            self.accent = ""
+            self.accent_bg = ""
+            self.green = ""
+            self.yellow = ""
+            self.red = ""
+            self.gray = ""
+            self.white = ""
+            return
+
+        self.reset = "\x1b[0m"
+        self.bold = "\x1b[1m"
+        self.dim = "\x1b[2m"
+        if self.theme == "purple":
+            self.accent = "\x1b[38;2;167;139;250m" if tc else "\x1b[95m"
+            self.accent_bg = "\x1b[48;2;139;108;193m\x1b[97m" if tc else "\x1b[45m\x1b[97m"
+        else:
+            self.accent = "\x1b[38;2;10;132;255m" if tc else "\x1b[94m"
+            self.accent_bg = "\x1b[48;2;10;132;255m\x1b[97m" if tc else "\x1b[44m\x1b[97m"
+
+        self.green = "\x1b[38;2;48;209;88m" if tc else "\x1b[32m"
+        self.yellow = "\x1b[38;2;255;159;10m" if tc else "\x1b[33m"
+        self.red = "\x1b[38;2;255;69;58m" if tc else "\x1b[31m"
+        self.gray = "\x1b[90m"
+        self.white = "\x1b[97m"
+
+    def paint(self, text: str, *codes: str) -> str:
+        if not self.enabled or not codes:
+            return text
+        return "".join(codes) + text + self.reset
+
+
+def _read_key() -> str:
+    """Read a single keypress on TTY (supports arrows, Space, Enter, Esc)."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            ext = msvcrt.getwch()
+            return {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT"}.get(ext, "")
+        if ch in ("\r", "\n"):
+            return "ENTER"
+        if ch == "\x1b":
+            return "ESC"
+        if ch == " ":
+            return "SPACE"
+        if ch == "\x03":
+            raise KeyboardInterrupt
+        return ch
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch == "\x1b":
+            seq = sys.stdin.read(2)
+            if seq == "[A":
+                return "UP"
+            if seq == "[B":
+                return "DOWN"
+            return "ESC"
+        if ch in ("\r", "\n"):
+            return "ENTER"
+        if ch == " ":
+            return "SPACE"
+        if ch == "\x03":
+            raise KeyboardInterrupt
+        return ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _is_interactive_tty(assume_yes: bool) -> bool:
+    return not assume_yes and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _safe_print(text: str = "") -> None:
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "ascii"
+        print(text.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
+class WizardUI:
+    """Left-axis rail renderer matching the locked RigLock visual spec."""
+
+    def __init__(self, palette: ThemePalette, interactive: bool) -> None:
+        self.p = palette
+        self.interactive = interactive
+
+    def rail(self) -> str:
+        return self.p.paint("│", self.p.gray)
+
+    def header(self, subtitle: str = "0-token engineering governance & multi-model harness") -> None:
+        _safe_print()
+        pill = self.p.paint(f" RigLock v{__version__} ", self.p.accent_bg, self.p.bold)
+        _safe_print(f"  {pill}  {self.p.paint(subtitle, self.p.gray)}")
+        _safe_print(f"  {self.rail()}")
+
+    def step_start(self, step_num: int, total: int, title: str, detail: str = "") -> None:
+        glyph = self.p.paint("●", self.p.accent)
+        label = self.p.paint(f"Step {step_num}/{total}", self.p.accent, self.p.bold)
+        heading = self.p.paint(title, self.p.bold)
+        _safe_print(f"  {glyph}  {label}  {heading}")
+        if detail:
+            _safe_print(f"  {self.rail()}  {self.p.paint(detail, self.p.gray)}")
+
+    def step_done(self, summary: str) -> None:
+        glyph = self.p.paint("✓", self.p.green)
+        _safe_print(f"  {glyph}  {summary}")
+        _safe_print(f"  {self.rail()}")
+
+    def info(self, text: str) -> None:
+        _safe_print(f"  {self.rail()}  {text}")
+
+    def warn(self, text: str) -> None:
+        glyph = self.p.paint("●", self.p.yellow)
+        _safe_print(f"  {self.rail()}  {glyph} {self.p.paint(text, self.p.yellow)}")
+
+    def error(self, text: str) -> None:
+        glyph = self.p.paint("●", self.p.red)
+        _safe_print(f"  {self.rail()}  {glyph} {self.p.paint(text, self.p.red)}")
+
+    def hint_footer(self, hint: str = "↑↓ Move · Enter Confirm · Esc Back") -> None:
+        _safe_print(f"  {self.rail()}  {self.p.paint(hint, self.p.gray)}")
+
+    def outro(self, title: str, next_steps: list[tuple[str, str]]) -> None:
+        end_glyph = self.p.paint("└", self.p.green)
+        _safe_print(f"  {end_glyph}  {self.p.paint(title, self.p.green, self.p.bold)}")
+        _safe_print()
+        _safe_print(f"     {self.p.paint('Next steps:', self.p.bold)}")
+        for cmd, desc in next_steps:
+            _safe_print(f"       {self.p.paint('▸', self.p.accent)} {self.p.paint(cmd, self.p.bold)}  {self.p.paint(desc, self.p.gray)}")
+        _safe_print()
+
+    def prompt_text(self, label: str, default: str) -> str:
+        if not self.interactive:
+            return default
+        self.info(f"{label} {self.p.paint(f'[{default}]', self.p.gray)}")
+        try:
+            raw = input(f"  {self.rail()}  {self.p.paint('▸', self.p.accent)} ").strip()
+        except EOFError:
+            return default
+        return raw or default
+
+    def select_one(self, label: str, options: list[tuple[str, str]], default_index: int = 0) -> tuple[str, bool]:
+        """Return (selected_value, went_back)."""
+        if not self.interactive:
+            return options[default_index][0], False
+
+        idx = max(0, min(default_index, len(options) - 1))
+        self.info(self.p.paint(label, self.p.bold))
+        self.hint_footer("↑↓ Move · Enter Confirm · Esc Back")
+
+        def _render(first: bool = False) -> None:
+            if not first:
+                sys.stdout.write(f"\x1b[{len(options)}A")
+            for i, (_, text) in enumerate(options):
+                sys.stdout.write("\x1b[2K")
+                if i == idx:
+                    bullet = self.p.paint("◉", self.p.accent)
+                    line = self.p.paint(text, self.p.accent, self.p.bold)
+                else:
+                    bullet = self.p.paint("◯", self.p.gray)
+                    line = self.p.paint(text, self.p.gray)
+                _safe_print(f"  {self.rail()}    {bullet} {line}")
+            sys.stdout.flush()
+
+        _render(first=True)
+        while True:
+            key = _read_key()
+            if key in ("UP", "k"):
+                idx = (idx - 1) % len(options)
+                _render()
+            elif key in ("DOWN", "j"):
+                idx = (idx + 1) % len(options)
+                _render()
+            elif key == "ENTER":
+                return options[idx][0], False
+            elif key == "ESC":
+                return options[idx][0], True
+
+    def select_multi(
+        self,
+        label: str,
+        options: list[tuple[str, str, bool]],
+    ) -> tuple[list[str], bool]:
+        """Multi-select checklist returning (selected_values, went_back)."""
+        selected = [checked for _, _, checked in options]
+        if not self.interactive:
+            return [val for (val, _, _), on in zip(options, selected) if on], False
+
+        idx = 0
+        self.info(self.p.paint(label, self.p.bold))
+        self.hint_footer("↑↓ Move · Space Toggle · Enter Confirm · Esc Back")
+
+        def _render(first: bool = False) -> None:
+            if not first:
+                sys.stdout.write(f"\x1b[{len(options)}A")
+            for i, (_, text, _) in enumerate(options):
+                sys.stdout.write("\x1b[2K")
+                cursor = self.p.paint("▸", self.p.accent) if i == idx else " "
+                box = self.p.paint("◉", self.p.green) if selected[i] else self.p.paint("◯", self.p.gray)
+                lbl = self.p.paint(text, self.p.bold) if i == idx else text
+                _safe_print(f"  {self.rail()}  {cursor} {box} {lbl}")
+            sys.stdout.flush()
+
+        _render(first=True)
+        while True:
+            key = _read_key()
+            if key in ("UP", "k"):
+                idx = (idx - 1) % len(options)
+                _render()
+            elif key in ("DOWN", "j"):
+                idx = (idx + 1) % len(options)
+                _render()
+            elif key == "SPACE":
+                selected[idx] = not selected[idx]
+                _render()
+            elif key == "ENTER":
+                return [val for (val, _, _), on in zip(options, selected) if on], False
+            elif key == "ESC":
+                return [val for (val, _, _), on in zip(options, selected) if on], True
+
+
+def infer_detected_providers(env_info: dict[str, Any]) -> list[str]:
+    """Infer confirmed providers from key presence and installed agent CLIs."""
+    found: list[str] = []
+    for env_var, present in env_info.get("api_keys", {}).items():
+        if present and env_var in PROVIDER_BY_KEY:
+            p = PROVIDER_BY_KEY[env_var]
+            if p not in found:
+                found.append(p)
+    for cli_name, info in env_info.get("clis", {}).items():
+        if info.get("available") and cli_name in CLI_TO_PROVIDER:
+            p = CLI_TO_PROVIDER[cli_name]
+            if p not in found:
+                found.append(p)
+    return found
+
+
+def resolve_preset_providers(preset: str, detected: list[str]) -> list[str]:
+    """Resolve provider list for --preset auto|dual|single|gate-only."""
+    if preset == "gate-only":
+        return []
+    if preset == "single":
+        return [detected[0]] if detected else ["anthropic"]
+    if preset == "dual":
+        eng = [p for p in detected if p != "xai"]
+        if len(eng) >= 2:
+            return eng[:2]
+        if len(eng) == 1:
+            second = "openai" if eng[0] != "openai" else "anthropic"
+            return [eng[0], second]
+        return ["anthropic", "openai"]
+    return detected
+
+
+def smart_default_target(host: str, explicit_target: str | None = None) -> Path:
+    """Choose a sensible cross-platform target directory."""
+    if explicit_target:
+        return Path(explicit_target).expanduser().resolve()
+    cwd = Path.cwd().resolve()
+    if (cwd / ".git").exists():
+        return cwd
+    if host == "orca":
+        return (Path.home() / ".orca" / "bots" / "riglock-coordinator").resolve()
+    return cwd
+
+
+def _load_existing_manifest(target_root: Path, host: str) -> dict[str, Any]:
+    dept = target_root / ("dept" if host == "orca" else ".riglock")
+    manifest = dept / "manifest.json"
+    if not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _render_routing_table(ui: WizardUI, solved: dict[str, Any]) -> None:
+    p = ui.p
+    mode = solved.get("mode", "gate-only")
+    cost = solved.get("cost_profile", "balanced")
+    cross = bool(solved.get("isolation_contract", {}).get("cross_vendor_verification", False))
+
+    audit_badge = (
+        p.paint("ON (cross-vendor blind audit)", p.green, p.bold)
+        if cross
+        else p.paint("COLD-START ONLY (same-vendor / gate-only)", p.yellow)
+    )
+    ui.info(f"Mode: {p.paint(mode, p.bold)}  ·  Cost: {p.paint(cost, p.bold)}  ·  Blind Audit: {audit_badge}")
+    ui.info("")
+    header = f"{'TIER':<24} {'AGENT':<10} {'MODEL':<28} {'EFFORT':<8}"
+    ui.info(p.paint(header, p.gray, p.bold))
+    ui.info(p.paint("─" * 72, p.gray))
+
+    for tier in TIERS:
+        spec = solved.get("tiers", {}).get(tier, {})
+        if not spec.get("enabled"):
+            row = f"{tier:<24} {'—':<10} {'0-token gate only':<28} {'—':<8}"
+            ui.info(p.paint(row, p.gray))
+        else:
+            agent = str(spec.get("agent") or "—")
+            model = str(spec.get("model") or "—")
+            effort = str(spec.get("effort") or "—")
+            row = f"{tier:<24} {agent:<10} {model:<28} {effort:<8}"
+            ui.info(row)
+
+    for note in solved.get("tradeoffs", []):
+        if "pruned" in note.lower() or "unavailable" in note.lower():
+            ui.warn(note)
+        else:
+            ui.info(p.paint(note, p.gray))
+
+
+def _customize_tiers(ui: WizardUI, solved: dict[str, Any], providers: list[str]) -> dict[str, Any]:
+    """Allow interactive tier-by-tier customization of cost profile or model alternatives."""
+    cost_opts = [(c, f"Cost profile: {c}") for c in COST_PROFILES]
+    cost_choice, back = ui.select_one("Select cost profile:", cost_opts, COST_PROFILES.index(solved.get("cost_profile", "balanced")))
+    if not back and cost_choice != solved.get("cost_profile"):
+        solved = solve_tiers(providers, cost_profile=cost_choice)
+
+    for tier in TIERS:
+        spec = solved["tiers"].get(tier, {})
+        if not spec.get("enabled"):
+            continue
+        alts = [spec["model"], *spec.get("alternatives", [])]
+        if len(alts) <= 1:
+            continue
+        opts = [(m, f"{tier}: {m}" + (" (recommended)" if i == 0 else "")) for i, m in enumerate(alts)]
+        chosen, went_back = ui.select_one(f"Model for {tier}:", opts, 0)
+        if went_back:
+            break
+        spec["model"] = chosen
+    return solved
+
+
+def apply_configuration(
+    *,
+    host: str,
+    target_dir: Path | str,
+    solved: dict[str, Any],
+    user_language: str = "English",
+    dry_run: bool = False,
+    preserve_manifest: bool = False,
+) -> dict[str, Any]:
+    """Execute or simulate Step 4 installation (adapter, hook chaining, exclude, HMAC key)."""
+    target = Path(target_dir).resolve()
+    is_git = (target / ".git").exists()
+    effective_dept = target / ("dept" if host == "orca" else ".riglock")
+    manifest_path = effective_dept / "manifest.json"
+    hmac_path = resolve_hmac_key_file()
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "host": host,
+            "target_dir": str(target),
+            "is_git_repo": is_git,
+            "manifest_path": str(manifest_path),
+            "hmac_key_path": str(hmac_path),
+            "planned_actions": [
+                f"Render {host} templates & skills into {target}",
+                f"Chain .git/hooks/pre-commit" if is_git else "Skip git hook (not a git repo)",
+                f"Add .project/03_EVIDENCE/ to .git/info/exclude" if is_git else "Skip git exclude",
+                f"Ensure HMAC key outside repo at {hmac_path}",
+            ],
+        }
+
+    adapter_res = install_host_adapter(
+        host,
+        target,
+        solved,
+        dept_dir=effective_dept,
+        user_language=user_language,
+        preserve_manifest=preserve_manifest,
+    )
+
+    hook_res = None
+    exclude_res = None
+    if is_git:
+        hook_res = chain_pre_commit_hook(target)
+        exclude_res = ensure_git_info_exclude(target)
+
+    hmac_res = ensure_hmac_key(repo_root=target if is_git else None)
+
+    return {
+        "dry_run": False,
+        "host": host,
+        "target_dir": str(target),
+        "is_git_repo": is_git,
+        "manifest_path": str(manifest_path),
+        "hmac_key_path": str(hmac_res),
+        "adapter": adapter_res,
+        "hook": hook_res,
+        "exclude": exclude_res,
+    }
+
+
+def run_wizard(
+    *,
+    reconfigure: bool = False,
+    theme: str = "blue",
+    no_color: bool = False,
+    assume_yes: bool = False,
+    preset: str = "auto",
+    dry_run: bool = False,
+    target_dir: str | None = None,
+    host: str | None = None,
+    user_language: str | None = None,
+    cost_profile: str = "balanced",
+    json_output: bool = False,
+) -> dict[str, Any]:
+    """Run the 5-step RigLock setup/reconfigure wizard."""
+    palette = ThemePalette(theme=theme, no_color=no_color)
+    interactive = _is_interactive_tty(assume_yes) and not json_output
+    ui = WizardUI(palette, interactive=interactive)
+
+    env_info = detect_environment(cwd=target_dir)
+    detected_hosts = env_info.get("hosts", ["generic"])
+    default_host = host or (detected_hosts[0] if detected_hosts else "generic")
+    default_target = smart_default_target(default_host, target_dir)
+    existing = _load_existing_manifest(default_target, default_host) if reconfigure else {}
+
+    selected_host = host or str(existing.get("host", default_host))
+    if selected_host not in SUPPORTED_HOSTS:
+        selected_host = default_host
+    selected_target = str(default_target)
+    selected_lang = user_language or str(existing.get("language_mandate", {}).get("user_facing", "English"))
+
+    detected_providers = infer_detected_providers(env_info)
+    if existing.get("model_tiers"):
+        existing_providers = sorted(
+            {
+                spec.get("provider")
+                for spec in existing["model_tiers"].values()
+                if isinstance(spec, dict) and spec.get("enabled") and spec.get("provider")
+            }
+        )
+        if existing_providers:
+            detected_providers = existing_providers
+
+    selected_providers = resolve_preset_providers(preset, detected_providers)
+    solved = solve_tiers(selected_providers, cost_profile=cost_profile)
+
+    if not json_output:
+        ui.header("Reconfigure RigLock" if reconfigure else "Setup Wizard")
+
+    step = 1
+    while step <= 5:
+        if step == 1:
+            if not json_output:
+                ui.step_start(1, 5, "Workspace, Host & Reply Language", "Where RigLock rules and skills will be rendered.")
+            if interactive:
+                selected_target = ui.prompt_text("Workspace / target directory", selected_target)
+                host_opts = [
+                    (h, HOST_LABELS[h] + ("  [detected]" if h in detected_hosts and h != "generic" else ""))
+                    for h in SUPPORTED_HOSTS
+                ]
+                h_idx = SUPPORTED_HOSTS.index(selected_host) if selected_host in SUPPORTED_HOSTS else 0
+                selected_host, _ = ui.select_one("Host runtime:", host_opts, h_idx)
+                lang_opts = [(val, lbl) for val, lbl in LANGUAGES]
+                l_idx = next((i for i, (v, _) in enumerate(LANGUAGES) if v == selected_lang), 0)
+                selected_lang, went_back = ui.select_one("User-reply language:", lang_opts, l_idx)
+                if went_back:
+                    continue
+            if not json_output:
+                ui.step_done(f"Target: {selected_target} · Host: {selected_host} · Language: {selected_lang}")
+            step = 2
+
+        elif step == 2:
+            if not json_output:
+                ui.step_start(
+                    2,
+                    5,
+                    "Local Environment & Subscription Scan",
+                    "100% local · zero telemetry · keys never read",
+                )
+                git_ver = env_info["tools"]["git"].get("version") or "not found"
+                py_ver = env_info["python"].get("version")
+                ui.info(f"Python {py_ver} · Git: {git_ver}")
+                if env_info["tools"]["bitelock"].get("available"):
+                    ui.info(ui.p.paint("BiteLock Rust spine detected (fast-path enabled)", ui.p.green))
+                else:
+                    ui.info(ui.p.paint("BiteLock not installed (using 0-dep Python spine)", ui.p.gray))
+
+            if interactive:
+                checklist = [
+                    (p, PROVIDER_LABELS[p], p in selected_providers)
+                    for p in PROVIDER_PRIORITY
+                ]
+                chosen_providers, went_back = ui.select_multi("Confirm available subscriptions / API providers:", checklist)
+                if went_back:
+                    step = 1
+                    continue
+                selected_providers = chosen_providers
+                solved = solve_tiers(selected_providers, cost_profile=cost_profile)
+
+            if not json_output:
+                prov_str = ", ".join(selected_providers) if selected_providers else "none (gate-only)"
+                ui.step_done(f"Confirmed providers: {prov_str}")
+            step = 3
+
+        elif step == 3:
+            if not json_output:
+                ui.step_start(3, 5, "Deterministic Tier Routing", "Preview of the 8-tier assignment and verification boundary.")
+                _render_routing_table(ui, solved)
+            if interactive:
+                actions = [
+                    ("accept", "Accept recommended routing"),
+                    ("custom", "Customize tier-by-tier / cost profile"),
+                    ("single", "Fold to Single-Vendor"),
+                ]
+                action, went_back = ui.select_one("Routing decision:", actions, 0)
+                if went_back:
+                    step = 2
+                    continue
+                if action == "custom":
+                    solved = _customize_tiers(ui, solved, selected_providers)
+                elif action == "single":
+                    primary = [selected_providers[0]] if selected_providers else ["anthropic"]
+                    solved = solve_tiers(primary, cost_profile=cost_profile)
+            if not json_output:
+                ui.step_done(f"Routing locked ({solved['mode']}, {solved['cost_profile']})")
+            step = 4
+
+        elif step == 4:
+            if not json_output:
+                mode_lbl = "Dry-Run Simulation (no files written)" if dry_run else "Non-Invasive Installation"
+                ui.step_start(4, 5, mode_lbl, "Renders host rules, chains Git pre-commit hook, sets HMAC boundary.")
+            install_res = apply_configuration(
+                host=selected_host,
+                target_dir=selected_target,
+                solved=solved,
+                user_language=selected_lang,
+                dry_run=dry_run,
+                preserve_manifest=False,
+            )
+            if not json_output:
+                if dry_run:
+                    for act in install_res["planned_actions"]:
+                        ui.info(f"[dry-run] {act}")
+                    ui.step_done("Dry-run complete (0 files modified)")
+                else:
+                    written = install_res["adapter"]["written_files"]
+                    ui.info(f"Rendered {len(written)} managed file(s) for {selected_host}")
+                    if install_res["hook"]:
+                        ui.info(f"Git pre-commit hook: {install_res['hook']['action']}")
+                    if install_res["exclude"]:
+                        ui.info(f"Git info/exclude: {install_res['exclude']['action']}")
+                    ui.info(f"HMAC boundary: {install_res['hmac_key_path']}")
+                    ui.step_done("Installation complete")
+            step = 5
+
+        elif step == 5:
+            if not json_output:
+                ui.step_start(5, 5, "Health Check (riglock doctor)", "Verifying Python, Git, hooks, manifest, HMAC key, and spine.")
+            target_path = Path(selected_target).resolve()
+            manifest_arg = None if dry_run else install_res.get("manifest_path")
+            if manifest_arg and not Path(manifest_arg).is_file():
+                manifest_arg = None
+            doctor_res = run_doctor(
+                repo_root=target_path if (target_path / ".git").exists() else None,
+                manifest_path=manifest_arg,
+            )
+            if not json_output:
+                for chk in doctor_res["checks"]:
+                    st = chk["status"]
+                    if st == "ok":
+                        glyph = ui.p.paint("✓", ui.p.green)
+                    elif st == "warn":
+                        glyph = ui.p.paint("●", ui.p.yellow)
+                    else:
+                        glyph = ui.p.paint("●", ui.p.red)
+                    ui.info(f"{glyph} {chk['name']:<10} {chk['detail']}")
+                ui.step_done(f"Doctor status: {doctor_res['status']}")
+                ui.outro(
+                    "RigLock is ready." if not dry_run else "RigLock dry-run finished.",
+                    [
+                        ("riglock demo", "Run isolated 0-token gate demo (violation -> block -> fix -> pass)"),
+                        ("riglock doctor", "Verify hooks, manifest, HMAC key, and spine health"),
+                        ("riglock reconfigure", "Re-run this wizard to update providers or host"),
+                    ],
+                )
+            step = 6
+
+    return {
+        "status": "ok",
+        "dry_run": dry_run,
+        "host": selected_host,
+        "target_dir": selected_target,
+        "user_language": selected_lang,
+        "providers": selected_providers,
+        "solved": solved,
+        "install": install_res,
+        "doctor": doctor_res,
+    }
+
+
+def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
+    """Attach shared wizard CLI flags to an argparse parser."""
+    parser.add_argument("--theme", choices=THEMES, default="blue", help="UI accent theme (default: blue)")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+    parser.add_argument("--yes", "-y", action="store_true", help="Accept defaults non-interactively")
+    parser.add_argument("--preset", choices=PRESETS, default="auto", help="Provider preset for non-interactive runs")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
+    parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
+    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
+    parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
+    parser.add_argument("--cost-profile", choices=COST_PROFILES, default="balanced", help="Solver cost profile")
+    parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
+
+
+def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int:
+    parser = argparse.ArgumentParser(prog="riglock-init", description="RigLock Interactive Setup Wizard")
+    add_wizard_arguments(parser)
+    args = parser.parse_args(argv)
+    result = run_wizard(
+        reconfigure=reconfigure,
+        theme=args.theme,
+        no_color=args.no_color,
+        assume_yes=args.yes,
+        preset=args.preset,
+        dry_run=args.dry_run,
+        target_dir=args.target_dir,
+        host=args.host,
+        user_language=args.user_language,
+        cost_profile=args.cost_profile,
+        json_output=args.json,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0

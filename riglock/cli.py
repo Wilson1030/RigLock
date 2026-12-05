@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Sequence
 
 from riglock import __version__
+from riglock.adapters import SUPPORTED_HOSTS
 from riglock.detect import detect_environment
 from riglock.lifecycle import run_demo, run_doctor, run_uninstall, run_upgrade
 from riglock.solver import COST_PROFILES, solve_tiers
+from riglock.wizard import add_wizard_arguments, apply_configuration, run_wizard
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,6 +48,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_uninstall.add_argument("--dept-dir", default=None)
 
     sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
+
+    p_init = sub.add_parser("init", help="Run the 5-step RigLock interactive setup wizard")
+    add_wizard_arguments(p_init)
+
+    p_reconf = sub.add_parser("reconfigure", help="Re-run the setup wizard using existing manifest defaults")
+    add_wizard_arguments(p_reconf)
+
+    p_apply = sub.add_parser("apply", help="Headless JSON apply for Node/external launchers")
+    p_apply.add_argument("--host", required=True, choices=SUPPORTED_HOSTS)
+    p_apply.add_argument("--target-dir", required=True)
+    p_apply.add_argument("--providers", nargs="*", default=[])
+    p_apply.add_argument("--cost-profile", choices=COST_PROFILES, default="balanced")
+    p_apply.add_argument("--user-language", default="English")
+    p_apply.add_argument("--solved-json", default=None, help="Optional pre-solved JSON string")
+    p_apply.add_argument("--dry-run", action="store_true")
     return parser
 
 
@@ -94,6 +111,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = run_demo()
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out["status"] == "pass" else 1
+
+    if args.command in ("init", "reconfigure"):
+        out = run_wizard(
+            reconfigure=(args.command == "reconfigure"),
+            theme=args.theme,
+            no_color=args.no_color,
+            assume_yes=args.yes,
+            preset=args.preset,
+            dry_run=args.dry_run,
+            target_dir=args.target_dir,
+            host=args.host,
+            user_language=args.user_language,
+            cost_profile=args.cost_profile,
+            json_output=args.json,
+        )
+        if args.json:
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "apply":
+        solved = json.loads(args.solved_json) if args.solved_json else solve_tiers(args.providers, cost_profile=args.cost_profile)
+        out = apply_configuration(
+            host=args.host,
+            target_dir=args.target_dir,
+            solved=solved,
+            user_language=args.user_language,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
 
     return 2
 

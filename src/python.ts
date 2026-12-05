@@ -1,0 +1,67 @@
+import { spawnSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+export const PACKAGE_ROOT = resolve(__dirname, "..");
+
+interface PythonCandidate {
+  cmd: string;
+  prefixArgs: string[];
+}
+
+const CANDIDATES: PythonCandidate[] =
+  process.platform === "win32"
+    ? [
+        { cmd: "python", prefixArgs: [] },
+        { cmd: "python3", prefixArgs: [] },
+        { cmd: "py", prefixArgs: ["-3"] },
+      ]
+    : [
+        { cmd: "python3", prefixArgs: [] },
+        { cmd: "python", prefixArgs: [] },
+      ];
+
+let cachedPython: PythonCandidate | null = null;
+
+export function findPython(): PythonCandidate {
+  if (cachedPython) {
+    return cachedPython;
+  }
+  for (const cand of CANDIDATES) {
+    const res = spawnSync(
+      cand.cmd,
+      [...cand.prefixArgs, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"],
+      { encoding: "utf-8", stdio: "pipe" }
+    );
+    if (res.status === 0) {
+      cachedPython = cand;
+      return cand;
+    }
+  }
+  throw new Error("Python 3.10+ is required for RigLock core execution but was not found on PATH.");
+}
+
+export function runRiglockJson<T = unknown>(args: string[], allowNonZero = false): { status: number; data: T } {
+  const py = findPython();
+  const env = {
+    ...process.env,
+    PYTHONPATH: process.env.PYTHONPATH ? `${PACKAGE_ROOT}${process.platform === "win32" ? ";" : ":"}${process.env.PYTHONPATH}` : PACKAGE_ROOT,
+  };
+  const res = spawnSync(py.cmd, [...py.prefixArgs, "-m", "riglock", ...args], {
+    encoding: "utf-8",
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exitCode = res.status ?? 1;
+  const stdout = (res.stdout ?? "").trim();
+  const stderr = (res.stderr ?? "").trim();
+
+  if (exitCode !== 0 && !allowNonZero) {
+    throw new Error(stderr || stdout || `riglock ${args.join(" ")} exited with code ${exitCode}`);
+  }
+  if (!stdout) {
+    throw new Error(stderr || `No JSON output from riglock ${args.join(" ")}`);
+  }
+  return { status: exitCode, data: JSON.parse(stdout) as T };
+}

@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 node_modules/
 dist/
+dist-release/
 .riglock_secrets/
 .project/03_EVIDENCE/
 telemetry.jsonl
