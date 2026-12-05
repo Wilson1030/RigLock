@@ -20,6 +20,8 @@ Commands:
   upgrade         Upgrade templates/skills while preserving manifest.json
   uninstall       Remove RigLock hooks, owned excludes, and managed files
   demo            Run isolated 0-token gate demo (violation -> block -> fix -> pass)
+  check           Run staged 0-token pre-commit check (alias for pre-commit)
+  pre-commit      Run staged 0-token pre-commit check
 
 Options:
   --theme <blue|purple>         Accent color theme (default: blue)
@@ -32,6 +34,8 @@ Options:
   --user-language <lang>        English | Chinese (zh-CN) | Follow user
   --cost-profile <lean|balanced|full>
   --force                       Overwrite existing user-owned host files
+  --with-hook                   Install opt-in Git pre-commit hook (chains existing hooks)
+  --no-hook                     Skip Git hook installation (default; use 'riglock check')
   --version, -v                 Show version
   --help, -h                    Show this help
 `);
@@ -59,7 +63,7 @@ function forwardToPython(args: string[]): number { // CHANGED
 
 function parseWizardArgs(args: string[]) { // CHANGED
   const valueFlags = ["--theme", "--preset", "--target-dir", "--host", "--user-language", "--language", "--cost-profile"];
-  const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force"];
+  const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force", "--with-hook", "--no-hook"];
   const values = new Map<string, string>();
   const switches = new Set<string>();
   for (let index = 0; index < args.length; index++) {
@@ -78,6 +82,9 @@ function parseWizardArgs(args: string[]) { // CHANGED
     } else {
       throw new Error(`Unrecognized argument: ${token}`);
     }
+  }
+  if (switches.has("--with-hook") && switches.has("--no-hook")) {
+    throw new Error("Cannot specify both --with-hook and --no-hook");
   }
   return { values, switches };
 }
@@ -112,6 +119,7 @@ async function runWizardCommand(command: string, rest: string[]): Promise<number
       userLanguage: values.get("--user-language") ?? values.get("--language"),
       costProfile,
       force: switches.has("--force"),
+      installHook: switches.has("--with-hook") ? true : switches.has("--no-hook") ? false : undefined,
     });
   } catch (error) {
     if (!(error instanceof PythonProcessError)) throw error;
@@ -124,7 +132,7 @@ export async function main(argv: string[]): Promise<number> {
   const first = argv[0];
   const command = first && !first.startsWith("-") ? first : "init";
   const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
-  if (["demo", "doctor", "upgrade", "uninstall"].includes(command)) {
+  if (["demo", "doctor", "upgrade", "uninstall", "pre-commit", "check"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
 

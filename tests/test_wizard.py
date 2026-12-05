@@ -341,11 +341,33 @@ class TestWizard(unittest.TestCase):
                 self.assertTrue((repo / "SOUL.md").is_file())
                 self.assertTrue((repo / "dept" / "CHARTER.md").is_file())
                 self.assertTrue((repo / "dept" / "manifest.json").is_file())
-                self.assertTrue((repo / ".git" / "hooks" / "pre-commit").is_file())
+                # Default --yes mode is hook-free (zero Git hooks touched).
+                self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
                 self.assertTrue(key_file.is_file())
 
                 doc = run_doctor(repo_root=repo, manifest_path=repo / "dept" / "manifest.json", key_file=key_file)
                 self.assertEqual(doc["status"], "ok", f"Doctor checks: {doc['checks']}")
+                hook_chk = next(c for c in doc["checks"] if c["name"] == "git_hook")
+                self.assertEqual(hook_chk["status"], "ok")
+                self.assertIn("Hook-free mode", hook_chk["detail"])
+
+                # Opt-in --with-hook installs the chained pre-commit hook.
+                buf_hook = io.StringIO()
+                with contextlib.redirect_stdout(buf_hook):
+                    rc_hook = cli_main([
+                        "init",
+                        "--yes",
+                        "--with-hook",
+                        "--preset",
+                        "dual",
+                        "--host",
+                        "orca",
+                        "--target-dir",
+                        str(repo),
+                        "--no-color",
+                    ])
+                self.assertEqual(rc_hook, 0)
+                self.assertTrue((repo / ".git" / "hooks" / "pre-commit").is_file())
 
                 buf_reconf = io.StringIO()
                 with contextlib.redirect_stdout(buf_reconf):
@@ -373,6 +395,37 @@ class TestWizard(unittest.TestCase):
                     os.environ.pop("RIGLOCK_HMAC_KEY_FILE", None)
                 else:
                     os.environ["RIGLOCK_HMAC_KEY_FILE"] = old_env
+
+    def test_riglock_check_alias_python_and_node(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(repo), check=True)
+            (repo / "clean.py").write_text("VALUE = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "clean.py"], cwd=str(repo), check=True)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(["check", "--repo", str(repo), "--format", "json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["status"], "pass")
+
+            # Also verify Node CLI `riglock check` if dist/index.js is built.
+            bin_js = Path(__file__).resolve().parents[1] / "bin" / "riglock.js"
+            dist_js = Path(__file__).resolve().parents[1] / "dist" / "index.js"
+            if bin_js.is_file() and dist_js.is_file() and shutil.which("node"):
+                proc = subprocess.run(
+                    ["node", str(bin_js), "check", "--repo", str(repo), "--format", "json"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                node_payload = json.loads(proc.stdout)
+                self.assertEqual(node_payload["status"], "pass")
 
 
 if __name__ == "__main__":

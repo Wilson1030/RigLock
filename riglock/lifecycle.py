@@ -216,7 +216,13 @@ def run_doctor(
                     )
                 )
             else:
-                checks.append(_check_entry("git_hook", "warn", f"No pre-commit hook installed at {hook_path}", "Run hook chaining to install."))
+                checks.append(
+                    _check_entry(
+                        "git_hook",
+                        "ok",
+                        "Hook-free mode (manual/CI via 'riglock check'; pass --with-hook to opt in)",
+                    )
+                )
 
     if manifest_path is not None:
         m_status, m_detail, m_hint = _validate_manifest(Path(manifest_path))

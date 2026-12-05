@@ -51,9 +51,9 @@ xAI Grok (`grok`), Gemini/Antigravity, and DeepSeek/Pi read `AGENTS.md` and `.ag
 
 ## 3. 0-Token Git Guardrails & GateSpine (Layer 3)
 
-### Non-Invasive Hook Chaining & Multi-Worktree Ownership
+### Hook-Free Default & Opt-In Non-Invasive Hook Chaining
 
-`riglock/adapters.py` resolves hooks through `git rev-parse --git-path hooks`:
+By default, RigLock leaves `.git/hooks/` untouched (`--no-hook` / `Manual / CI only`) and exposes `riglock check` (alias for `riglock pre-commit`) for manual or CI execution. When you opt in with `--with-hook`, `riglock/adapters.py` resolves hooks through `git rev-parse --git-path hooks`:
 - Supports standard `.git/hooks`, `core.hooksPath` (`.husky`), and linked worktrees.
 - Backs up any pre-existing `pre-commit` hook byte-for-byte with original permissions to `pre-commit.riglock.orig` and runs it before RigLock's check.
 - Tracks worktree references in `pre-commit.riglock.meta.json` and `riglock-exclude.meta.json` so shared Git hooks and `.git/info/exclude` entries survive until the last RigLock-managed worktree uninstalls.

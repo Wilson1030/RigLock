@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
 
-    p_pre = sub.add_parser("pre-commit", help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
+    p_pre = sub.add_parser("pre-commit", aliases=["check"], help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
     p_pre.add_argument("--repo", default=".", help="Target git repository root")
     p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto",  # CHANGED
                        help="Auto enforces the Python staged guard and accepts compatible BiteLock results")
@@ -101,6 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--solved-json", default=None, help="Optional pre-solved JSON string")
     p_apply.add_argument("--dry-run", action="store_true")
     p_apply.add_argument("--force", action="store_true")
+    apply_hook_group = p_apply.add_mutually_exclusive_group()
+    apply_hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=False)
+    apply_hook_group.add_argument("--no-hook", dest="install_hook", action="store_false")
     return parser
 
 
@@ -160,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out["status"] == "pass" else 1
 
-    if args.command == "pre-commit":
+    if args.command in ("pre-commit", "check"):
         repo_root = Path(args.repo).resolve()
         res = spine_adapter.run_with_spine(
             args.spine,
@@ -199,6 +202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             user_language=args.user_language,
             cost_profile=args.cost_profile,
             force=args.force,
+            install_hook=args.install_hook,
             json_output=args.json,
         )
         if args.json:
@@ -215,6 +219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 user_language=args.user_language,
                 dry_run=args.dry_run,
                 force=args.force,
+                install_hook=bool(args.install_hook),
             )
         except DispatchError as exc:
             print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)}, indent=2, ensure_ascii=False), file=sys.stderr)

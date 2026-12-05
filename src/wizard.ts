@@ -20,6 +20,7 @@ export interface WizardOptions {
   userLanguage?: string;
   costProfile?: CostProfile;
   force?: boolean;
+  installHook?: boolean;
 }
 
 interface DetectOutput {
@@ -178,6 +179,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     console.log(`  ${pal.green("✓")}  Routing locked (${solved.mode}, ${solved.cost_profile})`);
     console.log(`  ${pal.gray("│")}`);
 
+    const installHook = options.installHook ?? false;
     const applyArgs = [
       "apply",
       "--host",
@@ -188,6 +190,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       userLanguage,
       "--solved-json",
       JSON.stringify(solved),
+      installHook ? "--with-hook" : "--no-hook",
     ];
     if (options.dryRun) applyArgs.push("--dry-run");
     if (options.force) applyArgs.push("--force");
@@ -205,6 +208,11 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       const preservedCount = applied.adapter?.preserved_user_files?.length ?? 0;
       if (preservedCount > 0) {
         console.log(`  ${pal.yellow("●")}  ${pal.yellow(`Preserved ${preservedCount} existing user file(s) (pass --force to overwrite)`)}`);
+      }
+      if (applied.hook) {
+        console.log(`  ${pal.gray("│")}  Git pre-commit hook: ${applied.hook.action}`);
+      } else if (applied.is_git_repo) {
+        console.log(`  ${pal.gray("│")}  Git pre-commit hook: hook-free mode (run 'riglock check' manually or in CI)`);
       }
       console.log(`  ${pal.green("✓")}  Installation complete`);
     }
@@ -313,6 +321,29 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     solved = runRiglockJson<SolvedOutput>(["solve", "--cost-profile", costProfile, "--providers", ...primary]).data;
   }
 
+  let installHook = options.installHook;
+  if (installHook === undefined) {
+    const hookChoice = await p.select({
+      message: "Step 4/5 · Git pre-commit guardrail mode",
+      initialValue: "manual",
+      options: [
+        {
+          value: "manual",
+          label: "Manual / CI only (Recommended — zero Git hooks touched; run 'riglock check' anytime)",
+        },
+        {
+          value: "hook",
+          label: "Opt-in pre-commit hook (Non-invasive chaining; preserves Husky/Lefthook, byte-restored on uninstall)",
+        },
+      ],
+    });
+    if (p.isCancel(hookChoice)) {
+      p.cancel("Setup cancelled.");
+      return 1;
+    }
+    installHook = hookChoice === "hook";
+  }
+
   const spin = p.spinner();
   spin.start(options.dryRun ? "Step 4/5 · Simulating dry-run..." : "Step 4/5 · Installing RigLock...");
   const applyArgs = [
@@ -325,6 +356,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     userLanguage,
     "--solved-json",
     JSON.stringify(solved),
+    installHook ? "--with-hook" : "--no-hook",
   ];
   if (options.dryRun) applyArgs.push("--dry-run");
   if (options.force) applyArgs.push("--force");
@@ -344,6 +376,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
 
   p.outro(
     `${pal.green(options.dryRun ? "RigLock dry-run finished." : "RigLock is ready.")}\n` +
+      `  ${pal.accent("▸")} ${pal.bold("riglock check")}        Run 0-token staged checks manually or in CI\n` +
       `  ${pal.accent("▸")} ${pal.bold("riglock demo")}         Run isolated 0-token gate demo\n` +
       `  ${pal.accent("▸")} ${pal.bold("riglock doctor")}       Verify hooks, manifest, HMAC key, and spine\n` +
       `  ${pal.accent("▸")} ${pal.bold("riglock reconfigure")}  Update providers or host`

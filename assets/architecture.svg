@@ -2,10 +2,10 @@
   <defs>
     <style>
       .bg { fill: #1C1C1E; }
-      .panel { fill: #242426; stroke: #3A3A3C; stroke-width: 1.5; rx: 12; }
-      .card { fill: #2C2C2E; stroke: #3A3A3C; stroke-width: 1; rx: 8; }
-      .card-blue { fill: #1B2738; stroke: #0A84FF; stroke-width: 1.25; rx: 8; }
-      .card-green { fill: #182C20; stroke: #30D158; stroke-width: 1.25; rx: 8; }
+      .panel { fill: #242426; stroke: #38383A; stroke-width: 1; rx: 12; }
+      .card { fill: #2C2C2E; stroke: #38383A; stroke-width: 1; rx: 8; }
+      .card-blue { fill: #172536; stroke: #0A84FF; stroke-width: 1.25; rx: 8; }
+      .card-green { fill: #16291E; stroke: #30D158; stroke-width: 1.25; rx: 8; }
       .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #F5F5F7; }
       .layer-label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #0A84FF; }
       .layer-label-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #30D158; }
@@ -27,7 +27,7 @@
     </marker>
   </defs>
 
-  <rect class="bg" width="960" height="540" rx="14"/>
+  <rect class="bg" width="960" height="540" rx="14" stroke="#38383A" stroke-width="1"/>
 
   <!-- Layer 1: Universal Hosts -->
   <rect class="panel" x="28" y="24" width="904" height="122" rx="12"/>
@@ -90,16 +90,16 @@
   <text class="layer-label-green" x="48" y="390">LAYER 3 · 0-TOKEN GIT GUARDRAILS &amp; OPTIONAL BITELOCK RUST SPINE</text>
 
   <rect class="card" x="48" y="406" width="276" height="90" rx="8"/>
-  <text class="text" x="64" y="430">Non-Invasive Hook Chain</text>
-  <text class="sub-light" x="64" y="452">git rev-parse --git-path hooks</text>
-  <text class="sub" x="64" y="470">Preserves .husky &amp; worktrees</text>
+  <text class="text" x="64" y="430">Hook-Free Default &amp; Opt-In Chain</text>
+  <text class="sub-light" x="64" y="452">Default: riglock check (0 hooks)</text>
+  <text class="sub-light" x="64" y="470">Opt-in: --with-hook (.husky/wt)</text>
   <text class="sub" x="64" y="486">Restores exact bytes on uninstall</text>
 
   <line class="arrow" x1="324" y1="451" x2="354" y2="451" marker-end="url(#m-gray)"/>
 
   <rect class="card-green" x="358" y="406" width="276" height="90" rx="8"/>
   <text class="text" x="374" y="430">0-Token Staged Gate</text>
-  <text class="sub-light" x="374" y="452">AST · SIMPLICITY_* · anti-gaming</text>
+  <text class="sub-light" x="374" y="452">riglock check · AST · SIMPLICITY_*</text>
   <text class="sub-light" x="374" y="470">Strike-1 local repair → Strike-2/3</text>
   <text class="sub" x="374" y="486">0 LLM tokens on pass/fail</text>
 

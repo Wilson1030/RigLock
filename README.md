@@ -1,6 +1,6 @@
 # RigLock
 
-Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock is a local-first orchestration and guardrail layer: it routes work across 8 deterministic tiers based on the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token Git pre-commit checks. It runs on your machine with zero telemetry by default.
+Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock is a local-first orchestration and guardrail layer: it routes work across 8 deterministic tiers based on the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks via `riglock check` with **zero forced Git hooks** (run manually or in CI, or opt in to pre-commit chaining with `--with-hook`). It runs on your machine with zero telemetry by default.
 
 [![CI](https://github.com/Wilson1030/riglock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/riglock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Wilson1030/riglock?style=flat-square)](https://github.com/Wilson1030/riglock/releases/latest)
@@ -101,15 +101,16 @@ RigLock separates host templates, deterministic tier routing with HMAC-signed di
 
 | Command | Purpose |
 | :--- | :--- |
-| `riglock init` | Run the 5-step setup wizard (`--yes`, `--dry-run`, `--preset auto\|dual\|single\|gate-only`, `--theme blue\|purple`, `--no-color`, `--force`) |
+| `riglock init` | Run the 5-step setup wizard (`--yes`, `--dry-run`, `--with-hook`, `--no-hook`, `--preset auto\|dual\|single\|gate-only`, `--theme blue\|purple`, `--no-color`, `--force`) |
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
-| `riglock doctor` | Check Python, Git, pre-commit hook wrapper, manifest schema, HMAC key, and spine |
+| `riglock check` | Run the 0-token staged check manually or in CI (first-class alias for `riglock pre-commit`, `--spine auto\|python\|bitelock`, `--format text\|json`) |
+| `riglock doctor` | Check Python, Git, guardrail mode / hook wrapper, manifest schema, HMAC key, and spine |
 | `riglock upgrade` | Update rendered rules and skills while preserving `manifest.json` |
 | `riglock uninstall` | Restore original pre-commit hook bytes/mode and remove only RigLock-owned excludes and managed files |
 | `riglock demo` | Run an isolated temporary-repo 0-token gate demo (violation -> block -> fix -> pass) |
-| `riglock pre-commit` | Run the staged pre-commit check directly (`--spine auto\|python\|bitelock`, `--format text\|json`) |
+| `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 
-Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `doctor`, `upgrade`, `uninstall`, `pre-commit`, `demo`) are available for CI and scripts.
+Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
 
 ## Works with BiteLock
 
@@ -120,7 +121,7 @@ RigLock's Git hook runs with `--spine auto`. By default, the built-in 0-dependen
 - **100% local & zero telemetry by default:** All detection, solving, template rendering, and gate checks run locally with zero outbound network calls. Local merge telemetry is disabled unless explicitly enabled with `RIGLOCK_TELEMETRY=1` or `--telemetry`.
 - **API keys never read:** `detect` checks environment variable presence only (`key in source`) without reading values, and strips known secret and token variables from CLI version probe subprocesses.
 - **HMAC boundary outside repo:** Coordinator dispatch signatures use an HMAC-SHA256 key stored outside repositories (`~/.riglock_secrets/coordinator_hmac.key`), created with `0600` permissions on POSIX. RigLock fails closed before writing files if a key path lies inside any Git repo or worktree.
-- **Non-invasive Git integration:** Hook directories are resolved via `git rev-parse --git-path hooks`, supporting `.husky` and linked worktrees. Pre-existing hooks are backed up byte-for-byte with original permissions to `pre-commit.riglock.orig` and chained before RigLock's check, then restored identically on `uninstall`.
+- **Zero forced Git hooks & non-invasive chaining:** Default `--yes` and recommended interactive setup leave `.git/hooks/` untouched (`Manual / CI only` via `riglock check`). When you opt in with `--with-hook`, hook directories are resolved via `git rev-parse --git-path hooks`, supporting `.husky`, Lefthook, and linked worktrees. Pre-existing hooks are backed up byte-for-byte with original permissions to `pre-commit.riglock.orig` and chained before RigLock's check, then restored identically on `uninstall`.
 
 ## License
 

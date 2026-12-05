@@ -91,7 +91,7 @@ class TestAdapters(unittest.TestCase):
             before = exclude.read_bytes()
             with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(base / "hmac.key")}):
                 for root in (repo, worktree, worktree):
-                    apply_configuration(host="generic", target_dir=root, solved=self.solved)
+                    apply_configuration(host="generic", target_dir=root, solved=self.solved, install_hook=True)
 
             linked_result = run_uninstall(target_root=worktree)
             self.assertEqual(linked_result["hook"]["action"], "retained_shared")

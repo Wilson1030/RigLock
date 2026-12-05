@@ -599,13 +599,15 @@ def _locked_git_owners(root: Path) -> Iterator[Path]:
         yield registry
 
 
-def install_git_resources(repo_root: Path | str) -> tuple[dict[str, Any], dict[str, Any]]:
+def install_git_resources(repo_root: Path | str, *, install_hook: bool = True) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     root = resolve_git_toplevel(repo_root)
     with _locked_git_owners(root) as registry:
         owners = _read_git_owners(registry, root)
-        owners[str(root)] = [str(resolve_git_hooks_dir(root)), str(resolve_git_exclude_path(root))]
+        hook_owner = str(resolve_git_hooks_dir(root)) if install_hook else ""
+        owners[str(root)] = [hook_owner, str(resolve_git_exclude_path(root))]
         _write_git_owners(registry, owners)
-        return chain_pre_commit_hook(root), ensure_git_info_exclude(root)
+        hook_res = chain_pre_commit_hook(root) if install_hook else None
+        return hook_res, ensure_git_info_exclude(root)
 
 
 def uninstall_git_resources(repo_root: Path | str) -> tuple[dict[str, Any], dict[str, Any]]:

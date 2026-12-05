@@ -63,9 +63,23 @@ To switch providers, host, or cost profile (`lean`, `balanced`, `full`) later:
 riglock reconfigure
 ```
 
+## Hook-Free Mode vs Opt-In Git Hooks (`--with-hook` / `--no-hook`)
+
+RigLock **never forces Git hooks** into `.git/hooks/`:
+- **Default (`--no-hook` / `--yes`):** Leaves `.git/hooks/` untouched. Run `riglock check` manually or in CI whenever you want 0-token staged checks. `riglock doctor` reports `status: "ok"` (`Hook-free mode`).
+- **Opt-in (`--with-hook`):** Chains RigLock into `pre-commit` non-invasively, preserving Husky, Lefthook, or custom hooks.
+
+```sh
+# Hook-free default (manual / CI via 'riglock check')
+riglock init --yes
+
+# Explicit opt-in to chained pre-commit hook
+riglock init --yes --with-hook
+```
+
 ## Coexisting with Husky & Existing Pre-Commit Hooks
 
-RigLock resolves the active hook directory via `git rev-parse --git-path hooks`. This respects `core.hooksPath` (such as `.husky/_` or `.husky`) as well as linked Git worktrees.
+When you opt in with `--with-hook` (or choose the opt-in pre-commit option in interactive Step 4), RigLock resolves the active hook directory via `git rev-parse --git-path hooks`. This respects `core.hooksPath` (such as `.husky/_` or `.husky`) as well as linked Git worktrees.
 
 When an existing `pre-commit` hook is found:
 1. RigLock copies its exact bytes and POSIX file mode to `pre-commit.riglock.orig` and records metadata in `pre-commit.riglock.meta.json`.
@@ -105,5 +119,5 @@ riglock doctor
 Common checks and fixes:
 - **`python` fail:** Ensure Python 3.10+ is on `PATH` (`python3 --version` or `py -3 --version`).
 - **`hmac_key` fail (`UNSAFE_KEY_LOCATION`):** Your `RIGLOCK_HMAC_KEY_FILE` points inside a Git repository or `.git` directory. Unset it or move it outside any repo (default: `~/.riglock_secrets/coordinator_hmac.key`).
-- **`git_hook` warn:** Run `riglock init` inside the target Git repository, or pass `--target-dir /path/to/repo`.
+- **`git_hook` warn:** An existing unchained `pre-commit` hook was found; run `riglock init --with-hook` to chain it, or use `riglock check` in hook-free mode.
 - **BiteLock spine (`--spine bitelock`):** If you enforce `--spine bitelock` explicitly, make sure `bitelock` is on `PATH` and `.project/RISK_POLICY.json` and a current `.project/.verified_receipt.json` exist. Otherwise, keep the default `--spine auto`.

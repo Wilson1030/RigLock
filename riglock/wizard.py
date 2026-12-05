@@ -498,8 +498,9 @@ def apply_configuration(
     dry_run: bool = False,
     preserve_manifest: bool = False,
     force: bool = False,
+    install_hook: bool = False,
 ) -> dict[str, Any]:
-    """Execute or simulate Step 4 installation (HMAC key check, adapter, hook chaining, exclude)."""
+    """Execute or simulate Step 4 installation (HMAC key check, adapter, optional hook chaining, exclude)."""
     target = Path(target_dir).resolve()
     is_git = is_git_repo(target)
     effective_dept = target / ("dept" if host == "orca" else ".riglock")
@@ -507,6 +508,12 @@ def apply_configuration(
     hmac_path = resolve_hmac_key_file()
 
     if dry_run:
+        if is_git and install_hook:
+            hook_action = "Chain pre-commit hook via git rev-parse --git-path hooks"
+        elif is_git:
+            hook_action = "Skip git hook (hook-free mode; run 'riglock check' manually or in CI)"
+        else:
+            hook_action = "Skip git hook (not a git repo)"
         return {
             "dry_run": True,
             "host": host,
@@ -516,7 +523,7 @@ def apply_configuration(
             "hmac_key_path": str(hmac_path),
             "planned_actions": [
                 f"Render {host} templates & skills into {target}",
-                "Chain pre-commit hook via git rev-parse --git-path hooks" if is_git else "Skip git hook (not a git repo)",
+                hook_action,
                 "Add .project/03_EVIDENCE/ to git info/exclude" if is_git else "Skip git exclude",
                 f"Ensure HMAC key outside repo at {hmac_path}",
             ],
@@ -538,7 +545,7 @@ def apply_configuration(
     hook_res = None
     exclude_res = None
     if is_git:
-        hook_res, exclude_res = install_git_resources(target)
+        hook_res, exclude_res = install_git_resources(target, install_hook=install_hook)
 
     return {
         "dry_run": False,
@@ -566,6 +573,7 @@ def run_wizard(
     user_language: str | None = None,
     cost_profile: str | None = None,
     force: bool = False,
+    install_hook: bool | None = None,
     json_output: bool = False,
 ) -> dict[str, Any]:
     """Run the 5-step RigLock setup/reconfigure wizard."""
@@ -674,7 +682,21 @@ def run_wizard(
         elif step == 4:
             if not json_output:
                 mode_lbl = "Dry-Run Simulation (no files written)" if dry_run else "Non-Invasive Installation"
-                ui.step_start(4, 5, mode_lbl, "Renders host rules, chains Git pre-commit hook, sets HMAC boundary.")
+                ui.step_start(4, 5, mode_lbl, "Renders host rules, configures Git guardrail mode, sets HMAC boundary.")
+            if install_hook is not None:
+                effective_install_hook = install_hook
+            elif interactive and is_git_repo(Path(selected_target).resolve()):
+                hook_opts = [
+                    ("manual", "Manual / CI only (Recommended — zero Git hooks touched; run 'riglock check' anytime)"),
+                    ("hook", "Opt-in pre-commit hook (Non-invasive chaining; preserves Husky/Lefthook, byte-restored on uninstall)"),
+                ]
+                hook_choice, went_back = ui.select_one("Git pre-commit guardrail mode:", hook_opts, 0)
+                if went_back:
+                    step = 3
+                    continue
+                effective_install_hook = hook_choice == "hook"
+            else:
+                effective_install_hook = False
             install_res = apply_configuration(
                 host=selected_host,
                 target_dir=selected_target,
@@ -683,6 +705,7 @@ def run_wizard(
                 dry_run=dry_run,
                 preserve_manifest=False,
                 force=force,
+                install_hook=effective_install_hook,
             )
             if not json_output:
                 if dry_run:
@@ -698,6 +721,8 @@ def run_wizard(
                         ui.warn(f"Preserved {len(preserved_user)} existing user file(s) (pass --force to overwrite)")
                     if install_res["hook"]:
                         ui.info(f"Git pre-commit hook: {install_res['hook']['action']}")
+                    elif install_res["is_git_repo"]:
+                        ui.info("Git pre-commit hook: hook-free mode (run 'riglock check' manually or in CI)")
                     if install_res["exclude"]:
                         ui.info(f"Git info/exclude: {install_res['exclude']['action']}")
                     ui.info(f"HMAC boundary: {install_res['hmac_key_path']}")
@@ -729,6 +754,7 @@ def run_wizard(
                 ui.outro(
                     "RigLock is ready." if not dry_run else "RigLock dry-run finished.",
                     [
+                        ("riglock check", "Run 0-token staged checks manually or in CI"),
                         ("riglock demo", "Run isolated 0-token gate demo (violation -> block -> fix -> pass)"),
                         ("riglock doctor", "Verify hooks, manifest, HMAC key, and spine health"),
                         ("riglock reconfigure", "Re-run this wizard to update providers or host"),
@@ -761,6 +787,20 @@ def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
     parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
     parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
+    hook_group = parser.add_mutually_exclusive_group()
+    hook_group.add_argument(
+        "--with-hook",
+        dest="install_hook",
+        action="store_true",
+        default=None,
+        help="Install opt-in pre-commit Git hook (chains existing hooks)",
+    )
+    hook_group.add_argument(
+        "--no-hook",
+        dest="install_hook",
+        action="store_false",
+        help="Skip Git hook installation (default; use 'riglock check' manually or in CI)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
 
 
@@ -787,6 +827,7 @@ def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int
         user_language=args.user_language,
         cost_profile=args.cost_profile,
         force=args.force,
+        install_hook=args.install_hook,
         json_output=args.json,
     )
     if args.json:
