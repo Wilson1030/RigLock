@@ -29,19 +29,41 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Python test suite
-        run: python -m unittest discover -s tests -v
+      - name: Run Python test suite (including real Git hook execution tests)
+        run: python -B -m unittest discover -s tests -v
 
       - name: Run RigLock 0-token demo
-        run: python -m riglock demo
+        run: python -B -m riglock demo
 
       - name: Build Node CLI and run smoke tests
+        shell: bash
         run: |
           npm ci
           npm run build
           node bin/riglock.js --help
           node bin/riglock.js demo
-          node bin/riglock.js init --yes --dry-run
+          node bin/riglock.js init --yes --dry-run --no-color
+          set +e
+          node bin/riglock.js --theme bogus
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "Expected exit code 2 for invalid --theme, got $rc" >&2
+            exit 1
+          fi
+
+      - name: Verify npm pack artifact contents
+        shell: bash
+        run: |
+          node -e '
+            const { execSync } = require("node:child_process");
+            const out = JSON.parse(execSync("npm pack --dry-run --json", { encoding: "utf8" }));
+            const files = out[0].files.map((f) => f.path);
+            if (!files.some((p) => p.startsWith("dist/"))) throw new Error("dist/ missing from npm pack");
+            const pyc = files.filter((p) => p.endsWith(".pyc") || p.endsWith(".pyo") || p.includes("__pycache__"));
+            if (pyc.length) throw new Error("Forbidden bytecode in npm pack: " + pyc.join(", "));
+            console.log("npm pack verified:", files.length, "files, 0 .pyc files");
+          '
 
       - name: Build and verify release archives
-        run: python scripts/build_release.py --check
+        run: python -B scripts/build_release.py --check

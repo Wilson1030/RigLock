@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+_SENSITIVE_ENV_RE = re.compile(
+    r"(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|AUTH|BEARER|COOKIE)(?:$|_)",
+    re.IGNORECASE,
+)
 
 API_KEY_ENV_VARS: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -43,11 +49,24 @@ PROVIDER_BY_KEY: dict[str, str] = {
 }
 
 
+def _sanitized_probe_env() -> dict[str, str]:
+    """Return a copy of os.environ with all API key, secret, and token variables stripped."""
+    stripped: dict[str, str] = {}
+    for key in list(os.environ.keys()):
+        if key in API_KEY_ENV_VARS or _SENSITIVE_ENV_RE.search(key):
+            continue
+        val = os.environ.get(key)
+        if val is not None:
+            stripped[key] = val
+    return stripped
+
+
 def _safe_version(executable: str, args: tuple[str, ...] = ("--version",)) -> str | None:
-    """Run a quick version probe with a short timeout; return first non-empty line or None."""
+    """Run a quick version probe with a short timeout and sanitized env; return first line or None."""
     try:
         proc = subprocess.run(
             [executable, *args],
+            env=_sanitized_probe_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -117,10 +136,11 @@ def _probe_tool(name: str, version_args: tuple[str, ...] = ("--version",)) -> di
 def detect_api_keys(env: Mapping[str, str] | None = None) -> dict[str, bool]:
     """Return presence-only booleans for known API key environment variables.
 
-    Never reads, logs, stores, or returns actual secret values.
+    Checks key membership (``key in source``) only; never reads, inspects, logs,
+    stores, or returns actual secret values.
     """
     source = os.environ if env is None else env
-    return {key: bool(source.get(key)) for key in API_KEY_ENV_VARS}
+    return {key: (key in source) for key in API_KEY_ENV_VARS}
 
 
 def detect_clis() -> dict[str, dict[str, Any]]:

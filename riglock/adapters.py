@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from riglock import __version__
+
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 HARNESSES_DIR = Path(__file__).resolve().parent / "harnesses"
 
 HOOK_START = "# >>> RIGLOCK HOOK START >>>"
 HOOK_END = "# <<< RIGLOCK HOOK END <<<"
+HOOK_ORIG_NAME = "pre-commit.riglock.orig"
+HOOK_META_NAME = "pre-commit.riglock.meta.json"
+EXCLUDE_META_NAME = "riglock-exclude.meta.json"
 EVIDENCE_EXCLUDE_ENTRY = ".project/03_EVIDENCE/"
 
 SUPPORTED_HOSTS: tuple[str, ...] = ("orca", "claude-code", "codex", "cursor", "generic")
@@ -25,6 +34,72 @@ def render_template(template_text: str, variables: dict[str, str]) -> str:
     for key, value in variables.items():
         result = result.replace(f"{{{{{key}}}}}", value)
     return result
+
+
+def is_git_repo(path: Path | str) -> bool:
+    """Return True if path is inside a Git working tree (standard repo or linked worktree)."""
+    root = Path(path).resolve()
+    if not root.exists():
+        return False
+    proc = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip().lower() == "true":
+        return True
+    return (root / ".git").exists()
+
+
+def resolve_git_toplevel(repo_root: Path | str) -> Path:
+    """Resolve the Git repository toplevel via ``git rev-parse --show-toplevel``."""
+    root = Path(repo_root).resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Not a git repository: {root}")
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise FileNotFoundError(f"Not a git repository: {root}")
+    return Path(proc.stdout.strip()).resolve()
+
+
+def resolve_git_path(repo_root: Path | str, git_rel: str) -> Path:
+    """Resolve a Git path (handling core.hooksPath and linked worktrees) via ``git rev-parse --git-path``."""
+    root = Path(repo_root).resolve()
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-path", git_rel],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return (root / ".git" / git_rel).resolve()
+    raw = Path(proc.stdout.strip())
+    return raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+
+
+def resolve_git_hooks_dir(repo_root: Path | str) -> Path:
+    """Resolve the active Git hooks directory (respecting ``core.hooksPath`` and worktrees)."""
+    return resolve_git_path(repo_root, "hooks")
+
+
+def resolve_git_exclude_path(repo_root: Path | str) -> Path:
+    """Resolve the active ``info/exclude`` path (respecting linked worktrees)."""
+    return resolve_git_path(repo_root, "info/exclude")
 
 
 def _format_tier_summary(solved: dict[str, Any]) -> str:
@@ -42,6 +117,7 @@ def _format_tier_summary(solved: dict[str, Any]) -> str:
 def build_template_variables(
     solved: dict[str, Any],
     *,
+    host: str = "generic",
     bot_name: str = "RigLock Coordinator",
     bot_slug: str = "riglock-coordinator",
     bot_dir: Path | str | None = None,
@@ -58,6 +134,7 @@ def build_template_variables(
         else f"{resolved_dept_dir}/manifest.json"
     )
     return {
+        "HOST": host,
         "BOT_NAME": bot_name,
         "BOT_SLUG": bot_slug,
         "BOT_DIR": resolved_bot_dir,
@@ -72,20 +149,43 @@ def build_template_variables(
     }
 
 
-def _render_skills(target_skills_dir: Path, variables: dict[str, str]) -> list[str]:
-    written: list[str] = []
-    skills_src = TEMPLATES_DIR / "skills"
-    if not skills_src.is_dir():
-        return written
-    for skill_dir in sorted(skills_src.iterdir()):
-        tmpl = skill_dir / "SKILL.md.tmpl"
-        if not skill_dir.is_dir() or not tmpl.is_file():
-            continue
-        dest = target_skills_dir / skill_dir.name / "SKILL.md"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(render_template(tmpl.read_text(encoding="utf-8"), variables), encoding="utf-8")
-        written.append(str(dest))
-    return written
+def build_manifest_payload(
+    solved: dict[str, Any],
+    *,
+    host: str,
+    bot_name: str,
+    bot_slug: str,
+    bot_dir: str,
+    dept_dir: str,
+    user_language: str,
+) -> dict[str, Any]:
+    """Build a valid JSON-serializable manifest dictionary."""
+    return {
+        "version": __version__,
+        "schema": "riglock-manifest-v1",
+        "host": host,
+        "bot_name": bot_name,
+        "bot_slug": bot_slug,
+        "bot_dir": bot_dir,
+        "dept_dir": dept_dir,
+        "language_mandate": {
+            "internal": "English",
+            "user_facing": user_language,
+        },
+        "solver_mode": str(solved.get("mode", "gate-only")),
+        "cost_profile": str(solved.get("cost_profile", "balanced")),
+        "model_tiers": solved.get("tiers", {}),
+    }
+
+
+def _load_install_state(state_path: Path) -> dict[str, Any]:
+    if not state_path.is_file():
+        return {}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def _render_cursor_mdc(soul_text: str) -> str:
@@ -109,18 +209,25 @@ def install_host_adapter(
     dept_dir: Path | str | None = None,
     user_language: str = "English",
     preserve_manifest: bool = True,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Render parameterized RigLock templates to the specified host target."""
+    """Render parameterized RigLock templates to the specified host target with ownership tracking."""
     if host not in SUPPORTED_HOSTS:
         raise ValueError(f"Unsupported host {host!r}; expected one of {SUPPORTED_HOSTS}")
 
     root = Path(target_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     effective_dept = Path(dept_dir).resolve() if dept_dir else (root / "dept" if host == "orca" else root / ".riglock")
+    effective_dept.mkdir(parents=True, exist_ok=True)
     manifest_path = effective_dept / "manifest.json"
+    state_path = effective_dept / "install-state.json"
+
+    prev_state = _load_install_state(state_path)
+    prev_owned = {str(Path(p).resolve()) for p in prev_state.get("owned_files", []) if isinstance(p, str)}
 
     variables = build_template_variables(
         solved,
+        host=host,
         bot_name=bot_name,
         bot_slug=bot_slug,
         bot_dir=root,
@@ -131,168 +238,330 @@ def install_host_adapter(
 
     soul_tmpl = (TEMPLATES_DIR / "SOUL.md.tmpl").read_text(encoding="utf-8")
     charter_tmpl = (TEMPLATES_DIR / "CHARTER.md.tmpl").read_text(encoding="utf-8")
-    manifest_tmpl = (TEMPLATES_DIR / "MANIFEST.json.tmpl").read_text(encoding="utf-8")
-
     soul_rendered = render_template(soul_tmpl, variables)
     charter_rendered = render_template(charter_tmpl, variables)
-    manifest_rendered = render_template(manifest_tmpl, variables)
+
+    manifest_payload = build_manifest_payload(
+        solved,
+        host=host,
+        bot_name=bot_name,
+        bot_slug=bot_slug,
+        bot_dir=variables["BOT_DIR"],
+        dept_dir=variables["DEPT_DIR"],
+        user_language=user_language,
+    )
+    manifest_rendered = json.dumps(manifest_payload, indent=2, ensure_ascii=False) + "\n"
 
     written_files: list[str] = []
     preserved_files: list[str] = []
+    preserved_user_files: list[str] = []
+    owned_files: set[str] = set(prev_owned)
+
+    def _write_managed(dest: Path, content: str, *, always_owned: bool = False) -> None:
+        resolved = str(dest.resolve())
+        if dest.exists() and not always_owned and not force and resolved not in prev_owned:
+            preserved_files.append(str(dest))
+            preserved_user_files.append(str(dest))
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        written_files.append(str(dest))
+        owned_files.add(resolved)
+
+    def _write_skills(skills_dest_dir: Path) -> None:
+        skills_src = TEMPLATES_DIR / "skills"
+        if not skills_src.is_dir():
+            return
+        for skill_dir in sorted(skills_src.iterdir()):
+            tmpl = skill_dir / "SKILL.md.tmpl"
+            if not skill_dir.is_dir() or not tmpl.is_file():
+                continue
+            dest = skills_dest_dir / skill_dir.name / "SKILL.md"
+            _write_managed(dest, render_template(tmpl.read_text(encoding="utf-8"), variables))
+
+    if manifest_path.exists() and preserve_manifest:
+        preserved_files.append(str(manifest_path))
+        if str(manifest_path.resolve()) in prev_owned or state_path.is_file():
+            owned_files.add(str(manifest_path.resolve()))
+    else:
+        _write_managed(manifest_path, manifest_rendered, always_owned=True)
 
     if host == "orca":
-        effective_dept.mkdir(parents=True, exist_ok=True)
-        soul_path = root / "SOUL.md"
-        soul_path.write_text(soul_rendered, encoding="utf-8")
-        written_files.append(str(soul_path))
-
-        charter_path = effective_dept / "CHARTER.md"
-        charter_path.write_text(charter_rendered, encoding="utf-8")
-        written_files.append(str(charter_path))
-
-        if manifest_path.exists() and preserve_manifest:
-            preserved_files.append(str(manifest_path))
-        else:
-            manifest_path.write_text(manifest_rendered, encoding="utf-8")
-            written_files.append(str(manifest_path))
-
+        _write_managed(root / "SOUL.md", soul_rendered)
+        _write_managed(effective_dept / "CHARTER.md", charter_rendered)
         for example_name in ("PROJECTS.md.example", "VAULTS.md.example"):
             target_ex = effective_dept / example_name.replace(".example", "")
             if not target_ex.exists():
-                target_ex.write_text((TEMPLATES_DIR / example_name).read_text(encoding="utf-8"), encoding="utf-8")
-                written_files.append(str(target_ex))
-
-        written_files.extend(_render_skills(effective_dept / "skills", variables))
+                _write_managed(target_ex, (TEMPLATES_DIR / example_name).read_text(encoding="utf-8"))
+        _write_skills(effective_dept / "skills")
 
     elif host == "claude-code":
-        claude_md = root / "CLAUDE.md"
-        claude_md.write_text(soul_rendered, encoding="utf-8")
-        written_files.append(str(claude_md))
-        written_files.extend(_render_skills(root / ".claude" / "skills", variables))
+        _write_managed(root / "CLAUDE.md", soul_rendered)
+        _write_skills(root / ".claude" / "skills")
 
     elif host == "codex":
-        agents_md = root / "AGENTS.md"
-        agents_md.write_text(soul_rendered, encoding="utf-8")
-        written_files.append(str(agents_md))
-        written_files.extend(_render_skills(root / ".agents" / "skills", variables))
+        _write_managed(root / "AGENTS.md", soul_rendered)
+        _write_skills(root / ".agents" / "skills")
 
     elif host == "cursor":
-        mdc_path = root / ".cursor" / "rules" / "riglock.mdc"
-        mdc_path.parent.mkdir(parents=True, exist_ok=True)
-        mdc_path.write_text(_render_cursor_mdc(soul_rendered), encoding="utf-8")
-        written_files.append(str(mdc_path))
+        _write_managed(root / ".cursor" / "rules" / "riglock.mdc", _render_cursor_mdc(soul_rendered))
 
     elif host == "generic":
-        agents_md = root / "AGENTS.md"
-        agents_md.write_text(soul_rendered, encoding="utf-8")
-        written_files.append(str(agents_md))
+        _write_managed(root / "AGENTS.md", soul_rendered)
+
+    state_payload = {
+        "version": 1,
+        "host": host,
+        "target_root": str(root),
+        "dept_dir": str(effective_dept),
+        "manifest_path": str(manifest_path),
+        "owned_files": sorted(owned_files),
+        "preserved_user_files": sorted(set(preserved_user_files)),
+    }
+    state_path.write_text(json.dumps(state_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return {
         "host": host,
         "target_root": str(root),
+        "dept_dir": str(effective_dept),
+        "manifest_path": str(manifest_path),
+        "install_state_path": str(state_path),
         "written_files": written_files,
         "preserved_files": preserved_files,
+        "preserved_user_files": preserved_user_files,
+        "owned_files": sorted(owned_files),
     }
 
 
-def build_riglock_hook_block() -> str:
-    """Build the fenced shell snippet for RigLock pre-commit checks."""
+def build_riglock_hook_block(*, with_orig: bool = False) -> str:
+    """Build the fenced POSIX shell wrapper snippet for RigLock pre-commit checks."""
+    pkg_posix = PACKAGE_ROOT.as_posix()
     py_posix = Path(sys.executable).as_posix()
-    gate_posix = (HARNESSES_DIR / "git_gate.py").as_posix()
-    return "\n".join([
-        HOOK_START,
-        f'"{py_posix}" "{gate_posix}" pre-commit-check || exit $?',
+    sep = os.pathsep
+
+    lines = [HOOK_START]
+    if with_orig:
+        lines.extend([
+            'HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"',
+            f'ORIG_HOOK="$HOOK_DIR/{HOOK_ORIG_NAME}"',
+            'if [ -f "$ORIG_HOOK" ] && [ -x "$ORIG_HOOK" ]; then',
+            '  "$ORIG_HOOK" "$@"',
+            '  ORIG_RC=$?',
+            '  if [ "$ORIG_RC" -ne 0 ]; then',
+            '    exit "$ORIG_RC"',
+            '  fi',
+            'fi',
+        ])
+    lines.extend([
+        'REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+        'if [ -n "${PYTHONPATH:-}" ]; then',
+        f'  PYTHONPATH="{pkg_posix}{sep}$PYTHONPATH"',
+        'else',
+        f'  PYTHONPATH="{pkg_posix}"',
+        'fi',
+        'export PYTHONPATH',
+        f'"{py_posix}" -B -m riglock pre-commit --repo "$REPO_ROOT" || exit $?',
         HOOK_END,
     ])
+    return "\n".join(lines)
 
 
 def chain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
-    """Non-invasively append or update the fenced RigLock block in ``.git/hooks/pre-commit``."""
-    root = Path(repo_root).resolve()
-    hooks_dir = root / ".git" / "hooks"
-    if not (root / ".git").exists():
-        raise FileNotFoundError(f"Not a git repository: {root}")
+    """Non-invasively wrap an existing pre-commit hook or install a fresh RigLock pre-commit hook."""
+    resolve_git_toplevel(repo_root)
+    hooks_dir = resolve_git_hooks_dir(repo_root)
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_path = hooks_dir / "pre-commit"
-    block = build_riglock_hook_block()
+    orig_path = hooks_dir / HOOK_ORIG_NAME
+    meta_path = hooks_dir / HOOK_META_NAME
 
     if hook_path.is_file():
-        existing = hook_path.read_text(encoding="utf-8", errors="replace")
-        pattern = re.compile(
-            re.escape(HOOK_START) + r".*?" + re.escape(HOOK_END),
-            re.DOTALL,
-        )
-        if pattern.search(existing):
-            updated = pattern.sub(block, existing)
+        existing_bytes = hook_path.read_bytes()
+        if HOOK_START.encode("utf-8") in existing_bytes:
+            has_orig = orig_path.is_file()
             action = "updated"
         else:
-            sep = "" if existing.endswith("\n") or not existing else "\n"
-            updated = f"{existing}{sep}\n{block}\n"
+            orig_mode = stat.S_IMODE(hook_path.stat().st_mode)
+            orig_path.write_bytes(existing_bytes)
+            try:
+                os.chmod(orig_path, orig_mode)
+            except OSError:
+                pass
+            meta_payload = {
+                "version": 1,
+                "hook_path": str(hook_path),
+                "orig_path": str(orig_path),
+                "orig_mode": orig_mode,
+                "orig_sha256": hashlib.sha256(existing_bytes).hexdigest(),
+                "existed_before": True,
+            }
+            meta_path.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
+            has_orig = True
             action = "chained"
     else:
-        updated = f"#!/bin/sh\n\n{block}\n"
+        has_orig = False
         action = "created"
+        meta_payload = {
+            "version": 1,
+            "hook_path": str(hook_path),
+            "orig_path": None,
+            "existed_before": False,
+        }
+        meta_path.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
 
-    hook_path.write_text(updated, encoding="utf-8")
+    wrapper = f"#!/bin/sh\n\n{build_riglock_hook_block(with_orig=has_orig)}\n"
+    hook_path.write_bytes(wrapper.encode("utf-8"))
     try:
         os.chmod(hook_path, 0o755)
     except OSError:
         pass
-    return {"hook_path": str(hook_path), "action": action}
+    return {
+        "hook_path": str(hook_path),
+        "hooks_dir": str(hooks_dir),
+        "orig_backup": str(orig_path) if has_orig else None,
+        "action": action,
+    }
 
 
 def unchain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
-    """Remove only the fenced RigLock block from ``.git/hooks/pre-commit``, preserving user hooks."""
+    """Restore any pre-existing pre-commit hook byte-for-byte (with mode) or remove RigLock's hook."""
     root = Path(repo_root).resolve()
-    hook_path = root / ".git" / "hooks" / "pre-commit"
+    hooks_dir = resolve_git_hooks_dir(root) if is_git_repo(root) else (root / ".git" / "hooks")
+    hook_path = hooks_dir / "pre-commit"
+    orig_path = hooks_dir / HOOK_ORIG_NAME
+    meta_path = hooks_dir / HOOK_META_NAME
+
     if not hook_path.is_file():
+        if orig_path.is_file():
+            orig_bytes = orig_path.read_bytes()
+            orig_mode = _read_orig_mode(meta_path, orig_path)
+            hook_path.write_bytes(orig_bytes)
+            try:
+                os.chmod(hook_path, orig_mode)
+            except OSError:
+                pass
+            orig_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return {"hook_path": str(hook_path), "action": "restored_original"}
+        meta_path.unlink(missing_ok=True)
         return {"hook_path": str(hook_path), "action": "not_present"}
 
     existing = hook_path.read_text(encoding="utf-8", errors="replace")
+    if HOOK_START not in existing or HOOK_END not in existing:
+        return {"hook_path": str(hook_path), "action": "no_riglock_block"}
+
+    if orig_path.is_file():
+        orig_bytes = orig_path.read_bytes()
+        orig_mode = _read_orig_mode(meta_path, orig_path)
+        hook_path.write_bytes(orig_bytes)
+        try:
+            os.chmod(hook_path, orig_mode)
+        except OSError:
+            pass
+        orig_path.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)
+        return {
+            "hook_path": str(hook_path),
+            "action": "restored_original",
+            "restored_bytes": len(orig_bytes),
+            "restored_mode": oct(orig_mode),
+        }
+
     pattern = re.compile(
         r"\n?" + re.escape(HOOK_START) + r".*?" + re.escape(HOOK_END) + r"\n?",
         re.DOTALL,
     )
-    if not pattern.search(existing):
-        return {"hook_path": str(hook_path), "action": "no_riglock_block"}
-
     stripped = pattern.sub("\n", existing).strip()
+    meta_path.unlink(missing_ok=True)
     if not stripped or stripped == "#!/bin/sh":
         hook_path.unlink()
         return {"hook_path": str(hook_path), "action": "deleted_empty_hook"}
 
-    hook_path.write_text(stripped + "\n", encoding="utf-8")
+    hook_path.write_bytes((stripped + "\n").encode("utf-8"))
     return {"hook_path": str(hook_path), "action": "unchained"}
 
 
+def _read_orig_mode(meta_path: Path, orig_path: Path) -> int:
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta.get("orig_mode"), int):
+                return int(meta["orig_mode"])
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return stat.S_IMODE(orig_path.stat().st_mode)
+
+
+def _exclude_meta_path(exclude_path: Path) -> Path:
+    return exclude_path.parent.parent / EXCLUDE_META_NAME
+
+
+def _load_exclude_meta(meta_path: Path) -> dict[str, Any]:
+    if not meta_path.is_file():
+        return {"entries": {}}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"entries": {}}
+
+
 def ensure_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE_ENTRY) -> dict[str, Any]:
-    """Add ``.project/03_EVIDENCE/`` to ``.git/info/exclude`` without mutating ``.gitignore``."""
-    root = Path(repo_root).resolve()
-    info_dir = root / ".git" / "info"
-    if not (root / ".git").exists():
-        raise FileNotFoundError(f"Not a git repository: {root}")
-    info_dir.mkdir(parents=True, exist_ok=True)
-    exclude_path = info_dir / "exclude"
+    """Add ``.project/03_EVIDENCE/`` to ``info/exclude`` and record ownership without mutating ``.gitignore``."""
+    resolve_git_toplevel(repo_root)
+    exclude_path = resolve_git_exclude_path(repo_root)
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path = _exclude_meta_path(exclude_path)
+    meta = _load_exclude_meta(meta_path)
 
     existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
     lines = [ln.strip() for ln in existing.splitlines()]
     if entry in lines:
-        return {"exclude_path": str(exclude_path), "action": "already_present"}
+        prior_owned = bool(meta["entries"].get(entry, {}).get("owned", False))
+        meta["entries"][entry] = {"owned": prior_owned}
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return {"exclude_path": str(exclude_path), "action": "already_present", "owned": prior_owned}
 
     sep = "" if not existing or existing.endswith("\n") else "\n"
     exclude_path.write_text(f"{existing}{sep}{entry}\n", encoding="utf-8")
-    return {"exclude_path": str(exclude_path), "action": "added"}
+    meta["entries"][entry] = {"owned": True}
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return {"exclude_path": str(exclude_path), "action": "added", "owned": True}
 
 
 def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE_ENTRY) -> dict[str, Any]:
-    """Remove RigLock's entry from ``.git/info/exclude``."""
+    """Remove RigLock's entry from ``info/exclude`` ONLY if RigLock created it."""
     root = Path(repo_root).resolve()
-    exclude_path = root / ".git" / "info" / "exclude"
+    exclude_path = resolve_git_exclude_path(root) if is_git_repo(root) else (root / ".git" / "info" / "exclude")
+    meta_path = _exclude_meta_path(exclude_path)
+    meta = _load_exclude_meta(meta_path)
+    entry_meta = meta.get("entries", {}).get(entry)
+
     if not exclude_path.is_file():
-        return {"exclude_path": str(exclude_path), "action": "not_present"}
+        if entry in meta.get("entries", {}):
+            del meta["entries"][entry]
+            if meta["entries"]:
+                meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            else:
+                meta_path.unlink(missing_ok=True)
+        return {"exclude_path": str(exclude_path), "action": "not_present", "owned": False}
+
+    owned = bool(entry_meta.get("owned", False)) if isinstance(entry_meta, dict) else False
+    if entry in meta.get("entries", {}):
+        del meta["entries"][entry]
+        if meta["entries"]:
+            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        else:
+            meta_path.unlink(missing_ok=True)
+
+    if not owned:
+        return {"exclude_path": str(exclude_path), "action": "preserved_preexisting", "owned": False}
+
     lines = exclude_path.read_text(encoding="utf-8", errors="replace").splitlines()
     kept = [ln for ln in lines if ln.strip() != entry]
     if len(kept) == len(lines):
-        return {"exclude_path": str(exclude_path), "action": "not_present"}
+        return {"exclude_path": str(exclude_path), "action": "not_present", "owned": True}
     exclude_path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-    return {"exclude_path": str(exclude_path), "action": "removed"}
+    return {"exclude_path": str(exclude_path), "action": "removed", "owned": True}

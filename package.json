@@ -10,13 +10,16 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node ./bin/riglock.js"
   },
   "files": [
     "bin/",
     "dist/",
-    "riglock/",
+    "riglock/**/*.py",
+    "riglock/**/*.tmpl",
+    "riglock/**/*.example",
     "LICENSE",
     "README.md"
   ],

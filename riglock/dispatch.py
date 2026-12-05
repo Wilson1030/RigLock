@@ -36,33 +36,110 @@ def resolve_hmac_key_file(key_file: Path | str | None = None) -> Path:
     return DEFAULT_HMAC_KEY_FILE.expanduser().resolve()
 
 
-def _assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> None:
-    parts_lower = [p.lower() for p in key_path.parts]
-    if ".git" in parts_lower:
-        raise DispatchError("UNSAFE_KEY_LOCATION", f"HMAC key must never live inside .git: {key_path}")
+def _existing_ancestor(path: Path) -> Path | None:
+    cur = path
+    while not cur.exists():
+        if cur.parent == cur:
+            return None
+        cur = cur.parent
+    return cur if cur.is_dir() else cur.parent
+
+
+def _is_inside_any_git_repo(path: Path) -> Path | None:
+    """Return enclosing git toplevel/gitdir if path lies inside any Git repo or worktree."""
+    for candidate in (path, *path.parents):
+        if candidate.name.lower() == ".git" or (candidate / ".git").exists():
+            return candidate
+    anc = _existing_ancestor(path)
+    if anc is not None:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=str(anc),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode == 0:
+            return anc
+    return None
+
+
+def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> None:
+    """Enforce mandatory containment: HMAC keys must never live inside any Git repo or worktree."""
+    raw_abs = Path(key_path).expanduser().absolute()
+    resolved_key = raw_abs.resolve()
+
+    for candidate in (raw_abs, resolved_key):
+        if ".git" in [p.lower() for p in candidate.parts]:
+            raise DispatchError("UNSAFE_KEY_LOCATION", f"HMAC key must never live inside .git: {resolved_key}")
+
     if repo_root is not None:
-        resolved_repo = Path(repo_root).resolve()
-        try:
-            key_path.relative_to(resolved_repo)
-        except ValueError:
-            return
+        resolved_repo = Path(repo_root).expanduser().resolve()
+        if resolved_key == resolved_repo or resolved_key.is_relative_to(resolved_repo):
+            raise DispatchError(
+                "UNSAFE_KEY_LOCATION",
+                f"HMAC key must live outside repository working tree ({resolved_repo}): {resolved_key}",
+            )
+        if resolved_repo.exists():
+            for git_arg in ("--git-dir", "--git-common-dir"):
+                proc = subprocess.run(
+                    ["git", "rev-parse", "--path-format=absolute", git_arg],
+                    cwd=str(resolved_repo),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    gdir = Path(proc.stdout.strip()).resolve()
+                    if resolved_key == gdir or resolved_key.is_relative_to(gdir):
+                        raise DispatchError(
+                            "UNSAFE_KEY_LOCATION",
+                            f"HMAC key must live outside git directory ({gdir}): {resolved_key}",
+                        )
+
+    enclosing = _is_inside_any_git_repo(resolved_key) or _is_inside_any_git_repo(raw_abs)
+    if enclosing is not None:
         raise DispatchError(
             "UNSAFE_KEY_LOCATION",
-            f"HMAC key must live outside repository working tree ({resolved_repo}): {key_path}",
+            f"HMAC key must live outside any Git repository/worktree ({enclosing}): {resolved_key}",
         )
 
 
+def _assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> None:
+    assert_key_outside_repo(key_path, repo_root=repo_root)
+
+
 def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> Path:
-    """Create the Coordinator HMAC-SHA256 key if missing and return its path."""
+    """Atomically create the Coordinator HMAC-SHA256 key (0o600 on POSIX) outside any repo."""
     key_path = resolve_hmac_key_file(key_file)
-    _assert_key_outside_repo(key_path, Path(repo_root) if repo_root is not None else None)
+    assert_key_outside_repo(key_path, Path(repo_root) if repo_root is not None else None)
     if not key_path.is_file():
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+        key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        token_bytes = (secrets.token_hex(32) + "\n").encode("utf-8")
+        tmp_path = key_path.parent / f".riglock-key-{os.getpid()}-{secrets.token_hex(6)}.tmp"
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.chmod(key_path, 0o600)
-        except OSError:
-            pass
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(token_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            try:
+                os.link(tmp_path, key_path)
+            except FileExistsError:
+                pass
+            except OSError:
+                if not key_path.exists():
+                    os.replace(tmp_path, key_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
     return key_path
 
 

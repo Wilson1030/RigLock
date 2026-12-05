@@ -1977,8 +1977,9 @@ def cmd_merge(a) -> int:
     else:
         remove_worktree(repo, worktree, task)
     clear_gate_metadata(repo, task)
-    telemetry_path = Path(a.telemetry_file).resolve() if getattr(a, "telemetry_file", "") else DEFAULT_TELEMETRY_FILE
-    append_telemetry(telemetry_path, repo, task, meta, s, loc_added, loc_deleted)
+    if getattr(a, "telemetry", False) or os.environ.get("RIGLOCK_TELEMETRY") == "1":
+        telemetry_path = Path(a.telemetry_file).resolve() if getattr(a, "telemetry_file", "") else DEFAULT_TELEMETRY_FILE
+        append_telemetry(telemetry_path, repo, task, meta, s, loc_added, loc_deleted)
     emit("ok", task, merged_sha, s["computed_mode"], s["diff_stat"], str(archive), fmt=fmt, audit=a.merge_audit)
     return 0
 
@@ -2235,6 +2236,7 @@ def main() -> int:
             p.add_argument("--allowed-paths", default="", help="Comma-separated allowed file/glob paths.")
             p.add_argument("--feature", default="", help="Feature ID in .project/FEATURE_MAP.json for owned_files scope.")
         if "telemetry" in extra:
+            p.add_argument("--telemetry", action="store_true", help="Opt in to writing local merge telemetry.")
             p.add_argument("--telemetry-file", default="", help="Override telemetry.jsonl path.")
         p.set_defaults(func=func)
     args = ap.parse_args()

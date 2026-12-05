@@ -1,16 +1,19 @@
-"""Tests for riglock.lifecycle and riglock.cli."""
+"""Tests for riglock.lifecycle, spine_adapter, git_gate telemetry, and riglock.cli."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from riglock.adapters import chain_pre_commit_hook, install_host_adapter
 from riglock.dispatch import ensure_hmac_key
+from riglock.harnesses import git_gate, spine_adapter
 from riglock.lifecycle import run_demo, run_doctor, run_upgrade
 from riglock.solver import solve_tiers
 
@@ -50,6 +53,185 @@ class TestLifecycle(unittest.TestCase):
             self.assertEqual(after_manifest["custom_rule"], "keep-me-intact")
             self.assertEqual(after_manifest["model_tiers"]["TIER_BUILD"]["model"], "custom-pinned-model")
 
+    def test_bare_upgrade_and_uninstall_infer_target_and_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "proj"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+            key_file = base / "secrets" / "hmac.key"
+            env = {
+                **os.environ,
+                "RIGLOCK_HMAC_KEY_FILE": str(key_file),
+                "PYTHONPATH": str(Path(__file__).resolve().parent.parent),
+            }
+
+            subprocess.run(
+                [sys.executable, "-B", "-m", "riglock", "init", "--yes", "--host", "generic", "--preset", "gate-only", "--no-color"],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                check=True,
+            )
+            self.assertTrue((repo / "AGENTS.md").is_file())
+            self.assertTrue((repo / ".riglock" / "manifest.json").is_file())
+            self.assertTrue((repo / ".riglock" / "install-state.json").is_file())
+
+            # Bare upgrade in cwd without --host or --target
+            up_proc = subprocess.run(
+                [sys.executable, "-B", "-m", "riglock", "upgrade"],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            up_data = json.loads(up_proc.stdout)
+            self.assertEqual(up_data["status"], "upgraded")
+            self.assertEqual(up_data["host"], "generic")
+            self.assertTrue(up_data["manifest_preserved"])
+
+            # Bare doctor in cwd without --repo or --manifest
+            doc_proc = subprocess.run(
+                [sys.executable, "-B", "-m", "riglock", "doctor"],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            doc_data = json.loads(doc_proc.stdout)
+            self.assertEqual(doc_data["status"], "ok")
+
+            # Bare uninstall in cwd without --repo, --host, or --target
+            un_proc = subprocess.run(
+                [sys.executable, "-B", "-m", "riglock", "uninstall"],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            un_data = json.loads(un_proc.stdout)
+            self.assertEqual(un_data["status"], "uninstalled")
+            self.assertFalse((repo / "AGENTS.md").exists())
+            self.assertFalse((repo / ".riglock").exists())
+            self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
+
+    def test_spine_adapter_routes_bitelock_and_falls_back_to_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(repo), check=True)
+            (repo / "ok.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "ok.py"], cwd=str(repo), check=True)
+
+            # Fallback to PythonSpine when bitelock binary is absent
+            res_py = spine_adapter.run_with_spine("auto", "pre-commit-check", ["--repo", str(repo), "--format", "json"], repo)
+            self.assertEqual(res_py["backend"], "python")
+            self.assertTrue(res_py["fallback_used"])
+            self.assertEqual(res_py["exit_code"], 0)
+
+            # Route through BiteLockSpine when bitelock binary exists and supports `gate`
+            fake_bin = base / "bitelock.cmd" if os.name == "nt" else base / "bitelock"
+            if os.name == "nt":
+                fake_bin.write_text(
+                    "@echo off\r\n"
+                    "if \"%1\"==\"--help\" (\r\n"
+                    "  echo Commands:\r\n"
+                    "  echo   gate   Run gate check\r\n"
+                    "  exit /b 0\r\n"
+                    ")\r\n"
+                    "echo {\"status\":\"pass\",\"backend\":\"fake-bitelock\"}\r\n"
+                    "exit /b 0\r\n",
+                    encoding="utf-8",
+                )
+            else:
+                fake_bin.write_text(
+                    "#!/bin/sh\n"
+                    "if [ \"$1\" = \"--help\" ]; then\n"
+                    "  echo 'Commands:'\n"
+                    "  echo '  gate   Run gate check'\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    "echo '{\"status\":\"pass\",\"backend\":\"fake-bitelock\"}'\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                os.chmod(fake_bin, 0o755)
+
+            res_bl = spine_adapter.run_with_spine(
+                "auto",
+                "pre-commit-check",
+                ["--repo", str(repo), "--format", "json"],
+                repo,
+                bitelock_bin=str(fake_bin),
+            )
+            self.assertEqual(res_bl["backend"], "bitelock")
+            self.assertFalse(res_bl["fallback_used"])
+            self.assertEqual(res_bl["exit_code"], 0)
+            self.assertIn("fake-bitelock", res_bl["stdout"])
+
+    def test_merge_telemetry_strictly_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            wt_root = base / "wt"
+            key_file = base / "secrets" / "hmac.key"
+            telemetry_file = base / "telemetry.jsonl"
+            env_patch = {
+                "RIGLOCK_WORKTREE_ROOT": str(wt_root),
+                "PED_HMAC_KEY_FILE": str(key_file),
+            }
+            old_default = git_gate.DEFAULT_TELEMETRY_FILE
+            git_gate.DEFAULT_TELEMETRY_FILE = base / "default_telemetry.jsonl"
+            try:
+                with patch.dict(os.environ, env_patch, clear=False):
+                    os.environ.pop("RIGLOCK_TELEMETRY", None)
+                    gate_py = Path(git_gate.__file__).resolve()
+
+                    def _run_gate(*args: str, extra_env: dict[str, str] | None = None) -> None:
+                        subprocess.run(
+                            [sys.executable, "-B", str(gate_py), *args],
+                            cwd=str(repo),
+                            env={**os.environ, **(extra_env or {})},
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+
+                    repo.mkdir()
+                    _run_gate("init-repo", "--repo", str(repo))
+                    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+                    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+                    # Task 1: default merge without --telemetry or RIGLOCK_TELEMETRY=1 -> ZERO telemetry written
+                    _run_gate("spawn", "--repo", str(repo), "--task", "t1", "--hmac-key-file", str(key_file))
+                    wt1 = wt_root / repo.name / "t1"
+                    (wt1 / "a.py").write_text("def f() -> int:\n    return 1\n", encoding="utf-8")
+                    subprocess.run(["git", "add", "a.py"], cwd=str(wt1), check=True)
+                    subprocess.run(["git", "commit", "-m", "feat: a"], cwd=str(wt1), check=True, capture_output=True)
+                    _run_gate("gate", "--repo", str(repo), "--task", "t1", "--requested-mode", "fast", "--hmac-key-file", str(key_file))
+                    _run_gate("merge", "--repo", str(repo), "--task", "t1", "--hmac-key-file", str(key_file), "--telemetry-file", str(telemetry_file))
+                    self.assertFalse(telemetry_file.exists())
+                    self.assertFalse(git_gate.DEFAULT_TELEMETRY_FILE.exists())
+
+                    # Task 2: explicit --telemetry opt-in -> writes telemetry_file
+                    _run_gate("spawn", "--repo", str(repo), "--task", "t2", "--hmac-key-file", str(key_file))
+                    wt2 = wt_root / repo.name / "t2"
+                    (wt2 / "b.py").write_text("def g() -> int:\n    return 2\n", encoding="utf-8")
+                    subprocess.run(["git", "add", "b.py"], cwd=str(wt2), check=True)
+                    subprocess.run(["git", "commit", "-m", "feat: b"], cwd=str(wt2), check=True, capture_output=True)
+                    _run_gate("gate", "--repo", str(repo), "--task", "t2", "--requested-mode", "fast", "--hmac-key-file", str(key_file))
+                    _run_gate("merge", "--repo", str(repo), "--task", "t2", "--hmac-key-file", str(key_file), "--telemetry", "--telemetry-file", str(telemetry_file))
+                    self.assertTrue(telemetry_file.is_file())
+                    self.assertEqual(len(telemetry_file.read_text(encoding="utf-8").splitlines()), 1)
+            finally:
+                git_gate.DEFAULT_TELEMETRY_FILE = old_default
+
     def test_demo_end_to_end(self) -> None:
         result = run_demo()
         self.assertEqual(result["status"], "pass")
@@ -60,7 +242,7 @@ class TestLifecycle(unittest.TestCase):
 
     def test_cli_detect_and_solve_json(self) -> None:
         p1 = subprocess.run(
-            [sys.executable, "-m", "riglock", "detect"],
+            [sys.executable, "-B", "-m", "riglock", "detect"],
             capture_output=True,
             text=True,
             check=True,
@@ -69,7 +251,7 @@ class TestLifecycle(unittest.TestCase):
         self.assertIn("api_keys", d1)
 
         p2 = subprocess.run(
-            [sys.executable, "-m", "riglock", "solve", "--providers", "anthropic", "openai"],
+            [sys.executable, "-B", "-m", "riglock", "solve", "--providers", "anthropic", "openai"],
             capture_output=True,
             text=True,
             check=True,

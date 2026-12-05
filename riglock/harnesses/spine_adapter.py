@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pluggable GateSpine adapter for PED v5.0 (PythonSpine / BiteLockSpine).
 
-Detects native Rust `bitelock` binary on PATH or at
-`D:\\Orca\\bitelock\\target\\release\\bitelock.exe`, supports
+Detects native Rust `bitelock` binary on PATH or at the default cargo
+install path (`~/.cargo/bin/bitelock`), supports
 `--spine auto|python|bitelock`, caches probed capability tables, records
 `backend`, `spine_backend`, `binary_path`, and `elapsed_ms`, provides a
 `--benchmark` mode for live BiteLock vs Python timing, and cleanly falls back to
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -70,11 +71,11 @@ class PythonSpine(GateSpine):
     def run(self, subcmd: str, args: list[str], cwd: Path) -> dict:
         t0 = time.perf_counter()
         if subcmd in ("gate", "spawn", "merge", "pre-commit-check", "hook-sync"):
-            cmd = [sys.executable, str(GIT_GATE), subcmd, *args]
+            cmd = [sys.executable, "-B", str(GIT_GATE), subcmd, *args]
         elif subcmd == "slice":
-            cmd = [sys.executable, str(CONTEXT_SLICE), *args]
+            cmd = [sys.executable, "-B", str(CONTEXT_SLICE), *args]
         elif subcmd == "artifact":
-            cmd = [sys.executable, str(ARTIFACT_CHECKS), *args]
+            cmd = [sys.executable, "-B", str(ARTIFACT_CHECKS), *args]
         else:
             return {
                 "backend": self.backend,
@@ -85,7 +86,21 @@ class PythonSpine(GateSpine):
                 "stderr": f"Unsupported subcommand for PythonSpine: {subcmd}",
                 "fallback_used": False,
             }
-        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        py_env = {
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=py_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "backend": self.backend,

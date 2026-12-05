@@ -1,4 +1,4 @@
-"""Tests for RigLock Python ANSI wizard and init -> doctor -> reconfigure -> uninstall lifecycle."""
+"""Tests for RigLock Python/Node wizards, parity, UTF-8 transport, and safety checks."""
 
 from __future__ import annotations
 
@@ -6,15 +6,21 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from riglock.adapters import install_host_adapter
 from riglock.cli import main as cli_main
+from riglock.dispatch import DispatchError
 from riglock.lifecycle import run_doctor, run_uninstall
-from riglock.wizard import run_wizard
+from riglock.solver import solve_tiers
+from riglock.wizard import apply_configuration, resolve_wizard_defaults, run_wizard
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestWizard(unittest.TestCase):
@@ -40,6 +46,7 @@ class TestWizard(unittest.TestCase):
             self.assertFalse((target / "AGENTS.md").exists())
             self.assertFalse((target / ".riglock").exists())
             self.assertIn("RigLock Init - Local Only · Zero Telemetry", buf.getvalue())
+            self.assertIn("[dry-run] No target configuration files modified", buf.getvalue())
             self.assertIn("Dry-run complete", buf.getvalue())
 
     def test_theme_blue_purple_and_no_color(self) -> None:
@@ -61,6 +68,213 @@ class TestWizard(unittest.TestCase):
                     )
                 self.assertEqual(res["status"], "ok")
                 self.assertNotIn("\x1b[", buf.getvalue())
+
+    def test_pre_write_hmac_validation_writes_zero_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+            unsafe_key = repo / "inside_repo.key"
+
+            with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(unsafe_key)}, clear=False):
+                with self.assertRaises(DispatchError) as ctx:
+                    apply_configuration(
+                        host="codex",
+                        target_dir=repo,
+                        solved=solve_tiers(["anthropic", "openai"]),
+                        dry_run=False,
+                    )
+                self.assertEqual(ctx.exception.code, "UNSAFE_KEY_LOCATION")
+            self.assertFalse((repo / "AGENTS.md").exists())
+            self.assertFalse((repo / ".riglock").exists())
+            self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
+            self.assertFalse(unsafe_key.exists())
+
+    def test_manifest_json_valid_with_quotes_and_non_ascii_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "测试路径_non_ascii"
+            solved = solve_tiers(["anthropic", "openai"])
+            res = install_host_adapter(
+                "generic",
+                target,
+                solved,
+                bot_name='Bot "Quoted" \\ Name',
+                user_language='English "Strict"',
+            )
+            manifest = Path(res["manifest_path"])
+            self.assertTrue(manifest.is_file())
+            parsed = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["host"], "generic")
+            self.assertEqual(parsed["bot_name"], 'Bot "Quoted" \\ Name')
+            self.assertEqual(parsed["language_mandate"]["user_facing"], 'English "Strict"')
+
+    def test_reconfigure_preserves_host_cost_profile_language_and_providers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_base:
+            repo = Path(tmp_base) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+            key_file = Path(tmp_base) / "secrets" / "hmac.key"
+
+            with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(key_file)}, clear=False):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = cli_main([
+                        "init",
+                        "--yes",
+                        "--preset",
+                        "dual",
+                        "--host",
+                        "cursor",
+                        "--cost-profile",
+                        "lean",
+                        "--user-language",
+                        "Chinese (zh-CN)",
+                        "--target-dir",
+                        str(repo),
+                        "--json",
+                    ])
+                self.assertEqual(rc, 0)
+
+                defaults = resolve_wizard_defaults(reconfigure=True, target_dir=str(repo))
+                self.assertEqual(defaults["host"], "cursor")
+                self.assertEqual(defaults["cost_profile"], "lean")
+                self.assertEqual(defaults["user_language"], "Chinese (zh-CN)")
+                self.assertEqual(len(defaults["providers"]), 2)
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc2 = cli_main([
+                        "reconfigure",
+                        "--yes",
+                        "--target-dir",
+                        str(repo),
+                        "--json",
+                    ])
+                self.assertEqual(rc2, 0)
+                reconf_out = json.loads(buf.getvalue())
+                self.assertEqual(reconf_out["host"], "cursor")
+                self.assertEqual(reconf_out["solved"]["cost_profile"], "lean")
+                self.assertEqual(reconf_out["user_language"], "Chinese (zh-CN)")
+
+    def test_post_install_doctor_fail_propagates_nonzero_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "ws"
+            target.mkdir()
+            failing_doctor = {
+                "status": "fail",
+                "spine_backend": "python",
+                "checks": [{"name": "git", "status": "fail", "detail": "git missing"}],
+                "fix_hints": ["Install Git"],
+            }
+            with patch("riglock.wizard.run_doctor", return_value=failing_doctor):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cli_main([
+                        "init",
+                        "--yes",
+                        "--dry-run",
+                        "--host",
+                        "generic",
+                        "--target-dir",
+                        str(target),
+                        "--json",
+                    ])
+                self.assertEqual(rc, 1)
+
+    def test_node_cli_parity_theme_validation_utf8_and_doctor_exit(self) -> None:
+        node_bin = shutil.which("node")
+        dist_entry = REPO_ROOT / "dist" / "index.js"
+        if not node_bin or not dist_entry.is_file():
+            return
+
+        # Invalid --theme must exit 2
+        bad_theme = subprocess.run(
+            [node_bin, str(REPO_ROOT / "bin" / "riglock.js"), "--theme", "bogus"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(bad_theme.returncode, 2)
+
+        with tempfile.TemporaryDirectory() as tmp_base:
+            non_ascii = Path(tmp_base) / "项目_utf8_repo"
+            non_ascii.mkdir()
+            subprocess.run(["git", "init"], cwd=str(non_ascii), check=True, capture_output=True)
+            key_file = Path(tmp_base) / "secrets" / "hmac.key"
+            env = {**os.environ, "RIGLOCK_HMAC_KEY_FILE": str(key_file)}
+
+            init_proc = subprocess.run(
+                [
+                    node_bin,
+                    str(REPO_ROOT / "bin" / "riglock.js"),
+                    "init",
+                    "--yes",
+                    "--preset",
+                    "dual",
+                    "--host",
+                    "generic",
+                    "--cost-profile",
+                    "lean",
+                    "--user-language",
+                    "Chinese (zh-CN)",
+                    "--target-dir",
+                    str(non_ascii),
+                    "--no-color",
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(init_proc.returncode, 0, init_proc.stderr)
+            self.assertTrue((non_ascii / ".riglock" / "manifest.json").is_file())
+
+            # Node reconfigure preserves host, cost_profile, and language from Python defaults
+            reconf_proc = subprocess.run(
+                [
+                    node_bin,
+                    str(REPO_ROOT / "bin" / "riglock.js"),
+                    "reconfigure",
+                    "--yes",
+                    "--dry-run",
+                    "--target-dir",
+                    str(non_ascii),
+                    "--no-color",
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(reconf_proc.returncode, 0, reconf_proc.stderr)
+            self.assertIn("Host: generic", reconf_proc.stdout)
+            self.assertIn("Language: Chinese (zh-CN)", reconf_proc.stdout)
+            self.assertIn("Cost: lean", reconf_proc.stdout)
+            self.assertIn("[dry-run] No target configuration files modified", reconf_proc.stdout)
+
+            # Doctor fail propagates non-zero exit through Node CLI
+            bad_doc = subprocess.run(
+                [
+                    node_bin,
+                    str(REPO_ROOT / "bin" / "riglock.js"),
+                    "doctor",
+                    "--repo",
+                    str(non_ascii),
+                    "--hmac-key-file",
+                    str(non_ascii / "bad.key"),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_doc.returncode, 1)
 
     def test_full_lifecycle_init_doctor_reconfigure_uninstall(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_base:

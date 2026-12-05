@@ -2,6 +2,11 @@ import { runRiglockJson } from "./python.js";
 import { CostProfile, HostName, PresetName, runNodeWizard } from "./wizard.js";
 import { ThemeName } from "./theme.js";
 
+const VALID_THEMES: readonly ThemeName[] = ["blue", "purple"];
+const VALID_PRESETS: readonly PresetName[] = ["auto", "dual", "single", "gate-only"];
+const VALID_COST_PROFILES: readonly CostProfile[] = ["lean", "balanced", "full"];
+const VALID_HOSTS: readonly HostName[] = ["orca", "claude-code", "codex", "cursor", "generic"];
+
 function printHelp(): void {
   console.log(`RigLock v0.1.0 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
 
@@ -13,7 +18,7 @@ Commands:
   reconfigure     Re-run the wizard using existing manifest defaults
   doctor          Verify Python, Git, hooks, manifest, HMAC key, and spine
   upgrade         Upgrade templates/skills while preserving manifest.json
-  uninstall       Remove RigLock hook blocks and managed files
+  uninstall       Remove RigLock hooks, owned excludes, and managed files
   demo            Run isolated 0-token gate demo (violation -> block -> fix -> pass)
 
 Options:
@@ -26,17 +31,35 @@ Options:
   --host <orca|claude-code|codex|cursor|generic>
   --user-language <lang>        English | Chinese (zh-CN) | Follow user
   --cost-profile <lean|balanced|full>
+  --force                       Overwrite existing user-owned host files
   --version, -v                 Show version
   --help, -h                    Show this help
 `);
 }
 
-function getFlagValue(args: string[], flag: string): string | undefined {
+function getFlagValue(args: string[], flag: string): { present: boolean; value?: string; missingValue: boolean } {
   const idx = args.indexOf(flag);
-  if (idx !== -1 && idx + 1 < args.length) {
-    return args[idx + 1];
+  if (idx === -1) {
+    return { present: false, missingValue: false };
   }
-  return undefined;
+  const next = args[idx + 1];
+  if (next === undefined || next.startsWith("-")) {
+    return { present: true, missingValue: true };
+  }
+  return { present: true, value: next, missingValue: false };
+}
+
+function validateChoice<T extends string>(
+  flag: string,
+  val: string | undefined,
+  allowed: readonly T[]
+): T | undefined {
+  if (val === undefined) return undefined;
+  if (!(allowed as readonly string[]).includes(val)) {
+    console.error(`Invalid value for ${flag}: '${val}' (expected one of: ${allowed.join(", ")})`);
+    return undefined;
+  }
+  return val as T;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -66,12 +89,67 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (command === "init" || command === "reconfigure") {
-    const theme = (getFlagValue(rest, "--theme") ?? "blue") as ThemeName;
-    const preset = (getFlagValue(rest, "--preset") ?? "auto") as PresetName;
-    const costProfile = (getFlagValue(rest, "--cost-profile") ?? "balanced") as CostProfile;
-    const host = getFlagValue(rest, "--host") as HostName | undefined;
-    const targetDir = getFlagValue(rest, "--target-dir");
-    const userLanguage = getFlagValue(rest, "--user-language") ?? getFlagValue(rest, "--language");
+    const themeFlag = getFlagValue(rest, "--theme");
+    if (themeFlag.missingValue) {
+      console.error("Missing value for --theme (expected: blue, purple)");
+      return 2;
+    }
+    let theme: ThemeName = "blue";
+    if (themeFlag.present) {
+      const checked = validateChoice("--theme", themeFlag.value, VALID_THEMES);
+      if (!checked) return 2;
+      theme = checked;
+    }
+
+    const presetFlag = getFlagValue(rest, "--preset");
+    if (presetFlag.missingValue) {
+      console.error(`Missing value for --preset (expected: ${VALID_PRESETS.join(", ")})`);
+      return 2;
+    }
+    let preset: PresetName = "auto";
+    if (presetFlag.present) {
+      const checked = validateChoice("--preset", presetFlag.value, VALID_PRESETS);
+      if (!checked) return 2;
+      preset = checked;
+    }
+
+    const costFlag = getFlagValue(rest, "--cost-profile");
+    if (costFlag.missingValue) {
+      console.error(`Missing value for --cost-profile (expected: ${VALID_COST_PROFILES.join(", ")})`);
+      return 2;
+    }
+    let costProfile: CostProfile | undefined = undefined;
+    if (costFlag.present) {
+      const checked = validateChoice("--cost-profile", costFlag.value, VALID_COST_PROFILES);
+      if (!checked) return 2;
+      costProfile = checked;
+    }
+
+    const hostFlag = getFlagValue(rest, "--host");
+    if (hostFlag.missingValue) {
+      console.error(`Missing value for --host (expected: ${VALID_HOSTS.join(", ")})`);
+      return 2;
+    }
+    let host: HostName | undefined = undefined;
+    if (hostFlag.present) {
+      const checked = validateChoice("--host", hostFlag.value, VALID_HOSTS);
+      if (!checked) return 2;
+      host = checked;
+    }
+
+    const targetFlag = getFlagValue(rest, "--target-dir");
+    if (targetFlag.missingValue) {
+      console.error("Missing value for --target-dir");
+      return 2;
+    }
+
+    const langFlag = getFlagValue(rest, "--user-language");
+    const langAliasFlag = getFlagValue(rest, "--language");
+    if (langFlag.missingValue || langAliasFlag.missingValue) {
+      console.error("Missing value for --user-language");
+      return 2;
+    }
+    const userLanguage = langFlag.value ?? langAliasFlag.value;
 
     return runNodeWizard({
       reconfigure: command === "reconfigure",
@@ -80,10 +158,11 @@ export async function main(argv: string[]): Promise<number> {
       yes: rest.includes("--yes") || rest.includes("-y"),
       preset,
       dryRun: rest.includes("--dry-run"),
-      targetDir,
+      targetDir: targetFlag.value,
       host,
       userLanguage,
       costProfile,
+      force: rest.includes("--force"),
     });
   }
 

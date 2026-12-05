@@ -14,13 +14,63 @@ function Find-Python {
     foreach ($cand in @("python", "python3", "py")) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
         if ($null -eq $cmd) { continue }
-        $pyArgs = if ($cand -eq "py") { @("-3", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)") } else { @("-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)") }
+        $pyArgs = if ($cand -eq "py") { @("-3", "-B", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)") } else { @("-B", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)") }
         & $cand @pyArgs 2>$null
         if ($LASTEXITCODE -eq 0) {
             return $cand
         }
     }
     return $null
+}
+
+function Test-RigLockPayload {
+    param([Parameter(Mandatory = $true)][string]$Dir)
+    return (Test-Path (Join-Path $Dir "init.py")) -and (Test-Path (Join-Path $Dir "riglock"))
+}
+
+function Install-StagedRigLock {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceRoot,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [Parameter(Mandatory = $true)][string]$StageRoot
+    )
+    if (-not (Test-RigLockPayload -Dir $SourceRoot)) {
+        throw "Staged RigLock payload is incomplete (missing init.py or riglock/): $SourceRoot"
+    }
+
+    if (Test-Path $Destination) {
+        if (-not (Test-Path $Destination -PathType Container)) {
+            throw "Destination exists and is not a directory: $Destination"
+        }
+        $existingItems = @(Get-ChildItem -Force -Path $Destination)
+        if ($existingItems.Count -gt 0) {
+            $isOwned = (Test-Path (Join-Path $Destination ".riglock-app-marker")) -or (Test-RigLockPayload -Dir $Destination)
+            if (-not $isOwned) {
+                throw "Refusing to overwrite non-RigLock directory: $Destination"
+            }
+            $backupDir = Join-Path $StageRoot "backup-prev"
+            Move-Item -Path $Destination -Destination $backupDir
+            try {
+                New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+                Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $Destination -Recurse -Force
+            } catch {
+                if (Test-Path $Destination) { Remove-Item -Path $Destination -Recurse -Force -ErrorAction SilentlyContinue }
+                if (Test-Path $backupDir) { Move-Item -Path $backupDir -Destination $Destination }
+                throw
+            }
+        } else {
+            Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $Destination -Recurse -Force
+        }
+    } else {
+        $parent = Split-Path -Parent $Destination
+        if ($parent -and -not (Test-Path $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+        Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $Destination -Recurse -Force
+    }
+
+    Set-Content -Path (Join-Path $Destination ".riglock-app-marker") -Value "riglock-app-v1" -Encoding ASCII
 }
 
 function Invoke-RigLockInit {
@@ -42,38 +92,62 @@ function Invoke-RigLockInit {
     }
     $initPy = Join-Path $AppDir "init.py"
     if ($py -eq "py") {
-        & py -3 $initPy @ExtraArgs
+        & py -3 -B $initPy @ExtraArgs
     } else {
-        & $py $initPy @ExtraArgs
+        & $py -B $initPy @ExtraArgs
     }
     exit $LASTEXITCODE
 }
 
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-if ((Test-Path (Join-Path $ScriptDir "init.py")) -and (Test-Path (Join-Path $ScriptDir "riglock"))) {
+if (Test-RigLockPayload -Dir $ScriptDir) {
     Invoke-RigLockInit -AppDir $ScriptDir -ExtraArgs $args
 }
 
 Write-Host "Downloading RigLock ($RigLockVersion) to $InstallDir..."
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$StageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("riglock-stage-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $StageRoot | Out-Null
+
 $ZipUrl = "$RigLockRepo/releases/download/$RigLockVersion/riglock-$RigLockVersion.zip"
-$TmpZip = Join-Path ([System.IO.Path]::GetTempPath()) "riglock-$RigLockVersion.zip"
+$TmpZip = Join-Path $StageRoot "riglock-$RigLockVersion.zip"
+$InstalledOk = $false
 
 try {
-    Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
-    $ExtractTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("riglock-extract-" + [Guid]::NewGuid().ToString("N"))
-    Expand-Archive -Path $TmpZip -DestinationPath $ExtractTmp -Force
-    $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
-    $SourceRoot = if ($Inner -and (Test-Path (Join-Path $Inner.FullName "init.py"))) { $Inner.FullName } else { $ExtractTmp }
-    Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $InstallDir -Recurse -Force
-    Remove-Item -Path $TmpZip, $ExtractTmp -Recurse -Force -ErrorAction SilentlyContinue
-    Invoke-RigLockInit -AppDir $InstallDir -ExtraArgs $args
-} catch {
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-        if (Test-Path $InstallDir) { Remove-Item -Path $InstallDir -Recurse -Force }
-        & git clone --depth 1 $RigLockRepo $InstallDir
-        Invoke-RigLockInit -AppDir $InstallDir -ExtraArgs $args
+    $StagedSource = $null
+    try {
+        Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
+        $ExtractTmp = Join-Path $StageRoot ("extract-" + [Guid]::NewGuid().ToString("N"))
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($TmpZip, $ExtractTmp)
+        $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
+        $Candidate = if ($Inner -and (Test-RigLockPayload -Dir $Inner.FullName)) { $Inner.FullName } else { $ExtractTmp }
+        if (Test-RigLockPayload -Dir $Candidate) {
+            $StagedSource = $Candidate
+        }
+    } catch {
+        $StagedSource = $null
     }
-    Write-Error "Could not download RigLock release archive or clone repository: $_"
-    exit 1
+
+    if (-not $StagedSource) {
+        if (Get-Command git -ErrorAction SilentlyContinue) {
+            $CloneDir = Join-Path $StageRoot "clone"
+            & git clone --depth 1 $RigLockRepo $CloneDir
+            if ($LASTEXITCODE -eq 0 -and (Test-RigLockPayload -Dir $CloneDir)) {
+                $StagedSource = $CloneDir
+            }
+        }
+    }
+
+    if (-not $StagedSource) {
+        throw "Could not download RigLock release archive or clone repository."
+    }
+
+    Install-StagedRigLock -SourceRoot $StagedSource -Destination $InstallDir -StageRoot $StageRoot
+    $InstalledOk = $true
+} finally {
+    Remove-Item -Path $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($InstalledOk) {
+    Invoke-RigLockInit -AppDir $InstallDir -ExtraArgs $args
 }

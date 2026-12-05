@@ -24,15 +24,29 @@ const CANDIDATES: PythonCandidate[] =
 
 let cachedPython: PythonCandidate | null = null;
 
+function buildPythonEnv(): NodeJS.ProcessEnv {
+  const sep = process.platform === "win32" ? ";" : ":";
+  return {
+    ...process.env,
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "utf-8",
+    PYTHONDONTWRITEBYTECODE: "1",
+    PYTHONPATH: process.env.PYTHONPATH
+      ? `${PACKAGE_ROOT}${sep}${process.env.PYTHONPATH}`
+      : PACKAGE_ROOT,
+  };
+}
+
 export function findPython(): PythonCandidate {
   if (cachedPython) {
     return cachedPython;
   }
+  const env = buildPythonEnv();
   for (const cand of CANDIDATES) {
     const res = spawnSync(
       cand.cmd,
-      [...cand.prefixArgs, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"],
-      { encoding: "utf-8", stdio: "pipe" }
+      [...cand.prefixArgs, "-B", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"],
+      { encoding: "utf-8", env, stdio: "pipe" }
     );
     if (res.status === 0) {
       cachedPython = cand;
@@ -44,11 +58,8 @@ export function findPython(): PythonCandidate {
 
 export function runRiglockJson<T = unknown>(args: string[], allowNonZero = false): { status: number; data: T } {
   const py = findPython();
-  const env = {
-    ...process.env,
-    PYTHONPATH: process.env.PYTHONPATH ? `${PACKAGE_ROOT}${process.platform === "win32" ? ";" : ":"}${process.env.PYTHONPATH}` : PACKAGE_ROOT,
-  };
-  const res = spawnSync(py.cmd, [...py.prefixArgs, "-m", "riglock", ...args], {
+  const env = buildPythonEnv();
+  const res = spawnSync(py.cmd, [...py.prefixArgs, "-B", "-m", "riglock", ...args], {
     encoding: "utf-8",
     env,
     stdio: ["ignore", "pipe", "pipe"],

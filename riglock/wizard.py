@@ -15,11 +15,12 @@ from riglock.adapters import (
     chain_pre_commit_hook,
     ensure_git_info_exclude,
     install_host_adapter,
+    is_git_repo,
 )
 from riglock.detect import PROVIDER_BY_KEY, detect_environment
-from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
-from riglock.lifecycle import run_doctor
-from riglock.solver import COST_PROFILES, PROVIDER_CATALOG, PROVIDER_PRIORITY, TIERS, solve_tiers
+from riglock.dispatch import assert_key_outside_repo, ensure_hmac_key, resolve_hmac_key_file
+from riglock.lifecycle import infer_install_context, run_doctor
+from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, solve_tiers
 
 THEMES = ("blue", "purple")
 PRESETS = ("auto", "dual", "single", "gate-only")
@@ -361,23 +362,74 @@ def smart_default_target(host: str, explicit_target: str | None = None) -> Path:
     if explicit_target:
         return Path(explicit_target).expanduser().resolve()
     cwd = Path.cwd().resolve()
-    if (cwd / ".git").exists():
+    if is_git_repo(cwd):
         return cwd
     if host == "orca":
         return (Path.home() / ".orca" / "bots" / "riglock-coordinator").resolve()
     return cwd
 
 
-def _load_existing_manifest(target_root: Path, host: str) -> dict[str, Any]:
-    dept = target_root / ("dept" if host == "orca" else ".riglock")
-    manifest = dept / "manifest.json"
-    if not manifest.is_file():
-        return {}
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+def resolve_wizard_defaults(
+    *,
+    reconfigure: bool = False,
+    preset: str = "auto",
+    target_dir: str | None = None,
+    host: str | None = None,
+    user_language: str | None = None,
+    cost_profile: str | None = None,
+) -> dict[str, Any]:
+    """Centralize init/reconfigure default resolution across Python and Node wizards."""
+    env_info = detect_environment(cwd=target_dir)
+    detected_hosts = env_info.get("hosts", ["generic"])
+    initial_host = host or (detected_hosts[0] if detected_hosts else "generic")
+    initial_target = smart_default_target(initial_host, target_dir)
+
+    existing: dict[str, Any] = {}
+    state: dict[str, Any] = {}
+    if reconfigure:
+        ctx = infer_install_context(target_root=initial_target, host=host)
+        existing = ctx["manifest"]
+        state = ctx["state"]
+
+    selected_host = host or str(existing.get("host") or state.get("host") or initial_host)
+    if selected_host not in SUPPORTED_HOSTS:
+        selected_host = initial_host
+
+    selected_target = str(smart_default_target(selected_host, target_dir))
+    selected_lang = user_language or str(existing.get("language_mandate", {}).get("user_facing") or "English")
+    existing_cost = str(existing.get("cost_profile") or "")
+    selected_cost_profile = (
+        cost_profile
+        if cost_profile in COST_PROFILES
+        else (existing_cost if existing_cost in COST_PROFILES else "balanced")
+    )
+
+    detected_providers = infer_detected_providers(env_info)
+    if reconfigure and isinstance(existing.get("model_tiers"), dict):
+        rank = {p: idx for idx, p in enumerate(PROVIDER_PRIORITY)}
+        found_existing = {
+            spec.get("provider")
+            for spec in existing["model_tiers"].values()
+            if isinstance(spec, dict) and spec.get("enabled") and spec.get("provider")
+        }
+        existing_providers = sorted([p for p in found_existing if p in rank], key=lambda p: rank[p])
+        if preset == "auto":
+            selected_providers = existing_providers
+        else:
+            selected_providers = resolve_preset_providers(preset, existing_providers or detected_providers)
+    else:
+        selected_providers = resolve_preset_providers(preset, detected_providers)
+
+    return {
+        "env": env_info,
+        "detected_hosts": detected_hosts,
+        "host": selected_host,
+        "target_dir": selected_target,
+        "user_language": selected_lang,
+        "cost_profile": selected_cost_profile,
+        "providers": selected_providers,
+        "reconfigure": reconfigure,
+    }
 
 
 def _render_routing_table(ui: WizardUI, solved: dict[str, Any]) -> None:
@@ -446,10 +498,11 @@ def apply_configuration(
     user_language: str = "English",
     dry_run: bool = False,
     preserve_manifest: bool = False,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Execute or simulate Step 4 installation (adapter, hook chaining, exclude, HMAC key)."""
+    """Execute or simulate Step 4 installation (HMAC key check, adapter, hook chaining, exclude)."""
     target = Path(target_dir).resolve()
-    is_git = (target / ".git").exists()
+    is_git = is_git_repo(target)
     effective_dept = target / ("dept" if host == "orca" else ".riglock")
     manifest_path = effective_dept / "manifest.json"
     hmac_path = resolve_hmac_key_file()
@@ -464,11 +517,15 @@ def apply_configuration(
             "hmac_key_path": str(hmac_path),
             "planned_actions": [
                 f"Render {host} templates & skills into {target}",
-                f"Chain .git/hooks/pre-commit" if is_git else "Skip git hook (not a git repo)",
-                f"Add .project/03_EVIDENCE/ to .git/info/exclude" if is_git else "Skip git exclude",
+                "Chain pre-commit hook via git rev-parse --git-path hooks" if is_git else "Skip git hook (not a git repo)",
+                "Add .project/03_EVIDENCE/ to git info/exclude" if is_git else "Skip git exclude",
                 f"Ensure HMAC key outside repo at {hmac_path}",
             ],
         }
+
+    # Validate HMAC key location BEFORE writing any adapter files or Git hooks.
+    assert_key_outside_repo(hmac_path, target if is_git else None)
+    hmac_res = ensure_hmac_key(repo_root=target if is_git else None)
 
     adapter_res = install_host_adapter(
         host,
@@ -477,6 +534,7 @@ def apply_configuration(
         dept_dir=effective_dept,
         user_language=user_language,
         preserve_manifest=preserve_manifest,
+        force=force,
     )
 
     hook_res = None
@@ -484,8 +542,6 @@ def apply_configuration(
     if is_git:
         hook_res = chain_pre_commit_hook(target)
         exclude_res = ensure_git_info_exclude(target)
-
-    hmac_res = ensure_hmac_key(repo_root=target if is_git else None)
 
     return {
         "dry_run": False,
@@ -511,7 +567,8 @@ def run_wizard(
     target_dir: str | None = None,
     host: str | None = None,
     user_language: str | None = None,
-    cost_profile: str = "balanced",
+    cost_profile: str | None = None,
+    force: bool = False,
     json_output: bool = False,
 ) -> dict[str, Any]:
     """Run the 5-step RigLock setup/reconfigure wizard."""
@@ -519,32 +576,22 @@ def run_wizard(
     interactive = _is_interactive_tty(assume_yes) and not json_output
     ui = WizardUI(palette, interactive=interactive)
 
-    env_info = detect_environment(cwd=target_dir)
-    detected_hosts = env_info.get("hosts", ["generic"])
-    default_host = host or (detected_hosts[0] if detected_hosts else "generic")
-    default_target = smart_default_target(default_host, target_dir)
-    existing = _load_existing_manifest(default_target, default_host) if reconfigure else {}
-
-    selected_host = host or str(existing.get("host", default_host))
-    if selected_host not in SUPPORTED_HOSTS:
-        selected_host = default_host
-    selected_target = str(default_target)
-    selected_lang = user_language or str(existing.get("language_mandate", {}).get("user_facing", "English"))
-
-    detected_providers = infer_detected_providers(env_info)
-    if existing.get("model_tiers"):
-        existing_providers = sorted(
-            {
-                spec.get("provider")
-                for spec in existing["model_tiers"].values()
-                if isinstance(spec, dict) and spec.get("enabled") and spec.get("provider")
-            }
-        )
-        if existing_providers:
-            detected_providers = existing_providers
-
-    selected_providers = resolve_preset_providers(preset, detected_providers)
-    solved = solve_tiers(selected_providers, cost_profile=cost_profile)
+    defaults = resolve_wizard_defaults(
+        reconfigure=reconfigure,
+        preset=preset,
+        target_dir=target_dir,
+        host=host,
+        user_language=user_language,
+        cost_profile=cost_profile,
+    )
+    env_info = defaults["env"]
+    detected_hosts = defaults["detected_hosts"]
+    selected_host = defaults["host"]
+    selected_target = defaults["target_dir"]
+    selected_lang = defaults["user_language"]
+    selected_cost_profile = defaults["cost_profile"]
+    selected_providers = list(defaults["providers"])
+    solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
 
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
@@ -597,7 +644,7 @@ def run_wizard(
                     step = 1
                     continue
                 selected_providers = chosen_providers
-                solved = solve_tiers(selected_providers, cost_profile=cost_profile)
+                solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
 
             if not json_output:
                 prov_str = ", ".join(selected_providers) if selected_providers else "none (gate-only)"
@@ -622,7 +669,7 @@ def run_wizard(
                     solved = _customize_tiers(ui, solved, selected_providers)
                 elif action == "single":
                     primary = [selected_providers[0]] if selected_providers else ["anthropic"]
-                    solved = solve_tiers(primary, cost_profile=cost_profile)
+                    solved = solve_tiers(primary, cost_profile=selected_cost_profile)
             if not json_output:
                 ui.step_done(f"Routing locked ({solved['mode']}, {solved['cost_profile']})")
             step = 4
@@ -638,15 +685,20 @@ def run_wizard(
                 user_language=selected_lang,
                 dry_run=dry_run,
                 preserve_manifest=False,
+                force=force,
             )
             if not json_output:
                 if dry_run:
                     for act in install_res["planned_actions"]:
                         ui.info(f"[dry-run] {act}")
-                    ui.step_done("Dry-run complete (0 files modified)")
+                    ui.info("[dry-run] No target configuration files modified")
+                    ui.step_done("Dry-run complete (no target configuration files modified)")
                 else:
                     written = install_res["adapter"]["written_files"]
+                    preserved_user = install_res["adapter"].get("preserved_user_files", [])
                     ui.info(f"Rendered {len(written)} managed file(s) for {selected_host}")
+                    if preserved_user:
+                        ui.warn(f"Preserved {len(preserved_user)} existing user file(s) (pass --force to overwrite)")
                     if install_res["hook"]:
                         ui.info(f"Git pre-commit hook: {install_res['hook']['action']}")
                     if install_res["exclude"]:
@@ -663,7 +715,7 @@ def run_wizard(
             if manifest_arg and not Path(manifest_arg).is_file():
                 manifest_arg = None
             doctor_res = run_doctor(
-                repo_root=target_path if (target_path / ".git").exists() else None,
+                repo_root=target_path if is_git_repo(target_path) else None,
                 manifest_path=manifest_arg,
             )
             if not json_output:
@@ -688,7 +740,7 @@ def run_wizard(
             step = 6
 
     return {
-        "status": "ok",
+        "status": "fail" if doctor_res.get("status") == "fail" else "ok",
         "dry_run": dry_run,
         "host": selected_host,
         "target_dir": selected_target,
@@ -710,11 +762,19 @@ def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
     parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
     parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
-    parser.add_argument("--cost-profile", choices=COST_PROFILES, default="balanced", help="Solver cost profile")
+    parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
     parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
 
 
 def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(prog="riglock-init", description="RigLock Interactive Setup Wizard")
     add_wizard_arguments(parser)
     args = parser.parse_args(argv)
@@ -729,8 +789,9 @@ def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int
         host=args.host,
         user_language=args.user_language,
         cost_profile=args.cost_profile,
+        force=args.force,
         json_output=args.json,
     )
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0
+    return 1 if result.get("status") == "fail" or result.get("doctor", {}).get("status") == "fail" else 0

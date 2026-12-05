@@ -1,6 +1,5 @@
 import * as p from "@clack/prompts";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { runRiglockJson } from "./python.js";
 import { Palette, ThemeName, createPalette } from "./theme.js";
@@ -20,6 +19,7 @@ export interface WizardOptions {
   host?: HostName;
   userLanguage?: string;
   costProfile?: CostProfile;
+  force?: boolean;
 }
 
 interface DetectOutput {
@@ -32,6 +32,17 @@ interface DetectOutput {
   api_keys: Record<string, boolean>;
   clis: Record<string, { available: boolean; path: string | null }>;
   hosts: HostName[];
+}
+
+interface DefaultsOutput {
+  env: DetectOutput;
+  detected_hosts: HostName[];
+  host: HostName;
+  target_dir: string;
+  user_language: string;
+  cost_profile: CostProfile;
+  providers: string[];
+  reconfigure: boolean;
 }
 
 interface TierSpec {
@@ -70,29 +81,10 @@ interface ApplyOutput {
   manifest_path: string;
   hmac_key_path: string;
   planned_actions?: string[];
-  adapter?: { written_files: string[] };
+  adapter?: { written_files: string[]; preserved_user_files?: string[] };
   hook?: { action: string } | null;
   exclude?: { action: string } | null;
 }
-
-const KEY_TO_PROVIDER: Record<string, string> = {
-  ANTHROPIC_API_KEY: "anthropic",
-  OPENAI_API_KEY: "openai",
-  GEMINI_API_KEY: "gemini",
-  XAI_API_KEY: "xai",
-  DEEPSEEK_API_KEY: "deepseek",
-  OPENROUTER_API_KEY: "openrouter",
-};
-
-const CLI_TO_PROVIDER: Record<string, string> = {
-  claude: "anthropic",
-  codex: "openai",
-  gemini: "gemini",
-  antigravity: "gemini",
-  pi: "deepseek",
-  opencode: "openrouter",
-  grok: "xai",
-};
 
 const PROVIDER_OPTIONS = [
   { value: "anthropic", label: "Anthropic (Claude / claude)" },
@@ -110,43 +102,6 @@ const HOST_LABELS: Record<HostName, string> = {
   cursor: "Cursor (.cursor/rules/riglock.mdc)",
   generic: "Generic (AGENTS.md)",
 };
-
-function inferProviders(envInfo: DetectOutput): string[] {
-  const found: string[] = [];
-  for (const [k, present] of Object.entries(envInfo.api_keys)) {
-    const prov = KEY_TO_PROVIDER[k];
-    if (present && prov && !found.includes(prov)) {
-      found.push(prov);
-    }
-  }
-  for (const [cli, info] of Object.entries(envInfo.clis)) {
-    const prov = CLI_TO_PROVIDER[cli];
-    if (info.available && prov && !found.includes(prov)) {
-      found.push(prov);
-    }
-  }
-  return found;
-}
-
-function resolvePreset(preset: PresetName, detected: string[]): string[] {
-  if (preset === "gate-only") return [];
-  if (preset === "single") return detected.length > 0 ? [detected[0]] : ["anthropic"];
-  if (preset === "dual") {
-    const eng = detected.filter((x) => x !== "xai");
-    if (eng.length >= 2) return eng.slice(0, 2);
-    if (eng.length === 1) return [eng[0], eng[0] === "openai" ? "anthropic" : "openai"];
-    return ["anthropic", "openai"];
-  }
-  return detected;
-}
-
-function smartDefaultTarget(host: HostName, explicit?: string): string {
-  if (explicit) return resolve(explicit);
-  const cwd = process.cwd();
-  if (existsSync(resolve(cwd, ".git"))) return cwd;
-  if (host === "orca") return resolve(homedir(), ".orca", "bots", "riglock-coordinator");
-  return cwd;
-}
 
 function formatRoutingLines(solved: SolvedOutput, pal: Palette): string[] {
   const lines: string[] = [];
@@ -173,44 +128,31 @@ function formatRoutingLines(solved: SolvedOutput, pal: Palette): string[] {
   return lines;
 }
 
-function loadExistingManifest(targetDir: string, host: HostName): Record<string, unknown> {
-  const dept = resolve(targetDir, host === "orca" ? "dept" : ".riglock");
-  const manifestPath = resolve(dept, "manifest.json");
-  if (!existsSync(manifestPath)) return {};
-  try {
-    return JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
 export async function runNodeWizard(options: WizardOptions): Promise<number> {
   const pal = createPalette(options.theme ?? "blue", Boolean(options.noColor));
   const interactive = !options.yes && Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
 
-  const envArgs = ["detect"];
-  if (options.targetDir) envArgs.push("--cwd", resolve(options.targetDir));
-  const { data: envInfo } = runRiglockJson<DetectOutput>(envArgs);
+  const defaultsArgs = ["defaults", "--preset", options.preset ?? "auto"];
+  if (options.reconfigure) defaultsArgs.push("--reconfigure");
+  if (options.targetDir) defaultsArgs.push("--target-dir", resolve(options.targetDir));
+  if (options.host) defaultsArgs.push("--host", options.host);
+  if (options.userLanguage) defaultsArgs.push("--user-language", options.userLanguage);
+  if (options.costProfile) defaultsArgs.push("--cost-profile", options.costProfile);
 
-  const detectedHosts = envInfo.hosts?.length > 0 ? envInfo.hosts : (["generic"] as HostName[]);
-  let host: HostName = options.host ?? detectedHosts[0];
-  let targetDir = smartDefaultTarget(host, options.targetDir);
-  const existing = options.reconfigure ? loadExistingManifest(targetDir, host) : {};
-  let userLanguage = options.userLanguage ?? "English";
-  const langMandate = existing.language_mandate as { user_facing?: string } | undefined;
-  if (!options.userLanguage && langMandate?.user_facing) {
-    userLanguage = langMandate.user_facing;
-  }
-
-  let providers = resolvePreset(options.preset ?? "auto", inferProviders(envInfo));
-  let costProfile: CostProfile = options.costProfile ?? "balanced";
+  const { data: defaults } = runRiglockJson<DefaultsOutput>(defaultsArgs);
+  const envInfo = defaults.env;
+  const detectedHosts = defaults.detected_hosts?.length > 0 ? defaults.detected_hosts : (["generic"] as HostName[]);
+  let host: HostName = defaults.host;
+  let targetDir = defaults.target_dir;
+  let userLanguage = defaults.user_language;
+  let providers = defaults.providers;
+  let costProfile: CostProfile = defaults.cost_profile;
 
   const headerTitle = options.reconfigure
     ? "RigLock Reconfigure - Local Only · Zero Telemetry"
     : "RigLock Init - Local Only · Zero Telemetry";
 
   if (!interactive) {
-    // Non-interactive left-axis summary matching Python wizard
     console.log();
     console.log(`  ${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.gray("│")}`);
@@ -248,6 +190,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       JSON.stringify(solved),
     ];
     if (options.dryRun) applyArgs.push("--dry-run");
+    if (options.force) applyArgs.push("--force");
     const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
 
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 4/5")}  ${pal.bold(options.dryRun ? "Dry-Run Simulation (no files written)" : "Non-Invasive Installation")}`);
@@ -255,15 +198,20 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       for (const act of applied.planned_actions ?? []) {
         console.log(`  ${pal.gray("│")}  [dry-run] ${act}`);
       }
-      console.log(`  ${pal.green("✓")}  Dry-run complete (0 files modified)`);
+      console.log(`  ${pal.gray("│")}  [dry-run] No target configuration files modified`);
+      console.log(`  ${pal.green("✓")}  Dry-run complete (no target configuration files modified)`);
     } else {
       console.log(`  ${pal.gray("│")}  Rendered ${applied.adapter?.written_files.length ?? 0} managed file(s) for ${host}`);
+      const preservedCount = applied.adapter?.preserved_user_files?.length ?? 0;
+      if (preservedCount > 0) {
+        console.log(`  ${pal.yellow("●")}  ${pal.yellow(`Preserved ${preservedCount} existing user file(s) (pass --force to overwrite)`)}`);
+      }
       console.log(`  ${pal.green("✓")}  Installation complete`);
     }
     console.log(`  ${pal.gray("│")}`);
 
     const docArgs = ["doctor"];
-    if (existsSync(resolve(targetDir, ".git"))) docArgs.push("--repo", targetDir);
+    if (applied.is_git_repo) docArgs.push("--repo", targetDir);
     if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
     const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 5/5")}  ${pal.bold("Health Check (riglock doctor)")}`);
@@ -274,10 +222,9 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     console.log(`  ${pal.green("✓")}  Doctor status: ${doc.status}`);
     console.log(`  ${pal.green("└")}  ${pal.green(options.dryRun ? "RigLock dry-run finished." : "RigLock is ready.")}`);
     console.log();
-    return 0;
+    return doc.status === "fail" ? 1 : 0;
   }
 
-  // Interactive Clack TUI
   p.intro(`${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(headerTitle)}`);
 
   const targetAns = await p.text({
@@ -380,11 +327,12 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     JSON.stringify(solved),
   ];
   if (options.dryRun) applyArgs.push("--dry-run");
+  if (options.force) applyArgs.push("--force");
   const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
-  spin.stop(options.dryRun ? "Dry-run complete (0 files modified)" : "Installation complete");
+  spin.stop(options.dryRun ? "[dry-run] No target configuration files modified" : "Installation complete");
 
   const docArgs = ["doctor"];
-  if (existsSync(resolve(targetDir, ".git"))) docArgs.push("--repo", targetDir);
+  if (applied.is_git_repo) docArgs.push("--repo", targetDir);
   if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
   const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
 
@@ -400,5 +348,5 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       `  ${pal.accent("▸")} ${pal.bold("riglock doctor")}       Verify hooks, manifest, HMAC key, and spine\n` +
       `  ${pal.accent("▸")} ${pal.bold("riglock reconfigure")}  Update providers or host`
   );
-  return 0;
+  return doc.status === "fail" ? 1 : 0;
 }

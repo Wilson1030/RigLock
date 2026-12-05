@@ -3,22 +3,48 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
+from collections.abc import Iterator, Mapping
+from unittest.mock import patch
 
-from riglock.detect import API_KEY_ENV_VARS, detect_api_keys, detect_environment
+from riglock.detect import API_KEY_ENV_VARS, _safe_version, _sanitized_probe_env, detect_api_keys, detect_environment
+
+
+class _PresenceOnlyEnv(Mapping[str, str]):
+    """Mapping that raises if any code attempts to read a secret value."""
+
+    def __init__(self, keys: dict[str, str]) -> None:
+        self._keys = keys
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._keys
+
+    def __getitem__(self, key: str) -> str:
+        raise AssertionError(f"Secret value read attempted for {key!r}")
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        raise AssertionError(f"Secret value .get() attempted for {key!r}")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._keys)
+
+    def __len__(self) -> int:
+        return len(self._keys)
 
 
 class TestDetect(unittest.TestCase):
-    def test_api_keys_presence_only_never_leaks_secret(self) -> None:
-        fake_secrets = {
+    def test_api_keys_presence_only_never_reads_or_leaks_secret(self) -> None:
+        fake_secrets = _PresenceOnlyEnv({
             "ANTHROPIC_API_KEY": "sk-ant-SUPER_SECRET_VALUE_12345",
             "OPENAI_API_KEY": "sk-openai-ANOTHER_SECRET_99999",
             "GEMINI_API_KEY": "",
-        }
+        })
         keys = detect_api_keys(env=fake_secrets)
         self.assertTrue(keys["ANTHROPIC_API_KEY"])
         self.assertTrue(keys["OPENAI_API_KEY"])
-        self.assertFalse(keys["GEMINI_API_KEY"])
+        # Empty-but-present key is detected purely via `key in source` without reading its value
+        self.assertTrue(keys["GEMINI_API_KEY"])
         self.assertFalse(keys["XAI_API_KEY"])
 
         env_report = detect_environment(env=fake_secrets)
@@ -27,6 +53,42 @@ class TestDetect(unittest.TestCase):
         self.assertNotIn("ANOTHER_SECRET_99999", serialized)
         for var in API_KEY_ENV_VARS:
             self.assertIsInstance(env_report["api_keys"][var], bool)
+
+    def test_version_probe_strips_secret_env_vars(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "OPENAI_API_KEY": "sk-secret",
+                "ANTHROPIC_API_KEY": "sk-ant-secret",
+                "CUSTOM_BEARER_TOKEN": "tok-123",
+                "APP_SECRET": "sec-456",
+            },
+            clear=False,
+        ):
+            sanitized = _sanitized_probe_env()
+            self.assertNotIn("OPENAI_API_KEY", sanitized)
+            self.assertNotIn("ANTHROPIC_API_KEY", sanitized)
+            self.assertNotIn("CUSTOM_BEARER_TOKEN", sanitized)
+            self.assertNotIn("APP_SECRET", sanitized)
+            self.assertIn("PATH", sanitized)
+
+            captured_env: dict[str, str] = {}
+
+            def _fake_run(*args, **kwargs):
+                captured_env.update(kwargs.get("env") or {})
+                class _Proc:
+                    returncode = 0
+                    stdout = "git version 2.45.0\n"
+                    stderr = ""
+                return _Proc()
+
+            with patch("riglock.detect.subprocess.run", side_effect=_fake_run):
+                ver = _safe_version("git")
+            self.assertEqual(ver, "git version 2.45.0")
+            self.assertNotIn("OPENAI_API_KEY", captured_env)
+            self.assertNotIn("ANTHROPIC_API_KEY", captured_env)
+            self.assertNotIn("CUSTOM_BEARER_TOKEN", captured_env)
+            self.assertNotIn("APP_SECRET", captured_env)
 
     def test_detect_structure(self) -> None:
         env_report = detect_environment(env={})

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build clean RigLock release archives (.zip and .tar.gz) and SHA256SUMS.txt."""
+"""Build clean RigLock release archives (.zip and .tar.gz) and SHA256SUMS.txt using strict allowlists."""
 
 from __future__ import annotations
 
@@ -16,42 +16,58 @@ sys.path.insert(0, str(REPO_ROOT))
 from riglock import __version__  # noqa: E402
 
 ARCHIVE_STEM = f"riglock-v{__version__}"
-EXCLUDED_TOP_DIRS = {
-    ".git",
-    ".github",
-    "node_modules",
-    "__pycache__",
-    "tests",
-    "dist-release",
-    ".riglock_secrets",
-    ".project",
+ALLOWED_ROOT_FILES: tuple[str, ...] = (
+    "LICENSE",
+    "README.md",
+    "init.py",
+    "install.sh",
+    "install.ps1",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+)
+ALLOWED_TREE_SUFFIXES: dict[str, set[str]] = {
+    "riglock": {".py", ".tmpl", ".example"},
+    "src": {".ts"},
+    "bin": {".js"},
+    "scripts": {".py"},
+    "dist": {".js", ".d.ts", ".map"},
 }
-EXCLUDED_NAMES = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
-EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
+EXECUTABLE_REL_PATHS: set[str] = {"install.sh", "bin/riglock.js", "init.py"}
+EXCLUDED_NAMES: set[str] = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
 
 
-def _should_exclude(rel_path: Path) -> bool:
-    parts = rel_path.parts
-    if any(part in EXCLUDED_TOP_DIRS for part in parts):
-        return True
-    if rel_path.name in EXCLUDED_NAMES:
-        return True
-    if rel_path.suffix.lower() in EXCLUDED_SUFFIXES:
-        return True
-    return False
+def _is_clean_rel_path(rel: Path) -> bool:
+    for part in rel.parts:
+        if part == "__pycache__" or part.startswith("."):
+            return False
+    if rel.name in EXCLUDED_NAMES or rel.suffix.lower() in {".pyc", ".pyo"}:
+        return False
+    return True
 
 
 def collect_release_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Return sorted relative paths of files to include in release archives."""
-    files: list[Path] = []
-    for path in sorted(repo_root.rglob("*")):
-        if not path.is_file():
+    """Return sorted relative paths of allowlisted files to include in release archives."""
+    selected: list[Path] = []
+    for name in ALLOWED_ROOT_FILES:
+        candidate = repo_root / name
+        if candidate.is_file():
+            selected.append(Path(name))
+
+    for top_dir, allowed_exts in sorted(ALLOWED_TREE_SUFFIXES.items()):
+        root_dir = repo_root / top_dir
+        if not root_dir.is_dir():
             continue
-        rel = path.relative_to(repo_root)
-        if _should_exclude(rel):
-            continue
-        files.append(rel)
-    return files
+        for path in sorted(root_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(repo_root)
+            if not _is_clean_rel_path(rel):
+                continue
+            if path.suffix.lower() in allowed_exts:
+                selected.append(rel)
+
+    return sorted(set(selected), key=lambda p: p.as_posix())
 
 
 def _sha256_file(path: Path) -> str:
@@ -63,7 +79,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def build_release(output_dir: Path | None = None, repo_root: Path = REPO_ROOT) -> dict[str, Path]:
-    """Build .zip, .tar.gz, and SHA256SUMS.txt in output_dir."""
+    """Build .zip, .tar.gz, and SHA256SUMS.txt in output_dir with deterministic POSIX modes."""
     out_dir = (output_dir or (repo_root / "dist-release")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -75,11 +91,25 @@ def build_release(output_dir: Path | None = None, repo_root: Path = REPO_ROOT) -
 
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel in rel_files:
-            zf.write(repo_root / rel, arcname=f"{ARCHIVE_STEM}/{rel.as_posix()}")
+            rel_posix = rel.as_posix()
+            zinfo = zipfile.ZipInfo(f"{ARCHIVE_STEM}/{rel_posix}")
+            zinfo.create_system = 3
+            zinfo.external_attr = (0o100755 if rel_posix in EXECUTABLE_REL_PATHS else 0o100644) << 16
+            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zinfo, (repo_root / rel).read_bytes())
 
     with tarfile.open(tgz_path, "w:gz") as tf:
         for rel in rel_files:
-            tf.add(repo_root / rel, arcname=f"{ARCHIVE_STEM}/{rel.as_posix()}")
+            rel_posix = rel.as_posix()
+            src_path = repo_root / rel
+            tinfo = tf.gettarinfo(str(src_path), arcname=f"{ARCHIVE_STEM}/{rel_posix}")
+            tinfo.mode = 0o755 if rel_posix in EXECUTABLE_REL_PATHS else 0o644
+            tinfo.uid = 0
+            tinfo.gid = 0
+            tinfo.uname = "root"
+            tinfo.gname = "root"
+            with src_path.open("rb") as fh:
+                tf.addfile(tinfo, fh)
 
     sums_lines = [
         f"{_sha256_file(zip_path)}  {zip_path.name}",
@@ -91,9 +121,19 @@ def build_release(output_dir: Path | None = None, repo_root: Path = REPO_ROOT) -
 
 
 def verify_release(artifacts: dict[str, Path]) -> None:
-    """Verify required files are present and excluded dirs are absent in both archives."""
-    required_suffixes = ("/init.py", "/install.sh", "/install.ps1", "/riglock/__init__.py", "/LICENSE")
-    forbidden_parts = ("/.git/", "/node_modules/", "/__pycache__/", "/tests/", "/.riglock_secrets/")
+    """Verify allowlisted files, POSIX executable bits, and absence of secrets/junk in both archives."""
+    required_suffixes = ("/init.py", "/install.sh", "/install.ps1", "/riglock/__init__.py", "/LICENSE", "/bin/riglock.js")
+    forbidden_parts = (
+        "/.git/",
+        "/node_modules/",
+        "/__pycache__/",
+        "/tests/",
+        "/.riglock_secrets/",
+        "/.env",
+        ".pyc",
+        ".pyo",
+        "telemetry.jsonl",
+    )
 
     with zipfile.ZipFile(artifacts["zip"], "r") as zf:
         names = zf.namelist()
@@ -105,13 +145,22 @@ def verify_release(artifacts: dict[str, Path]) -> None:
             raise AssertionError(f"Zip contains forbidden path {bad}")
 
     with tarfile.open(artifacts["tar_gz"], "r:gz") as tf:
-        tnames = tf.getnames()
+        members = tf.getmembers()
+        tnames = [m.name for m in members]
     for req in required_suffixes:
         if not any(n.endswith(req) for n in tnames):
             raise AssertionError(f"Tarball missing required entry ending with {req}")
     for bad in forbidden_parts:
         if any(bad in n for n in tnames):
             raise AssertionError(f"Tarball contains forbidden path {bad}")
+
+    for exec_rel in sorted(EXECUTABLE_REL_PATHS):
+        matched = [m for m in members if m.name.endswith(f"/{exec_rel}")]
+        if not matched:
+            raise AssertionError(f"Tarball missing executable entry {exec_rel}")
+        for m in matched:
+            if (m.mode & 0o777) != 0o755:
+                raise AssertionError(f"Tarball member {m.name} has mode {oct(m.mode & 0o777)}, expected 0o755")
 
     sums_text = artifacts["sha256sums"].read_text(encoding="utf-8")
     if artifacts["zip"].name not in sums_text or artifacts["tar_gz"].name not in sums_text:

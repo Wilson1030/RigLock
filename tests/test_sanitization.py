@@ -19,9 +19,11 @@ FORBIDDEN_TOKENS: tuple[str, ...] = (
     "Simplified " + "Chinese",
     "F:\\" + "Obsidian-Vault",
     "D:\\" + "Orca",
+    "D:\\\\" + "Orca",
+    "D:/" + "Orca",
 )
 
-SCAN_EXTENSIONS = {".py", ".tmpl", ".md", ".example", ".json", ".txt", ".sh"}
+SCAN_EXTENSIONS = {".py", ".tmpl", ".md", ".example", ".json", ".txt", ".sh", ".ps1", ".ts", ".js", ".yml"}
 
 
 class TestSanitization(unittest.TestCase):
@@ -33,9 +35,15 @@ class TestSanitization(unittest.TestCase):
             if not path.is_file():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel:
+            if (
+                rel.startswith(".git/")
+                or rel.startswith("node_modules/")
+                or rel.startswith("dist/")
+                or rel.startswith("dist-release/")
+                or "__pycache__/" in rel
+            ):
                 continue
-            if path.suffix.lower() not in SCAN_EXTENSIONS and path.name not in ("LICENSE", ".gitignore"):
+            if path.suffix.lower() not in SCAN_EXTENSIONS and path.name not in ("LICENSE", ".gitignore", ".npmignore"):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             for idx, line in enumerate(text.splitlines(), 1):

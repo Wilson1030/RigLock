@@ -10,13 +10,59 @@ RIGLOCK_INSTALL_DIR="${RIGLOCK_INSTALL_DIR:-$HOME/.riglock/app}"
 find_python() {
   for cmd in python3 python; do
     if command -v "$cmd" >/dev/null 2>&1; then
-      if "$cmd" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
+      if "$cmd" -B -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
         printf '%s' "$cmd"
         return 0
       fi
     fi
   done
   return 1
+}
+
+validate_payload() {
+  dir="$1"
+  [ -f "$dir/init.py" ] && [ -d "$dir/riglock" ]
+}
+
+promote_staged_dir() {
+  src="$1"
+  dest="$2"
+  stage_root="$3"
+
+  if ! validate_payload "$src"; then
+    echo "Error: Staged RigLock payload is incomplete (missing init.py or riglock/)." >&2
+    return 1
+  fi
+
+  if [ -e "$dest" ]; then
+    if [ ! -d "$dest" ]; then
+      echo "Error: Destination exists and is not a directory: $dest" >&2
+      return 1
+    fi
+    if [ -n "$(ls -A "$dest" 2>/dev/null || true)" ]; then
+      if [ ! -f "$dest/.riglock-app-marker" ] && ! validate_payload "$dest"; then
+        echo "Error: Refusing to overwrite non-RigLock directory: $dest" >&2
+        return 1
+      fi
+      backup="$stage_root/backup-prev"
+      mv "$dest" "$backup"
+      if ! mkdir -p "$(dirname "$dest")" || ! (mv "$src" "$dest" 2>/dev/null || { mkdir -p "$dest" && cp -R "$src"/. "$dest"/; }); then
+        rm -rf "$dest" 2>/dev/null || true
+        mv "$backup" "$dest" 2>/dev/null || true
+        echo "Error: Failed to install RigLock into $dest; restored previous contents." >&2
+        return 1
+      fi
+    else
+      rmdir "$dest" 2>/dev/null || true
+      mkdir -p "$(dirname "$dest")"
+      mv "$src" "$dest" 2>/dev/null || { mkdir -p "$dest" && cp -R "$src"/. "$dest"/; }
+    fi
+  else
+    mkdir -p "$(dirname "$dest")"
+    mv "$src" "$dest" 2>/dev/null || { mkdir -p "$dest" && cp -R "$src"/. "$dest"/; }
+  fi
+
+  printf 'riglock-app-v1\n' > "$dest/.riglock-app-marker"
 }
 
 run_from_dir() {
@@ -30,34 +76,44 @@ run_from_dir() {
     echo "Error: Python 3.10+ is required. Install Python 3.10+ and re-run." >&2
     exit 1
   fi
-  exec "$py_bin" "$app_dir/init.py" "$@"
+  exec "$py_bin" -B "$app_dir/init.py" "$@"
 }
 
 # Check if running inside an extracted Release archive or cloned repo.
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)"
-if [ -f "$SCRIPT_DIR/init.py" ] && [ -d "$SCRIPT_DIR/riglock" ]; then
+if validate_payload "$SCRIPT_DIR"; then
   run_from_dir "$SCRIPT_DIR" "$@"
 fi
 
-# Remote one-line installer path: download release tarball or clone repository.
+# Remote one-line installer path: stage into a unique temp directory before touching destination.
 echo "Downloading RigLock ($RIGLOCK_VERSION) to $RIGLOCK_INSTALL_DIR..."
-mkdir -p "$RIGLOCK_INSTALL_DIR"
+STAGE_ROOT="$(mktemp -d)"
+trap 'rm -rf "$STAGE_ROOT"' EXIT INT TERM
+
 ARCHIVE_URL="${RIGLOCK_REPO}/releases/download/${RIGLOCK_VERSION}/riglock-${RIGLOCK_VERSION}.tar.gz"
 
 if command -v curl >/dev/null 2>&1; then
-  TMP_TGZ="$(mktemp)"
+  TMP_TGZ="$STAGE_ROOT/riglock.tar.gz"
+  EXTRACT_DIR="$STAGE_ROOT/extract"
   if curl -fsSL "$ARCHIVE_URL" -o "$TMP_TGZ" 2>/dev/null; then
-    tar -xzf "$TMP_TGZ" -C "$RIGLOCK_INSTALL_DIR" --strip-components=1
-    rm -f "$TMP_TGZ"
-    run_from_dir "$RIGLOCK_INSTALL_DIR" "$@"
+    mkdir -p "$EXTRACT_DIR"
+    if tar -xzf "$TMP_TGZ" -C "$EXTRACT_DIR" --strip-components=1 2>/dev/null && validate_payload "$EXTRACT_DIR"; then
+      promote_staged_dir "$EXTRACT_DIR" "$RIGLOCK_INSTALL_DIR" "$STAGE_ROOT"
+      rm -rf "$STAGE_ROOT"
+      trap - EXIT INT TERM
+      run_from_dir "$RIGLOCK_INSTALL_DIR" "$@"
+    fi
   fi
-  rm -f "$TMP_TGZ"
 fi
 
 if command -v git >/dev/null 2>&1; then
-  rm -rf "$RIGLOCK_INSTALL_DIR"
-  git clone --depth 1 "$RIGLOCK_REPO" "$RIGLOCK_INSTALL_DIR"
-  run_from_dir "$RIGLOCK_INSTALL_DIR" "$@"
+  CLONE_DIR="$STAGE_ROOT/clone"
+  if git clone --depth 1 "$RIGLOCK_REPO" "$CLONE_DIR" && validate_payload "$CLONE_DIR"; then
+    promote_staged_dir "$CLONE_DIR" "$RIGLOCK_INSTALL_DIR" "$STAGE_ROOT"
+    rm -rf "$STAGE_ROOT"
+    trap - EXIT INT TERM
+    run_from_dir "$RIGLOCK_INSTALL_DIR" "$@"
+  fi
 fi
 
 echo "Error: Could not download RigLock release archive or clone repository." >&2

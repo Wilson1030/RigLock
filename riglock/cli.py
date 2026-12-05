@@ -4,16 +4,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
 
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+sys.dont_write_bytecode = True
+
 from riglock import __version__
-from riglock.adapters import SUPPORTED_HOSTS
+from riglock.adapters import SUPPORTED_HOSTS, is_git_repo
 from riglock.detect import detect_environment
-from riglock.lifecycle import run_demo, run_doctor, run_uninstall, run_upgrade
+from riglock.dispatch import DispatchError
+from riglock.harnesses import spine_adapter
+from riglock.lifecycle import infer_install_context, run_demo, run_doctor, run_uninstall, run_upgrade
 from riglock.solver import COST_PROFILES, solve_tiers
-from riglock.wizard import add_wizard_arguments, apply_configuration, run_wizard
+from riglock.wizard import (
+    PRESETS,
+    add_wizard_arguments,
+    apply_configuration,
+    resolve_wizard_defaults,
+    run_wizard,
+)
+
+
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,25 +57,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_doctor.add_argument("--hmac-key-file", default=None, help="Path to coordinator HMAC key")
 
     p_upgrade = sub.add_parser("upgrade", help="Upgrade RigLock templates while preserving manifest.json")
-    p_upgrade.add_argument("--host", required=True, choices=("orca", "claude-code", "codex", "cursor", "generic"))
-    p_upgrade.add_argument("--target", required=True, help="Target host/project root")
+    p_upgrade.add_argument("--host", default=None, choices=SUPPORTED_HOSTS)
+    p_upgrade.add_argument("--target", "--target-dir", dest="target", default=None, help="Target host/project root")
     p_upgrade.add_argument("--dept-dir", default=None)
     p_upgrade.add_argument("--manifest", default=None)
     p_upgrade.add_argument("--user-language", default=None)
+    p_upgrade.add_argument("--force", action="store_true", help="Overwrite user-modified host files")
 
     p_uninstall = sub.add_parser("uninstall", help="Cleanly remove RigLock hooks and managed files")
     p_uninstall.add_argument("--repo", default=None, help="Target git repository root")
-    p_uninstall.add_argument("--host", default=None, choices=("orca", "claude-code", "codex", "cursor", "generic"))
-    p_uninstall.add_argument("--target", default=None, help="Target host/project root")
+    p_uninstall.add_argument("--host", default=None, choices=SUPPORTED_HOSTS)
+    p_uninstall.add_argument("--target", "--target-dir", dest="target", default=None, help="Target host/project root")
     p_uninstall.add_argument("--dept-dir", default=None)
 
     sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
+
+    p_pre = sub.add_parser("pre-commit", help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
+    p_pre.add_argument("--repo", default=".", help="Target git repository root")
+    p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto")
+    p_pre.add_argument("--format", choices=("text", "json"), default="text")
 
     p_init = sub.add_parser("init", help="Run the 5-step RigLock interactive setup wizard")
     add_wizard_arguments(p_init)
 
     p_reconf = sub.add_parser("reconfigure", help="Re-run the setup wizard using existing manifest defaults")
     add_wizard_arguments(p_reconf)
+
+    p_defaults = sub.add_parser("defaults", help="Resolve wizard defaults (for Node/external launchers)")
+    p_defaults.add_argument("--reconfigure", action="store_true")
+    p_defaults.add_argument("--preset", choices=PRESETS, default="auto")
+    p_defaults.add_argument("--target-dir", default=None)
+    p_defaults.add_argument("--host", choices=SUPPORTED_HOSTS, default=None)
+    p_defaults.add_argument("--user-language", "--language", dest="user_language", default=None)
+    p_defaults.add_argument("--cost-profile", choices=COST_PROFILES, default=None)
 
     p_apply = sub.add_parser("apply", help="Headless JSON apply for Node/external launchers")
     p_apply.add_argument("--host", required=True, choices=SUPPORTED_HOSTS)
@@ -63,10 +99,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--user-language", default="English")
     p_apply.add_argument("--solved-json", default=None, help="Optional pre-solved JSON string")
     p_apply.add_argument("--dry-run", action="store_true")
+    p_apply.add_argument("--force", action="store_true")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -82,20 +120,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "doctor":
-        out = run_doctor(repo_root=args.repo, manifest_path=args.manifest, key_file=args.hmac_key_file)
+        repo_arg = args.repo
+        manifest_arg = args.manifest
+        if repo_arg is None and is_git_repo(Path.cwd()):
+            repo_arg = str(Path.cwd())
+        if manifest_arg is None:
+            ctx = infer_install_context(target_root=repo_arg or Path.cwd())
+            if ctx["manifest_path"] and Path(ctx["manifest_path"]).is_file():
+                manifest_arg = str(ctx["manifest_path"])
+        out = run_doctor(repo_root=repo_arg, manifest_path=manifest_arg, key_file=args.hmac_key_file)
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out["status"] != "fail" else 1
 
     if args.command == "upgrade":
         out = run_upgrade(
             args.host,
-            Path(args.target),
+            args.target,
             dept_dir=args.dept_dir,
             manifest_path=args.manifest,
             user_language=args.user_language,
+            force=args.force,
         )
         print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        return 0 if out.get("status") != "error" else 1
 
     if args.command == "uninstall":
         out = run_uninstall(
@@ -112,6 +159,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out["status"] == "pass" else 1
 
+    if args.command == "pre-commit":
+        repo_root = Path(args.repo).resolve()
+        res = spine_adapter.run_with_spine(
+            args.spine,
+            "pre-commit-check",
+            ["--repo", str(repo_root), "--format", args.format],
+            repo_root,
+        )
+        if res.get("stdout"):
+            sys.stdout.write(res["stdout"])
+        if res.get("stderr"):
+            sys.stderr.write(res["stderr"])
+        return int(res.get("exit_code", 1))
+
+    if args.command == "defaults":
+        out = resolve_wizard_defaults(
+            reconfigure=args.reconfigure,
+            preset=args.preset,
+            target_dir=args.target_dir,
+            host=args.host,
+            user_language=args.user_language,
+            cost_profile=args.cost_profile,
+        )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
     if args.command in ("init", "reconfigure"):
         out = run_wizard(
             reconfigure=(args.command == "reconfigure"),
@@ -124,21 +197,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             host=args.host,
             user_language=args.user_language,
             cost_profile=args.cost_profile,
+            force=args.force,
             json_output=args.json,
         )
         if args.json:
             print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        return 1 if out.get("status") == "fail" or out.get("doctor", {}).get("status") == "fail" else 0
 
     if args.command == "apply":
         solved = json.loads(args.solved_json) if args.solved_json else solve_tiers(args.providers, cost_profile=args.cost_profile)
-        out = apply_configuration(
-            host=args.host,
-            target_dir=args.target_dir,
-            solved=solved,
-            user_language=args.user_language,
-            dry_run=args.dry_run,
-        )
+        try:
+            out = apply_configuration(
+                host=args.host,
+                target_dir=args.target_dir,
+                solved=solved,
+                user_language=args.user_language,
+                dry_run=args.dry_run,
+                force=args.force,
+            )
+        except DispatchError as exc:
+            print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)}, indent=2, ensure_ascii=False), file=sys.stderr)
+            return 1
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
