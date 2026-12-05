@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+node_modules/
+dist/
+.riglock_secrets/
+.project/03_EVIDENCE/
+telemetry.jsonl
+.DS_Store
+Thumbs.db
