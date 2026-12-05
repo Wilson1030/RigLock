@@ -2,7 +2,7 @@
 
 RigLock is organized into three decoupled layers so host conventions, model routing, and commit-time enforcement can evolve independently.
 
-![RigLock 3-layer architecture](../assets/architecture.svg)
+![RigLock End-to-End Execution & Governance Flow](../assets/architecture.svg)
 
 ## 1. Universal Hosts & Adapters (Layer 1)
 
@@ -22,7 +22,9 @@ xAI Grok (`grok`), Gemini/Antigravity, and DeepSeek/Pi read `AGENTS.md` and `.ag
 
 ### The 8-Tier Contract
 
-`riglock/solver.py` maps confirmed providers across 8 engineering tiers (`TIERS`). Given the same set of providers and `--cost-profile` (`lean`, `balanced`, `full`), the solver produces the exact same `manifest.json` regardless of input order:
+One resident coordinator owns human alignment, task splitting and merge approval. Independent work runs in disposable Git worktrees. Shared schemas and public APIs use a serial lane. See the [8-tier role table](../README.md#resident-coordinator--8-tier-layered-architecture) for the concurrency and approval rules.
+
+`riglock/solver.py` maps confirmed providers across eight tiers (`TIERS`). Given the same providers and `--cost-profile` (`lean`, `balanced`, `full`), the solver produces the same routing plan regardless of input order:
 
 | Tier | Role |
 | :--- | :--- |
@@ -37,10 +39,12 @@ xAI Grok (`grok`), Gemini/Antigravity, and DeepSeek/Pi read `AGENTS.md` and `.ag
 
 ### Degradation Modes
 
-- **`full-heterogeneous` (3+ providers):** Cross-vendor blind audit (`TIER_BUILD` and `TIER_VERIFY` on different vendors) plus dedicated light/recon capacity.
-- **`dual-vendor` (2 providers):** Cross-vendor blind audit preserved; light/recon shares capacity with one active vendor.
-- **`single-vendor` (1 provider):** Same vendor across build and verify, but cold-start isolation enforces `author_dispatch_id != verifier_dispatch_id`.
+- **`full-heterogeneous` (3+ engineering providers):** Cross-vendor blind audit (`TIER_BUILD` and `TIER_VERIFY` on different vendors) plus dedicated light/recon capacity.
+- **`dual-vendor` (2 engineering providers):** Cross-vendor blind audit preserved; light/recon shares capacity with one active vendor.
+- **`single-vendor` (1 engineering provider):** Cold-start isolation enforces `author_dispatch_id != verifier_dispatch_id` within the same vendor.
 - **`gate-only` (0 providers):** LLM tiers disabled; 0-token Git and static gates remain active.
+
+Routing previews use local preset IDs. Confirm availability in the target agent before dispatching, especially the `gemini-4-flash` slot. DeepSeek retired the direct API alias `deepseek-reasoner`. Confirm that your Pi provider exposes the configured `deepseek/deepseek-reasoner` ID before using it. [Google Antigravity Models](https://antigravity.google/docs/models/) · [DeepSeek API Release Notes](https://api-docs.deepseek.com/news/news260424/)
 
 ### HMAC Trust Boundary & Anti-Self-Approval
 
@@ -69,6 +73,8 @@ By default, RigLock leaves `.git/hooks/` untouched (`--no-hook` / `Manual / CI o
 1. **Strike 1:** Local deterministic gate violation (e.g. `SIMPLICITY_UNUSED_IMPORT`) is returned as compact JSON with `file`, `line`, `reason`, and `fix_hint` for immediate local hunk repair (`TIER_BUILD_LIGHT` / author).
 2. **Strike 2:** Repeated failure on the same task escalates to `TIER_AUDIT` for adversarial inspection and targeted rescue.
 3. **Strike 3:** Third consecutive failure halts automated retries and escalates to the coordinator/user rather than looping.
+
+The orchestration policy sends either repair through the gates again. Passing low-risk changes qualify for Oracle-Direct merge on deterministic evidence. High-risk changes need a cold-start verifier and coordinator-signed evidence at the external HMAC boundary before merging to `main`.
 
 ### Opt-In Telemetry
 

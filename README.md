@@ -9,7 +9,7 @@ Coding agents frequently verify their own edits, skip checks under context press
 
 [![Play the 19-second RigLock demo](assets/demo-poster.png)](assets/demo.mp4)
 
-Select the poster to open the MP4. The demo uses excerpts from a hook-free dry run with dual-vendor blind audit, followed by a zero-token block and a passing rerun after the Strike-1 fix.
+Select the poster to open the MP4. The demo shows a hook-free dry run with cross-vendor verification, followed by a zero-token block and a passing rerun after the Strike-1 fix.
 
 ## Installation
 
@@ -38,7 +38,7 @@ Run `riglock init --yes --dry-run` (or `python3 -B init.py --yes --dry-run`) to 
 Interactive setup offers two default-No choices after applying the configuration. You can install the optional BiteLock binary or star the projects on GitHub. Both actions require your approval before connecting to GitHub. With `--yes`, `--dry-run`, or a non-interactive terminal, neither prompt appears.
 
 <details>
-<summary>Download and verify an archive manually, or clone from source</summary>
+<summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
 Download `riglock-v0.1.0.tar.gz` (macOS/Linux) or `riglock-v0.1.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/riglock/releases/tag/v0.1.0).
 
@@ -84,22 +84,37 @@ Pre-existing user-owned host files (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/rig
 
 ## Subscription Degradation Matrix
 
-RigLock maps your confirmed providers deterministically across 8 engineering tiers (`TIER_ORCHESTRATE` through `TIER_RESEARCH_EXTERNAL`). Input order does not affect the solved plan.
+RigLock maps your confirmed providers deterministically across eight tiers. The number of engineering providers determines the mode. Grok fills the external research tier when available and counts as an engineering provider only when it is the sole configured provider. Input order does not affect the solved plan.
 
-| Active Providers | Solver Mode | Verification Boundary |
+| Engineering Providers | Solver Mode | Verification Boundary |
 | :--- | :--- | :--- |
-| **3+** (e.g. Anthropic + OpenAI + Gemini/DeepSeek/xAI) | `full-heterogeneous` | Cross-vendor blind audit + specialized light/recon tiers |
+| **3+** (e.g. Anthropic + OpenAI + Gemini + DeepSeek) | `full-heterogeneous` | Cross-vendor blind audit + specialized light/recon tiers |
 | **2** (e.g. OpenAI + Gemini) | `dual-vendor` | Cross-vendor blind audit preserved; light/recon shared |
 | **1** (single provider) | `single-vendor` | Cold-start isolation enforced (`author_dispatch_id != verifier_dispatch_id`) |
 | **0** (no LLM providers) | `gate-only` | 0-token deterministic Git & static quality gates active |
 
-![RigLock Step 3 deterministic tier routing preview](assets/wizard.png)
+![RigLock Step 3 Deterministic Tier Routing Preview](assets/wizard.png)
 
 ## Architecture
 
-![RigLock 3-layer architecture](assets/architecture.svg)
+![RigLock End-to-End Execution & Governance Flow](assets/architecture.svg)
 
-RigLock separates host templates, deterministic tier routing with HMAC-signed dispatch boundaries, and 0-token Git guardrails. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 8-tier contract, multi-worktree hook ownership, and Strike-1/2/3 circuit breaker.
+### Resident Coordinator & 8-Tier Layered Architecture
+
+Each orchestrated workflow has one resident coordinator (`TIER_ORCHESTRATE`). It aligns scope and acceptance criteria with the human, splits disjoint work, orders shared changes, and holds HMAC signing and final merge authority. The operating target is **2–4 coordinator turns per task**. Local scripts run mechanical checks and produce repair diagnostics with zero LLM tokens, so the coordinator can dispatch workers directly without an LLM middle-management layer. Workers start on demand, use task-scoped context, and run in disposable, isolated Git worktrees. Gate-only mode runs without a coordinator.
+
+| Tier | Responsibility | Concurrency Rule | Token and Approval Boundary |
+| :--- | :--- | :--- | :--- |
+| `TIER_ORCHESTRATE` | Align scope with the human, define acceptance, dispatch work, sign receipts and approve merges. | One resident coordinator per workflow. | Keeps alignment and merge authority in one session, outside worker worktrees. |
+| `TIER_RECON` | Inspect unfamiliar repos or look up vault context and return the relevant findings. | Read-only and parallel when independent. | Gives builders a focused context slice without repeating discovery. |
+| `TIER_BUILD_LIGHT` | Edit docs, config, JSON/YAML or formatting. Apply a bounded Strike-1 hunk repair. | Parallel for disjoint edits. A repair follows its failing check in the same lane. | Uses the compact gate diagnostic and a lower-cost model where available. |
+| `TIER_BUILD` | Implement scoped changes after deterministic context slicing. | Parallel for disjoint files and contracts. | Limits implementation context. The author cannot independently verify its own dispatch. |
+| `TIER_CORE` | Change shared schemas, public APIs or tightly coupled core logic. | Forced serial for the shared contract. | Avoids conflicting edits and repeated integration work. |
+| `TIER_VERIFY` | Independently retest a high-risk candidate from a cold start using the audit brief. | After the candidate passes gates. Independent, pinned candidates can be verified in parallel. | Requires `author_dispatch_id != verifier_dispatch_id`, even in single-vendor mode. |
+| `TIER_AUDIT` | Lock high-risk red tests, interrogate assumptions or make the cold-start Strike-2 rescue. | On demand. A rescue follows Strike-1 on the same task. | Uses deeper reasoning only where risk or a repeated failure warrants it. A rescue author still needs a distinct verifier on the high-risk path. |
+| `TIER_RESEARCH_EXTERNAL` | Gather external evidence when explicitly needed. | On demand and parallel for independent questions. | Keeps external research context out of the default engineering path. |
+
+After local gates pass, the low-risk Oracle-Direct path needs only deterministic evidence for coordinator approval. The high-risk path adds a cold-start verifier and validates signed evidence at the external coordinator HMAC boundary before merging to `main`. On failure, a compact Strike-1 repair or cold-start Strike-2 rescue must pass the gates again. Strike-3 halts automated retries. See [RigLock Architecture](docs/ARCHITECTURE.md) for the host, worktree and hook contracts.
 
 ## Key Engineering Designs
 
@@ -134,7 +149,7 @@ Installed skills stay on disk and add zero prompt tokens until a task loads them
 
 The solver routes eight tiers from confirmed providers. Three or more providers support specialized lanes. Two share light build and reconnaissance capacity while keeping verification cross-vendor. One keeps author and verifier dispatches separate within the same vendor. Zero leaves the local gates available. RigLock installs no agent runtime hooks. Run `riglock check` manually or in CI, or opt into Git pre-commit chaining with `--with-hook`.
 
-## Built-in Skills (Zero Resident Tax)
+## Built-In Skills (Zero Resident Tax)
 
 All eight skills stay on disk and add zero context tokens until explicitly loaded for a task.
 
@@ -164,7 +179,7 @@ All eight skills stay on disk and add zero context tokens until explicitly loade
 
 Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
 
-## Works with BiteLock
+## Works With BiteLock
 
 RigLock's Git hook runs with `--spine auto`. By default, the built-in 0-dependency Python staged check determines whether a commit passes. When [BiteLock](https://github.com/Wilson1030/bitelock) is installed on `PATH` (or `~/.cargo/bin/bitelock`) and `.project/RISK_POLICY.json` exists, RigLock delegates to the native Rust gate and accepts clean native results. A missing policy, missing receipt (`RECEIPT_MISSING`), or other native error leaves the Python result in effect. Pass `--spine bitelock` to enforce BiteLock's policy and receipt gates directly.
 

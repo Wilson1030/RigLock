@@ -24,6 +24,8 @@ class TestSolver(unittest.TestCase):
         self.assertTrue(res["tiers"]["TIER_VERIFY"]["enabled"])
         self.assertEqual(res["tiers"]["TIER_BUILD"]["provider"], "anthropic")
         self.assertEqual(res["tiers"]["TIER_VERIFY"]["provider"], "anthropic")
+        self.assertEqual(res["tiers"]["TIER_CORE"]["model"], "claude-opus-4-6")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_BUILD_LIGHT"]["model"], "claude-haiku-4-5")  # CHANGED
         self.assertIn("TIER_RESEARCH_EXTERNAL", res["pruned_modules"])
         self.assertFalse(res["tiers"]["TIER_RESEARCH_EXTERNAL"]["enabled"])
         self.assertTrue(res["isolation_contract"]["enforce_cold_start"])
@@ -39,6 +41,9 @@ class TestSolver(unittest.TestCase):
         )
         self.assertTrue(res["isolation_contract"]["cross_vendor_verification"])
         self.assertIn("TIER_RESEARCH_EXTERNAL", res["pruned_modules"])
+        self.assertEqual(res["tiers"]["TIER_BUILD"]["model"], "claude-sonnet-4-6")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_VERIFY"]["model"], "gpt-6.2-sol")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_VERIFY"]["alternatives"], [])  # CHANGED
 
     def test_full_heterogeneous_with_xai_and_cost_profiles(self) -> None:
         balanced = solve_tiers(["anthropic", "openai", "gemini", "deepseek", "xai"], cost_profile="balanced")
@@ -46,11 +51,29 @@ class TestSolver(unittest.TestCase):
         self.assertEqual(balanced["pruned_modules"], [])
         self.assertTrue(balanced["tiers"]["TIER_RESEARCH_EXTERNAL"]["enabled"])
         self.assertEqual(balanced["tiers"]["TIER_RESEARCH_EXTERNAL"]["provider"], "xai")
+        self.assertEqual(balanced["tiers"]["TIER_RESEARCH_EXTERNAL"]["model"], "grok-4.7")  # CHANGED
+        self.assertEqual(balanced["tiers"]["TIER_ORCHESTRATE"]["model"], "gemini-4-neon")  # CHANGED
+        self.assertEqual(balanced["tiers"]["TIER_RECON"]["model"], "deepseek/deepseek-flash")  # CHANGED
         self.assertTrue(balanced["tiers"]["TIER_BUILD"]["alternatives"])
 
         lean = solve_tiers(["anthropic", "openai", "gemini", "deepseek", "xai"], cost_profile="lean")
         self.assertNotEqual(lean["deterministic_hash"], balanced["deterministic_hash"])
         self.assertEqual(lean["tiers"]["TIER_BUILD"]["model"], "claude-haiku-4-5")
+
+    def test_gemini_and_pi_single_vendor_roles(self) -> None:  # CHANGED
+        gemini = solve_tiers(["antigravity"])["tiers"]
+        self.assertEqual(gemini["TIER_ORCHESTRATE"]["model"], "gemini-4-neon")
+        self.assertEqual(gemini["TIER_BUILD"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(gemini["TIER_BUILD_LIGHT"]["model"], "gemini-4-flash")
+        self.assertEqual(gemini["TIER_BUILD"]["alternatives"], ["gemini-4-neon", "gemini-4-flash"])
+        self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_ORCHESTRATE"]["model"],
+                         "gemini-4-flash")
+
+        deepseek = solve_tiers(["pi"])["tiers"]
+        self.assertEqual(deepseek["TIER_RECON"]["model"], "deepseek/deepseek-flash")
+        self.assertEqual(deepseek["TIER_BUILD_LIGHT"]["model"], "deepseek/deepseek-flash")
+        self.assertEqual(deepseek["TIER_BUILD"]["model"], "deepseek/deepseek-reasoner")
+        self.assertEqual(deepseek["TIER_CORE"]["model"], "deepseek/deepseek-reasoner")
 
     def test_determinism_independent_of_input_order(self) -> None:
         a = solve_tiers(["openai", "anthropic", "deepseek"])

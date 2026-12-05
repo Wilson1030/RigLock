@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh 
 
 The script checks `python3` and `python` for version 3.10+, stages into `mktemp -d`, verifies `.riglock-managed-install` before replacing `$HOME/.riglock/app`, and starts the setup wizard.
 
-## Node.js TUI vs Zero-Dependency Python Archive
+## Node.js TUI vs. Zero-Dependency Python Archive
 
 | Method | Runtime Needed | Interactive UI | Best For |
 | :--- | :--- | :--- | :--- |
@@ -63,7 +63,7 @@ To switch providers, host, or cost profile (`lean`, `balanced`, `full`) later:
 riglock reconfigure
 ```
 
-## Hook-Free Mode vs Opt-In Git Hooks (`--with-hook` / `--no-hook`)
+## Hook-Free Mode vs. Opt-In Git Hooks (`--with-hook` / `--no-hook`)
 
 RigLock **never forces Git hooks** into `.git/hooks/`:
 - **Default (`--no-hook` / `--yes`):** Leaves `.git/hooks/` untouched. Run `riglock check` manually or in CI whenever you want 0-token staged checks. `riglock doctor` reports `status: "ok"` (`Hook-free mode`).
@@ -77,7 +77,7 @@ riglock init --yes
 riglock init --yes --with-hook
 ```
 
-## Coexisting with Husky & Existing Pre-Commit Hooks
+## Coexisting With Husky & Existing Pre-Commit Hooks
 
 When you opt in with `--with-hook` (or choose the opt-in pre-commit option in interactive Step 4), RigLock resolves the active hook directory via `git rev-parse --git-path hooks`. This respects `core.hooksPath` (such as `.husky/_` or `.husky`) as well as linked Git worktrees.
 

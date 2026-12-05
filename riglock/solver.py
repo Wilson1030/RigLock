@@ -38,6 +38,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "google": "gemini",
     "antigravity": "gemini",
     "deepseek": "deepseek",
+    "pi": "deepseek",  # CHANGED
     "xai": "xai",
     "grok": "xai",
     "openrouter": "openrouter",
@@ -62,24 +63,24 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     },
     "openai": {
         "agent": "codex",
-        "strong": "gpt-5.4",
-        "heavy": "gpt-5.4",
-        "fast": "gpt-5.4-mini",
-        "alternatives": ["gpt-5.4", "gpt-5.4-mini"],
+        "strong": "gpt-6.2-sol",  # CHANGED
+        "heavy": "gpt-6.2-sol",  # CHANGED
+        "fast": "gpt-6.2-sol",  # CHANGED
+        "alternatives": ["gpt-6.2-sol"],  # CHANGED
     },
     "gemini": {
         "agent": "gemini",
-        "strong": "gemini-2.5-pro",
-        "heavy": "gemini-2.5-pro",
-        "fast": "gemini-2.5-flash",
-        "alternatives": ["gemini-2.5-pro", "gemini-2.5-flash"],
+        "strong": "gemini-4-hydrogen",  # CHANGED
+        "heavy": "gemini-4-neon",  # CHANGED
+        "fast": "gemini-4-flash",  # CHANGED
+        "alternatives": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"],  # CHANGED
     },
     "deepseek": {
         "agent": "pi",
         "strong": "deepseek/deepseek-reasoner",
         "heavy": "deepseek/deepseek-reasoner",
-        "fast": "deepseek/deepseek-chat",
-        "alternatives": ["deepseek/deepseek-reasoner", "deepseek/deepseek-chat"],
+        "fast": "deepseek/deepseek-flash",  # CHANGED
+        "alternatives": ["deepseek/deepseek-flash", "deepseek/deepseek-reasoner"],  # CHANGED
     },
     "openrouter": {
         "agent": "opencode",
@@ -90,10 +91,10 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     },
     "xai": {
         "agent": "grok",
-        "strong": "grok-4",
-        "heavy": "grok-4",
-        "fast": "grok-4-fast",
-        "alternatives": ["grok-4", "grok-4-fast"],
+        "strong": "grok-4.7",  # CHANGED
+        "heavy": "grok-4.7",  # CHANGED
+        "fast": "grok-4.7",  # CHANGED
+        "alternatives": ["grok-4.7"],  # CHANGED
     },
 }
 
@@ -132,6 +133,8 @@ def _tier_entry(
             "alternatives": [],
         }
     spec = PROVIDER_CATALOG[provider]
+    if tier == "TIER_ORCHESTRATE" and provider == "gemini" and slot == "strong":  # CHANGED
+        slot = "heavy"  # CHANGED
     model = spec[slot]
     alts = [m for m in spec["alternatives"] if m != model]
     return {
