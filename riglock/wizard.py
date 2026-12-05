@@ -191,7 +191,7 @@ class WizardUI:
     def rail(self) -> str:
         return self.p.paint("│", self.p.gray)
 
-    def header(self, subtitle: str = "0-token engineering governance & multi-model harness") -> None:
+    def header(self, subtitle: str = "RigLock Init - Local Only · Zero Telemetry") -> None:
         _safe_print()
         pill = self.p.paint(f" RigLock v{__version__} ", self.p.accent_bg, self.p.bold)
         _safe_print(f"  {pill}  {self.p.paint(subtitle, self.p.gray)}")
@@ -547,7 +547,7 @@ def run_wizard(
     solved = solve_tiers(selected_providers, cost_profile=cost_profile)
 
     if not json_output:
-        ui.header("Reconfigure RigLock" if reconfigure else "Setup Wizard")
+        ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
 
     step = 1
     while step <= 5:

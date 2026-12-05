@@ -39,6 +39,7 @@ class TestWizard(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse((target / "AGENTS.md").exists())
             self.assertFalse((target / ".riglock").exists())
+            self.assertIn("RigLock Init - Local Only · Zero Telemetry", buf.getvalue())
             self.assertIn("Dry-run complete", buf.getvalue())
 
     def test_theme_blue_purple_and_no_color(self) -> None:

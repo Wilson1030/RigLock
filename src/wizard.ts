@@ -205,10 +205,14 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   let providers = resolvePreset(options.preset ?? "auto", inferProviders(envInfo));
   let costProfile: CostProfile = options.costProfile ?? "balanced";
 
+  const headerTitle = options.reconfigure
+    ? "RigLock Reconfigure - Local Only · Zero Telemetry"
+    : "RigLock Init - Local Only · Zero Telemetry";
+
   if (!interactive) {
     // Non-interactive left-axis summary matching Python wizard
     console.log();
-    console.log(`  ${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(options.reconfigure ? "Reconfigure RigLock" : "Setup Wizard")}`);
+    console.log(`  ${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.gray("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
@@ -274,7 +278,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   }
 
   // Interactive Clack TUI
-  p.intro(`${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(options.reconfigure ? "Reconfigure RigLock" : "Setup Wizard")}`);
+  p.intro(`${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(headerTitle)}`);
 
   const targetAns = await p.text({
     message: "Step 1/5 · Workspace / target directory",
