@@ -7,7 +7,9 @@ Coding agents frequently verify their own edits, skip checks under context press
 [![npm](https://img.shields.io/npm/v/riglock?style=flat-square)](https://www.npmjs.com/package/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-![RigLock interactive wizard and 0-token pre-commit demo](assets/demo.gif)
+[![Play the 19-second RigLock demo](assets/demo-poster.png)](assets/demo.mp4)
+
+Select the poster to open the MP4. The demo uses excerpts from a hook-free dry run with dual-vendor blind audit, followed by a zero-token block and a passing rerun after the Strike-1 fix.
 
 ## Installation
 
@@ -32,6 +34,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wil
 ```
 
 Run `riglock init --yes --dry-run` (or `python3 -B init.py --yes --dry-run`) to preview changes before writing any files. See [docs/INSTALL.md](docs/INSTALL.md) for Windows, macOS, Linux, Husky coexistence, and upgrade instructions.
+
+Interactive setup offers two default-No choices after applying the configuration. You can install the optional BiteLock binary or star the projects on GitHub. Both actions require your approval before connecting to GitHub. With `--yes`, `--dry-run`, or a non-interactive terminal, neither prompt appears.
 
 <details>
 <summary>Download and verify an archive manually, or clone from source</summary>
@@ -96,6 +100,54 @@ RigLock maps your confirmed providers deterministically across 8 engineering tie
 ![RigLock 3-layer architecture](assets/architecture.svg)
 
 RigLock separates host templates, deterministic tier routing with HMAC-signed dispatch boundaries, and 0-token Git guardrails. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 8-tier contract, multi-worktree hook ownership, and Strike-1/2/3 circuit breaker.
+
+## Key Engineering Designs
+
+### 1. Cold-Start Anti-Self-Approval and the Coordinator HMAC Trust Boundary
+
+An author has already seen the implementation decisions that a reviewer needs to question. RigLock's workflow sends verification to a separate, cold-start dispatch and rejects a passing verdict when `author_dispatch_id == verifier_dispatch_id`. The coordinator signs dispatch metadata and verdict bindings with HMAC-SHA256. Its key lives outside every Git repository and worktree, so it stays outside the tree the worker can change and commit. RigLock enforces that path boundary even when run without Orca.
+
+### 2. Zero-Token Guardrails First and the Optional BiteLock Rust Spine
+
+Run `riglock check` against staged changes for deterministic violations such as unused imports. The local harnesses also check Python import cycles, configured architecture boundaries, and artifact contracts for CSV, DOCX, and UI tokens. For eligible Python changes, the mutation probe alters changed logic in a temporary copy and runs the configured tests to see whether they catch it. These checks use zero LLM tokens. With `--spine auto`, RigLock can use BiteLock's native Rust gate when the binary, policy, and receipts are available. See [Works with BiteLock](#works-with-bitelock).
+
+### 3. Blinded Context Ablation Audit and Optional Weekly Bloat Check
+
+The [`context-ablation-audit` skill](riglock/templates/skills/context-ablation-audit/SKILL.md.tmpl) tests which agent-facing instructions earn space in the prompt.
+
+1. Inventory docs, rules, and skills with exact file sizes using local tooling. Identify duplicated facts, enforceable requirements, and judgment calls.
+2. Move enforceable requirements into lints, types, CI checks, or tests. Remove text that simply repeats code or types.
+3. Before running representative tasks, record the scoring criteria and prune rules. Compare A (full instructions), B (domain-only instructions), and C (minimal root instructions). Give a separate verifier the outputs without identifying their variants, then score automated probes alongside its review.
+4. Remove prose whose absence meets the agreed prune rule. Preserve concise guidance where removing it causes a regression, and turn repeatable failures into checks.
+
+An owner can schedule a weekly, zero-token inventory to flag growth against a recorded baseline and trigger an audit. The inventory runs locally and can be used on its own. The blinded evaluation uses model calls when run.
+
+### 4. Strike-1 / Strike-2 / Strike-3 Circuit Breaker and Bounded Reuse
+
+On Strike-1, the current worker gets one local repair attempt with compact JSON pointing to the failing file and line, reason, and fix hint. A repeated failure sends the task to a cold-start `TIER_AUDIT` dispatch for targeted rescue. Strike-3 halts automated retries and hands the failure to the coordinator or owner. The retry limit keeps a stuck task from consuming quota indefinitely.
+
+### 5. On-Demand Skills and Zero-Token AST Context Slicing
+
+Installed skills stay on disk and add zero prompt tokens until a task loads them. For Python work, `context_slice.py` starts with the affected feature in `.project/FEATURE_MAP.json`, extracts relevant symbol skeletons with the AST, and finds reverse callers within the configured output budget. A worker gets the signatures and call sites it needs to start without loading whole modules into its prompt.
+
+### 6. Subscription-Aware Tier Degradation and Zero Forced Hooks
+
+The solver routes eight tiers from confirmed providers. Three or more providers support specialized lanes. Two share light build and reconnaissance capacity while keeping verification cross-vendor. One keeps author and verifier dispatches separate within the same vendor. Zero leaves the local gates available. RigLock installs no agent runtime hooks. Run `riglock check` manually or in CI, or opt into Git pre-commit chaining with `--with-hook`.
+
+## Built-in Skills (Zero Resident Tax)
+
+All eight skills stay on disk and add zero context tokens until explicitly loaded for a task.
+
+| Skill | When to load it |
+| :--- | :--- |
+| `context-ablation-audit` | Run a blinded A/B/C evaluation of agent instructions and move enforceable rules into lints and tests. |
+| `interrogate` | Challenge a spec or code path before building to expose contradictions, missing evidence, and weak acceptance checks. |
+| `compound-and-correct` | Convert recurring mistakes into deterministic tests or checks so future runs catch them automatically. |
+| `deep-trace` | Follow the call graph and data flow to identify a root cause before editing. |
+| `laziness-refactor` | Find the smallest viable diff and keep unrequested refactors out of scope. |
+| `feature-map-builder` | Build and validate `FEATURE_MAP.json` for zero-token AST context slicing. |
+| `project-intake` | Play back the complete scope, constraints, and acceptance criteria for owner alignment before execution. |
+| `obsidian-vault-lookup` | Look up relevant notes on demand in a local Obsidian vault. |
 
 ## Commands
 

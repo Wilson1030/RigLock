@@ -1,113 +1,112 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="RigLock 3-layer architecture">
-  <defs>
-    <style>
-      .bg { fill: #1C1C1E; }
-      .panel { fill: #242426; stroke: #38383A; stroke-width: 1; rx: 12; }
-      .card { fill: #2C2C2E; stroke: #38383A; stroke-width: 1; rx: 8; }
-      .card-blue { fill: #172536; stroke: #0A84FF; stroke-width: 1.25; rx: 8; }
-      .card-green { fill: #16291E; stroke: #30D158; stroke-width: 1.25; rx: 8; }
-      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #F5F5F7; }
-      .layer-label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #0A84FF; }
-      .layer-label-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; fill: #30D158; }
-      .text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #F5F5F7; }
-      .sub { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: #98989D; }
-      .sub-light { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: #D1D1D6; }
-      .arrow { stroke: #636366; stroke-width: 1.5; fill: none; }
-      .arrow-blue { stroke: #0A84FF; stroke-width: 1.5; fill: none; }
-      .arrow-green { stroke: #30D158; stroke-width: 1.5; fill: none; }
-    </style>
-    <marker id="m-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 8 5 L 0 9 z" fill="#636366"/>
-    </marker>
-    <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 8 5 L 0 9 z" fill="#0A84FF"/>
-    </marker>
-    <marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 8 5 L 0 9 z" fill="#30D158"/>
-    </marker>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="700" viewBox="0 0 1120 700" role="img" aria-labelledby="title description">
+  <title id="title">RigLock architecture</title>
+  <desc id="description">Host rules feed deterministic routing with separate author and verifier dispatches and HMAC-signed receipts. A zero-token Git gate runs manually, in CI, or through an opt-in hook, with BiteLock as an optional native gate.</desc>
+  <style>
+    svg { --canvas: #F5F5F7; --panel: #FFFFFF; --card: #F5F5F7; --border: #D1D1D6; --ink: #1D1D1F; --muted: #545458; --rail: #747479; }
+    @media (prefers-color-scheme: dark) {
+      svg { --canvas: #0A0A0D; --panel: #1C1C1E; --card: #262629; --border: #38383A; --ink: #F5F5F7; --muted: #A1A1A6; --rail: #636366; }
+    }
+    text { fill: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .canvas { fill: var(--canvas); stroke: var(--border); }
+    .panel { fill: var(--panel); stroke: var(--border); }
+    .card { fill: var(--card); stroke: var(--border); }
+    .title { font-size: 32px; font-weight: 650; }
+    .heading { font-size: 17px; font-weight: 650; }
+    .label { font-size: 15px; font-weight: 600; }
+    .detail { fill: var(--muted); font-size: 14px; font-weight: 400; }
+    .code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    .connector { fill: none; stroke: var(--rail); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
 
-  <rect class="bg" width="960" height="540" rx="14" stroke="#38383A" stroke-width="1"/>
+  <rect x=".5" y=".5" width="1119" height="699" rx="23" class="canvas"/>
+  <text x="40" y="58" class="title">RigLock architecture</text>
+  <text x="40" y="85" class="detail">Host configuration, independent verification, and local Git checks</text>
 
-  <!-- Layer 1: Universal Hosts -->
-  <rect class="panel" x="28" y="24" width="904" height="122" rx="12"/>
-  <text class="layer-label" x="48" y="48">LAYER 1 · UNIVERSAL HOSTS &amp; ADAPTERS</text>
+  <rect x="40" y="112" width="1040" height="140" rx="16" class="panel"/>
+  <text x="60" y="142" class="heading">Host rules and adapters</text>
+  <g class="label">
+    <g transform="translate(60 161)">
+      <rect width="190" height="72" rx="9" class="card"/>
+      <text x="14" y="29">Grok / Codex / Pi</text>
+      <text x="14" y="51" class="detail code">AGENTS.md</text>
+    </g>
+    <g transform="translate(262 161)">
+      <rect width="190" height="72" rx="9" class="card"/>
+      <text x="14" y="29">Orca</text>
+      <text x="14" y="51" class="detail code">SOUL.md + dept/</text>
+    </g>
+    <g transform="translate(464 161)">
+      <rect width="190" height="72" rx="9" class="card"/>
+      <text x="14" y="29">Claude Code</text>
+      <text x="14" y="51" class="detail code">CLAUDE.md + .claude/</text>
+    </g>
+    <g transform="translate(666 161)">
+      <rect width="190" height="72" rx="9" class="card"/>
+      <text x="14" y="29">Cursor</text>
+      <text x="14" y="51" class="detail code">.cursor/rules/</text>
+    </g>
+    <g transform="translate(868 161)">
+      <rect width="192" height="72" rx="9" class="card"/>
+      <text x="14" y="29">Generic / Gemini</text>
+      <text x="14" y="51" class="detail code">AGENTS.md + .riglock/</text>
+    </g>
+  </g>
 
-  <rect class="card" x="48" y="64" width="164" height="64" rx="8"/>
-  <text class="text" x="62" y="88">xAI Grok / Codex / Pi</text>
-  <text class="sub" x="62" y="108">AGENTS.md</text>
+  <path d="M560 253v27m-5-5 5 5 5-5" class="connector"/>
+  <rect x="40" y="284" width="1040" height="172" rx="16" class="panel"/>
+  <text x="60" y="314" class="heading">Deterministic routing and cold-start verification</text>
+  <g class="label">
+    <g transform="translate(60 333)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">8-tier routing</text>
+      <text x="16" y="51" class="detail">3+ providers · Full heterogeneous</text>
+      <text x="16" y="72" class="detail">2 providers · Dual-vendor</text>
+      <text x="16" y="93" class="detail">1 or 0 providers · Single or gate-only</text>
+    </g>
+    <path d="M378 385h14m-5-5 5 5-5 5" class="connector"/>
+    <g transform="translate(404 333)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">Author and verifier isolation</text>
+      <text x="16" y="51" class="detail">Build and Core · Isolated worktree</text>
+      <text x="16" y="72" class="detail">Verify and Audit · Cold start</text>
+      <text x="16" y="93" class="detail">Separate dispatch IDs</text>
+    </g>
+    <path d="M722 385h14m-5-5 5 5-5 5" class="connector"/>
+    <g transform="translate(748 333)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">HMAC trust boundary</text>
+      <text x="16" y="51" class="detail">HMAC-SHA256 dispatch receipts</text>
+      <text x="16" y="72" class="detail">Signing key outside every repository</text>
+      <text x="16" y="93" class="detail">Repository-local key paths fail closed</text>
+    </g>
+  </g>
 
-  <rect class="card" x="224" y="64" width="164" height="64" rx="8"/>
-  <text class="text" x="238" y="88">Orca</text>
-  <text class="sub" x="238" y="108">SOUL.md + dept/</text>
-
-  <rect class="card" x="400" y="64" width="164" height="64" rx="8"/>
-  <text class="text" x="414" y="88">Claude Code</text>
-  <text class="sub" x="414" y="108">CLAUDE.md + .claude/</text>
-
-  <rect class="card" x="576" y="64" width="164" height="64" rx="8"/>
-  <text class="text" x="590" y="88">Cursor</text>
-  <text class="sub" x="590" y="108">.cursor/rules/</text>
-
-  <rect class="card" x="752" y="64" width="160" height="64" rx="8"/>
-  <text class="text" x="766" y="88">Generic / Gemini</text>
-  <text class="sub" x="766" y="108">AGENTS.md + .riglock/</text>
-
-  <!-- Connector Layer 1 -> Layer 2 -->
-  <line class="arrow-blue" x1="480" y1="146" x2="480" y2="174" marker-end="url(#m-blue)"/>
-
-  <!-- Layer 2: Tier Routing & Cold-Start Blind Verification -->
-  <rect class="panel" x="28" y="178" width="904" height="156" rx="12"/>
-  <text class="layer-label" x="48" y="202">LAYER 2 · DETERMINISTIC TIER ROUTING &amp; COLD-START BLIND VERIFICATION</text>
-
-  <rect class="card-blue" x="48" y="218" width="276" height="98" rx="8"/>
-  <text class="text" x="64" y="242">8-Tier Degradation Solver</text>
-  <text class="sub-light" x="64" y="264">3+ providers → full-heterogeneous</text>
-  <text class="sub-light" x="64" y="282">2 providers  → dual-vendor</text>
-  <text class="sub-light" x="64" y="300">1 / 0        → single / gate-only</text>
-
-  <line class="arrow-blue" x1="324" y1="267" x2="354" y2="267" marker-end="url(#m-blue)"/>
-
-  <rect class="card" x="358" y="218" width="276" height="98" rx="8"/>
-  <text class="text" x="374" y="242">Author vs Verifier Isolation</text>
-  <text class="sub-light" x="374" y="264">TIER_BUILD / CORE (isolated wt)</text>
-  <text class="sub-light" x="374" y="282">TIER_VERIFY / AUDIT (cold-start)</text>
-  <text class="sub" x="374" y="300">author_dispatch_id != verifier_id</text>
-
-  <line class="arrow-green" x1="634" y1="267" x2="664" y2="267" marker-end="url(#m-green)"/>
-
-  <rect class="card-green" x="668" y="218" width="244" height="98" rx="8"/>
-  <text class="text" x="684" y="242">HMAC Trust Boundary</text>
-  <text class="sub-light" x="684" y="264">HMAC-SHA256 dispatch receipt</text>
-  <text class="sub" x="684" y="282">~/.riglock_secrets/ (0600)</text>
-  <text class="sub" x="684" y="300">Fail-closed if inside any repo</text>
-
-  <!-- Connector Layer 2 -> Layer 3 -->
-  <line class="arrow-green" x1="480" y1="334" x2="480" y2="362" marker-end="url(#m-green)"/>
-
-  <!-- Layer 3: 0-Token Git Guardrails & Optional BiteLock Rust Spine -->
-  <rect class="panel" x="28" y="366" width="904" height="148" rx="12"/>
-  <text class="layer-label-green" x="48" y="390">LAYER 3 · 0-TOKEN GIT GUARDRAILS &amp; OPTIONAL BITELOCK RUST SPINE</text>
-
-  <rect class="card" x="48" y="406" width="276" height="90" rx="8"/>
-  <text class="text" x="64" y="430">Hook-Free Default &amp; Opt-In Chain</text>
-  <text class="sub-light" x="64" y="452">Default: riglock check (0 hooks)</text>
-  <text class="sub-light" x="64" y="470">Opt-in: --with-hook (.husky/wt)</text>
-  <text class="sub" x="64" y="486">Restores exact bytes on uninstall</text>
-
-  <line class="arrow" x1="324" y1="451" x2="354" y2="451" marker-end="url(#m-gray)"/>
-
-  <rect class="card-green" x="358" y="406" width="276" height="90" rx="8"/>
-  <text class="text" x="374" y="430">0-Token Staged Gate</text>
-  <text class="sub-light" x="374" y="452">riglock check · AST · SIMPLICITY_*</text>
-  <text class="sub-light" x="374" y="470">Strike-1 local repair → Strike-2/3</text>
-  <text class="sub" x="374" y="486">0 LLM tokens on pass/fail</text>
-
-  <line class="arrow" x1="634" y1="451" x2="664" y2="451" marker-end="url(#m-gray)"/>
-
-  <rect class="card" x="668" y="406" width="244" height="90" rx="8"/>
-  <text class="text" x="684" y="430">GateSpine (--spine auto)</text>
-  <text class="sub-light" x="684" y="452">PythonSpine (default 0-dep)</text>
-  <text class="sub-light" x="684" y="470">BiteLock Rust binary (optional)</text>
-  <text class="sub" x="684" y="486">Strict fail-closed fallback</text>
+  <path d="M560 457v27m-5-5 5 5 5-5" class="connector"/>
+  <rect x="40" y="488" width="1040" height="172" rx="16" class="panel"/>
+  <text x="60" y="518" class="heading">Zero-token Git guardrails</text>
+  <g class="label">
+    <g transform="translate(60 537)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">Hook-free by default</text>
+      <text x="16" y="51" class="detail"><tspan class="code">riglock check</tspan> · Manual or CI</text>
+      <text x="16" y="72" class="detail"><tspan class="code">--with-hook</tspan> · Opt-in hook chaining</text>
+      <text x="16" y="93" class="detail">Uninstall restores existing hook bytes</text>
+    </g>
+    <path d="M378 589h14m-5-5 5 5-5 5" class="connector"/>
+    <g transform="translate(404 537)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">Staged static checks</text>
+      <text x="16" y="51" class="detail">AST and <tspan class="code">SIMPLICITY_*</tspan> rules</text>
+      <text x="16" y="72" class="detail">Strike-1 local fix, then rerun the gate</text>
+      <text x="16" y="93" class="detail">Zero LLM tokens on pass or fail</text>
+    </g>
+    <path d="M722 589h14m-5-5 5 5-5 5" class="connector"/>
+    <g transform="translate(748 537)">
+      <rect width="312" height="104" rx="9" class="card"/>
+      <text x="16" y="28">Optional BiteLock spine</text>
+      <text x="16" y="51" class="detail">Python staged gate by default</text>
+      <text x="16" y="72" class="detail"><tspan class="code">--spine auto</tspan> · Native gate when ready</text>
+      <text x="16" y="93" class="detail"><tspan class="code">--spine bitelock</tspan> · Require native policy</text>
+    </g>
+  </g>
 </svg>

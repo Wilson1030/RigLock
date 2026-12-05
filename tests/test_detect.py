@@ -31,6 +31,16 @@ class _PresenceOnlyEnv(Mapping[str, str]):
 
 
 class TestDetect(unittest.TestCase):
+    def test_bitelock_detection_does_not_execute_a_wrapper(self) -> None:  # CHANGED
+        lookups = {"bitelock": "bitelock-wrapper", "git": "git", "node": "node"}
+        with (
+            patch("riglock.detect._find_cli", side_effect=lookups.get),
+            patch("riglock.detect._safe_version", return_value="1.0") as probe,
+        ):
+            detected = detect_environment()["tools"]["bitelock"]
+        self.assertEqual(detected, {"available": True, "path": "bitelock-wrapper", "version": None})
+        self.assertEqual({call.args[0] for call in probe.call_args_list}, {"git", "node"})
+
     def test_api_keys_presence_only_never_reads_or_leaks_secret(self) -> None:
         fake_secrets = _PresenceOnlyEnv({
             "ANTHROPIC_API_KEY": "sk-ant-SUPER_SECRET_VALUE_12345",

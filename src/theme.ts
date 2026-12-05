@@ -11,6 +11,7 @@ export interface Palette {
   yellow: (s: string) => string;
   red: (s: string) => string;
   gray: (s: string) => string;
+  rail: (s: string) => string; // CHANGED
   bold: (s: string) => string;
 }
 
@@ -32,6 +33,7 @@ export function createPalette(theme: ThemeName = "blue", noColor = false): Palet
       yellow: id,
       red: id,
       gray: id,
+      rail: id, // CHANGED
       bold: id,
     };
   }
@@ -47,8 +49,8 @@ export function createPalette(theme: ThemeName = "blue", noColor = false): Palet
 
   const pill =
     theme === "purple"
-      ? wrap("\x1b[48;2;139;108;193m\x1b[97m\x1b[1m", (s: string) => pc.bgMagenta(pc.white(pc.bold(s))))
-      : wrap("\x1b[48;2;10;132;255m\x1b[97m\x1b[1m", (s: string) => pc.bgBlue(pc.white(pc.bold(s))));
+      ? wrap("\x1b[48;2;139;108;193m\x1b[38;2;10;10;13m\x1b[1m", (s: string) => pc.bgMagenta(pc.white(pc.bold(s)))) // CHANGED
+      : wrap("\x1b[48;2;10;132;255m\x1b[38;2;10;10;13m\x1b[1m", (s: string) => pc.bgBlue(pc.white(pc.bold(s)))); // CHANGED
 
   return {
     enabled: true,
@@ -58,7 +60,8 @@ export function createPalette(theme: ThemeName = "blue", noColor = false): Palet
     green: wrap("\x1b[38;2;48;209;88m", pc.green),
     yellow: wrap("\x1b[38;2;255;159;10m", pc.yellow),
     red: wrap("\x1b[38;2;255;69;58m", pc.red),
-    gray: pc.gray,
+    gray: wrap("\x1b[38;2;161;161;166m", pc.gray), // CHANGED
+    rail: wrap("\x1b[38;2;99;99;102m", pc.gray), // CHANGED
     bold: pc.bold,
   };
 }

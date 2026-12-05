@@ -167,10 +167,11 @@ def detect_environment(
 ) -> dict[str, Any]:
     """Return a structured, secret-free JSON snapshot of the local environment."""
     target_cwd = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    bitelock_path = _find_cli("bitelock")  # CHANGED: Locate without running wrappers that can download a binary.
     tools = {
         "git": _probe_tool("git"),
         "node": _probe_tool("node"),
-        "bitelock": _probe_tool("bitelock"),
+        "bitelock": {"available": bool(bitelock_path), "path": bitelock_path, "version": None},  # CHANGED
     }
     clis = detect_clis()
     api_keys = detect_api_keys(env=env)

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import hashlib  # CHANGED
 import json
 import os
+import subprocess  # CHANGED
 import sys
+import tempfile  # CHANGED
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.request import urlopen  # CHANGED
 
 from riglock import __version__
 from riglock.adapters import (
@@ -16,7 +20,7 @@ from riglock.adapters import (
     install_host_adapter,
     is_git_repo,
 )
-from riglock.detect import PROVIDER_BY_KEY, detect_environment
+from riglock.detect import PROVIDER_BY_KEY, _sanitized_probe_env, detect_environment  # CHANGED
 from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
 from riglock.lifecycle import infer_install_context, run_doctor
 from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, solve_tiers
@@ -99,6 +103,7 @@ class ThemePalette:
             self.yellow = ""
             self.red = ""
             self.gray = ""
+            self.rail = ""  # CHANGED
             self.white = ""
             return
 
@@ -107,16 +112,17 @@ class ThemePalette:
         self.dim = "\x1b[2m"
         if self.theme == "purple":
             self.accent = "\x1b[38;2;167;139;250m" if tc else "\x1b[95m"
-            self.accent_bg = "\x1b[48;2;139;108;193m\x1b[97m" if tc else "\x1b[45m\x1b[97m"
+            self.accent_bg = "\x1b[48;2;139;108;193m\x1b[38;2;10;10;13m" if tc else "\x1b[45m\x1b[97m"  # CHANGED
         else:
             self.accent = "\x1b[38;2;10;132;255m" if tc else "\x1b[94m"
-            self.accent_bg = "\x1b[48;2;10;132;255m\x1b[97m" if tc else "\x1b[44m\x1b[97m"
+            self.accent_bg = "\x1b[48;2;10;132;255m\x1b[38;2;10;10;13m" if tc else "\x1b[44m\x1b[97m"  # CHANGED
 
         self.green = "\x1b[38;2;48;209;88m" if tc else "\x1b[32m"
         self.yellow = "\x1b[38;2;255;159;10m" if tc else "\x1b[33m"
         self.red = "\x1b[38;2;255;69;58m" if tc else "\x1b[31m"
-        self.gray = "\x1b[90m"
-        self.white = "\x1b[97m"
+        self.gray = "\x1b[38;2;161;161;166m" if tc else "\x1b[90m"  # CHANGED
+        self.rail = "\x1b[38;2;99;99;102m" if tc else self.gray  # CHANGED
+        self.white = "\x1b[38;2;245;245;247m" if tc else "\x1b[97m"  # CHANGED
 
     def paint(self, text: str, *codes: str) -> str:
         if not self.enabled or not codes:
@@ -181,6 +187,53 @@ def _safe_print(text: str = "") -> None:
         print(text.encode(enc, errors="replace").decode(enc, errors="replace"))
 
 
+def _confirm_optional(prompt: str) -> bool:  # CHANGED
+    try:
+        return input(f"  {prompt} [y/N] ").strip().lower() in {"y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        _safe_print()
+        return False
+
+
+def _install_bitelock() -> None:  # CHANGED
+    base = "https://raw.githubusercontent.com/Wilson1030/bitelock/v0.2.1"
+    if sys.platform == "win32":
+        name, digest = "install.ps1", "4a794640bb05690e3af13c1fab476f4f1174355a229cdf1e5c69825fe2a28a7f"
+        shell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    else:
+        name, digest = "install.sh", "397de4de4fac8c75c677b36cc140fe40dbe08b49de7ecf9b145c68043dbbd441"
+        shell = ["sh"]
+    try:
+        with urlopen(f"{base}/{name}", timeout=10) as response:
+            script = response.read(64 * 1024)
+        if hashlib.sha256(script).hexdigest() != digest:
+            _safe_print("BiteLock installer checksum mismatch. Continuing with the Python gate.")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = Path(tmp) / name
+            installer.write_bytes(script)
+            subprocess.run([*shell, str(installer)], cwd=tmp, env=_sanitized_probe_env(), check=True, timeout=120)
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+        _safe_print("BiteLock installation did not complete. Continuing with the Python gate.")
+
+
+def _star_riglock() -> None:  # CHANGED
+    env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
+    for repo in ("Wilson1030/riglock", "Wilson1030/bitelock"):
+        try:
+            result = subprocess.run(
+                ["gh", "api", "--hostname", "github.com", "-X", "PUT", f"/user/starred/{repo}"],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            if result.returncode == 0:
+                continue
+        except (OSError, subprocess.SubprocessError):
+            pass
+        except KeyboardInterrupt:
+            return
+        _safe_print(f"Star on GitHub: https://github.com/{repo}")
+
+
 class WizardUI:
     """Left-axis rail renderer matching the locked RigLock visual spec."""
 
@@ -189,7 +242,7 @@ class WizardUI:
         self.interactive = interactive
 
     def rail(self) -> str:
-        return self.p.paint("│", self.p.gray)
+        return self.p.paint("│", self.p.rail)  # CHANGED
 
     def header(self, subtitle: str = "RigLock Init - Local Only · Zero Telemetry") -> None:
         _safe_print()
@@ -579,6 +632,7 @@ def run_wizard(
     """Run the 5-step RigLock setup/reconfigure wizard."""
     palette = ThemePalette(theme=theme, no_color=no_color)
     interactive = _is_interactive_tty(assume_yes) and not json_output
+    offer_extras = interactive and not (assume_yes or dry_run or reconfigure or os.environ.get("CI"))  # CHANGED
     ui = WizardUI(palette, interactive=interactive)
 
     defaults = resolve_wizard_defaults(
@@ -730,6 +784,9 @@ def run_wizard(
             step = 5
 
         elif step == 5:
+            if offer_extras and not env_info["tools"]["bitelock"]["available"]:  # CHANGED
+                if _confirm_optional("Optional: Install BiteLock Rust spine now?"):
+                    _install_bitelock()
             if not json_output:
                 ui.step_start(5, 5, "Health Check (riglock doctor)", "Verifying Python, Git, hooks, manifest, HMAC key, and spine.")
             target_path = Path(selected_target).resolve()
@@ -751,6 +808,9 @@ def run_wizard(
                         glyph = ui.p.paint("●", ui.p.red)
                     ui.info(f"{glyph} {chk['name']:<10} {chk['detail']}")
                 ui.step_done(f"Doctor status: {doctor_res['status']}")
+                if offer_extras and doctor_res["status"] != "fail":  # CHANGED
+                    if _confirm_optional("Optional: Star Wilson1030/riglock (and BiteLock) on GitHub?"):
+                        _star_riglock()
                 ui.outro(
                     "RigLock is ready." if not dry_run else "RigLock dry-run finished.",
                     [

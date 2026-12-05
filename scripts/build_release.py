@@ -118,6 +118,7 @@ def verify_release(artifacts: dict[str, Path]) -> None:
         "/node_modules/",
         "/__pycache__/",
         "/tests/",
+        "/assets/",  # CHANGED
         "/.riglock_secrets/",
         "/.env",
         ".pyc",

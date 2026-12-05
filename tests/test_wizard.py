@@ -26,6 +26,86 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestWizard(unittest.TestCase):
+    def test_python_optional_actions_require_interactive_init(self) -> None:  # CHANGED
+        cases = ((True, False, True, "", False), (False, True, True, "", False),
+                 (False, False, False, "", False), (False, False, True, "1", False),
+                 (False, False, True, "", True))
+        for yes, dry, tty, ci, offered in cases:
+            with self.subTest(yes=yes, dry=dry, tty=tty, ci=ci), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = root / "workspace"
+                target.mkdir()
+                env = {"RIGLOCK_HMAC_KEY_FILE": str(root / "key"), "CI": ci}
+                defaults = resolve_wizard_defaults(target_dir=str(target), host="generic", preset="gate-only")
+                defaults["env"]["tools"]["bitelock"]["available"] = False
+                with (
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    patch.dict(os.environ, env),
+                    patch.object(sys.stdin, "isatty", return_value=tty),
+                    patch.object(out, "isatty", return_value=tty),
+                    patch("riglock.wizard.resolve_wizard_defaults", return_value=defaults),
+                    patch("riglock.wizard.WizardUI.prompt_text", return_value=str(target)),
+                    patch("riglock.wizard.WizardUI.select_one", side_effect=lambda _, options, index: (options[index][0], False)),
+                    patch("riglock.wizard.WizardUI.select_multi", return_value=([], False)),
+                    patch("riglock.wizard._confirm_optional", return_value=True) as confirm,
+                    patch("riglock.wizard._install_bitelock") as install,
+                    patch("riglock.wizard._star_riglock") as star,
+                ):
+                    result = run_wizard(assume_yes=yes, dry_run=dry, install_hook=False)
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(confirm.call_count, 2 if offered else 0)
+                self.assertEqual(install.call_count, int(offered))
+                self.assertEqual(star.call_count, int(offered))
+
+    def test_node_optional_actions_are_skipped_in_automation(self) -> None:  # CHANGED
+        node = shutil.which("node")
+        entry = REPO_ROOT / "dist" / "wizard.js"
+        if not node or not entry.is_file():
+            self.skipTest("Node or compiled wizard is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            loader = root / "mock-prompts.mjs"
+            loader.write_text("""
+const mock = `
+export function intro() {}
+export function note() {}
+export function outro() {}
+export const isCancel = () => false;
+export const text = async options => options.initialValue;
+export const select = async options => options.initialValue ?? options.options[0].value;
+export const multiselect = async options => options.initialValues;
+export const log = { info() {} };
+export const spinner = () => ({start() {}, stop() {}});
+export const confirm = () => { throw Error("Unexpected optional action prompt"); };
+`;
+export function resolve(name, context, next) {
+  return name === "@clack/prompts" ? {url: "data:text/javascript," + encodeURIComponent(mock), shortCircuit: true}
+    : next(name, context);
+}
+""", encoding="utf-8")
+            script = """
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+childProcess.spawn = () => { throw Error('Unexpected optional subprocess'); };
+syncBuiltinESMExports();
+const [entry, targetDir, mode] = process.argv.slice(1);
+process.stdin.isTTY = process.stdout.isTTY = mode !== 'non-tty';
+const {runNodeWizard} = await import(entry);
+process.exitCode = await runNodeWizard({targetDir, host: 'generic', preset: 'gate-only',
+  installHook: false, noColor: true, yes: mode === 'yes', dryRun: mode === 'dry-run'});
+"""
+            for mode in ("yes", "dry-run", "non-tty", "ci"):
+                with self.subTest(mode=mode):
+                    target = root / mode
+                    target.mkdir()
+                    env = {**os.environ, "RIGLOCK_HMAC_KEY_FILE": str(root / "key"), "CI": "1" if mode == "ci" else ""}
+                    run = subprocess.run(
+                        [node, "--experimental-loader", loader.as_uri(), "--input-type=module", "-e", script,
+                         entry.as_uri(), str(target), mode],
+                        env=env, cwd=REPO_ROOT, capture_output=True, timeout=30, encoding="utf-8",
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_dry_run_creates_no_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "workspace"
