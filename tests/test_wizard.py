@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys  # CHANGED
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from riglock.adapters import install_host_adapter
 from riglock.cli import main as cli_main
 from riglock.dispatch import DispatchError
+from riglock.harnesses import git_gate
 from riglock.lifecycle import run_doctor, run_uninstall
 from riglock.solver import solve_tiers
 from riglock.wizard import apply_configuration, resolve_wizard_defaults, run_wizard
@@ -89,6 +91,30 @@ class TestWizard(unittest.TestCase):
             self.assertFalse((repo / ".riglock").exists())
             self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
             self.assertFalse(unsafe_key.exists())
+
+    def test_existing_invalid_key_and_external_evidence_fail_before_install(self) -> None:  # CHANGED
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            invalid = base / "invalid.key"
+            invalid.write_bytes(b"invalid-key")
+            unsafe = base / "external" / ".project" / "03_EVIDENCE" / "hmac.key"
+            for key, expected in ((invalid, "INVALID_HMAC_KEY"), (unsafe, "UNSAFE_KEY_LOCATION")):
+                with self.subTest(code=expected), patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(key)}):
+                    with self.assertRaises(DispatchError) as ctx:
+                        apply_configuration(host="generic", target_dir=repo, solved=solve_tiers([]))
+                    self.assertEqual(ctx.exception.code, expected)
+                    checks = run_doctor(repo_root=repo)["checks"]
+                    self.assertEqual(next(c for c in checks if c["name"] == "hmac_key")["status"], "fail")
+                    with self.assertRaises(git_gate.GateError):
+                        git_gate.coordinator_hmac_key(repo, create=True)
+                    self.assertFalse((repo / ".riglock").exists())
+                    self.assertFalse((repo / "AGENTS.md").exists())
+                    self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
+            self.assertEqual(invalid.read_bytes(), b"invalid-key")
+            self.assertFalse(unsafe.parent.exists())
 
     def test_manifest_json_valid_with_quotes_and_non_ascii_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -195,6 +221,18 @@ class TestWizard(unittest.TestCase):
             check=False,
         )
         self.assertEqual(bad_theme.returncode, 2)
+
+        for args in (["doctor", "--bogus"], ["upgrade", "--host", "bogus"], ["demo", "--bogus"],
+                     ["init", "--yes", "--bogus"], ["reconfigure", "--yes", "--bogus"]):  # CHANGED
+            with self.subTest(args=args):
+                node = subprocess.run([node_bin, str(REPO_ROOT / "bin" / "riglock.js"), *args], cwd=REPO_ROOT,
+                                      capture_output=True, encoding="utf-8", errors="replace")
+                self.assertEqual(node.returncode, 2, node.stderr)
+                self.assertEqual(node.stdout, "")
+                if args[0] in ("doctor", "upgrade", "demo"):
+                    python = subprocess.run([sys.executable, "-B", "-m", "riglock", *args], cwd=REPO_ROOT,
+                                            capture_output=True, encoding="utf-8", errors="replace")
+                    self.assertEqual(node.stderr, python.stderr)
 
         with tempfile.TemporaryDirectory() as tmp_base:
             non_ascii = Path(tmp_base) / "项目_utf8_repo"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -12,10 +11,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-_SENSITIVE_ENV_RE = re.compile(
-    r"(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|AUTH|BEARER|COOKIE)(?:$|_)",
-    re.IGNORECASE,
-)
+PROBE_ENV_NAMES = {  # CHANGED
+    "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE",
+}
 
 API_KEY_ENV_VARS: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -50,15 +50,8 @@ PROVIDER_BY_KEY: dict[str, str] = {
 
 
 def _sanitized_probe_env() -> dict[str, str]:
-    """Return a copy of os.environ with all API key, secret, and token variables stripped."""
-    stripped: dict[str, str] = {}
-    for key in list(os.environ.keys()):
-        if key in API_KEY_ENV_VARS or _SENSITIVE_ENV_RE.search(key):
-            continue
-        val = os.environ.get(key)
-        if val is not None:
-            stripped[key] = val
-    return stripped
+    """Forward only the environment needed for executable discovery and output."""
+    return {key: value for key in PROBE_ENV_NAMES if (value := os.environ.get(key)) is not None}  # CHANGED
 
 
 def _safe_version(executable: str, args: tuple[str, ...] = ("--version",)) -> str | None:
@@ -136,11 +129,12 @@ def _probe_tool(name: str, version_args: tuple[str, ...] = ("--version",)) -> di
 def detect_api_keys(env: Mapping[str, str] | None = None) -> dict[str, bool]:
     """Return presence-only booleans for known API key environment variables.
 
-    Checks key membership (``key in source``) only; never reads, inspects, logs,
+    Iterates environment names only; never reads, inspects, logs,
     stores, or returns actual secret values.
     """
     source = os.environ if env is None else env
-    return {key: (key in source) for key in API_KEY_ENV_VARS}
+    present_names = set(iter(source))  # CHANGED
+    return {key: key in present_names for key in API_KEY_ENV_VARS}
 
 
 def detect_clis() -> dict[str, dict[str, Any]]:

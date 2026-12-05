@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os  # CHANGED
 import shutil
 import subprocess
 import tarfile
@@ -39,11 +40,17 @@ class TestReleaseBuilder(unittest.TestCase):
             shutil.copytree(REPO_ROOT / "riglock", copy_root / "riglock", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             shutil.copytree(REPO_ROOT / "bin", copy_root / "bin")
             shutil.copytree(REPO_ROOT / "src", copy_root / "src")
+            subprocess.run(["git", "init"], cwd=copy_root, capture_output=True, check=True)
+            subprocess.run(["git", "add", "."], cwd=copy_root, capture_output=True, check=True)
 
             # Inject untracked sensitive / scratch / bytecode files
             (copy_root / ".env").write_text("SECRET=should_not_ship\n", encoding="utf-8")
             (copy_root / ".env.local").write_text("SECRET2=nope\n", encoding="utf-8")
             (copy_root / "scratch_notes.txt").write_text("local scratch\n", encoding="utf-8")
+            (copy_root / "riglock" / "local_probe.py").write_text("probe = True\n", encoding="utf-8")
+            (copy_root / "dist").mkdir()
+            for name in ("index.js", "local_probe.js"):
+                (copy_root / "dist" / name).touch()
             pycache = copy_root / "riglock" / "__pycache__"
             pycache.mkdir(parents=True, exist_ok=True)
             (pycache / "dummy.cpython-312.pyc").write_bytes(b"\x00\x01\x02")
@@ -61,6 +68,8 @@ class TestReleaseBuilder(unittest.TestCase):
             for names in (znames, tnames):
                 self.assertFalse(any(".env" in n for n in names), f"Unexpected .env in {names}")
                 self.assertFalse(any("scratch_notes" in n for n in names))
+                self.assertFalse(any("local_probe" in n for n in names))
+                self.assertTrue(any(n.endswith("/dist/index.js") for n in names))
                 self.assertFalse(any(".pyc" in n or "__pycache__" in n for n in names))
 
     def test_install_ps1_safe_staging_refuses_non_riglock_destination(self) -> None:
@@ -76,7 +85,10 @@ class TestReleaseBuilder(unittest.TestCase):
 
             user_dir = base / "user_data"
             user_dir.mkdir()
-            (user_dir / "important.txt").write_text("keep me\n", encoding="utf-8")
+            (user_dir / "keep.txt").write_text("keep me\n", encoding="utf-8")
+            (user_dir / "init.py").touch()
+            (user_dir / "riglock").mkdir()
+            (user_dir / ".riglock-managed-install").write_bytes(b"incorrect-marker")
 
             stage_root = base / "stage_root"
             stage_root.mkdir()
@@ -89,10 +101,50 @@ class TestReleaseBuilder(unittest.TestCase):
                 f"Invoke-Expression $raw.Substring(0, $idx); "
                 f"Install-StagedRigLock -SourceRoot '{stage_src}' -Destination '{user_dir}' -StageRoot '{stage_root}'"
             )
-            proc = subprocess.run([ps_bin, "-NoProfile", "-Command", cmd], capture_output=True, text=True, check=False)
+            proc = subprocess.run([ps_bin, "-NoProfile", "-Command", cmd], capture_output=True,
+                                  encoding="utf-8", errors="replace", check=False)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("Refusing to overwrite non-RigLock directory", proc.stderr + proc.stdout)
-            self.assertEqual((user_dir / "important.txt").read_text(encoding="utf-8"), "keep me\n")
+            self.assertEqual((user_dir / "keep.txt").read_text(encoding="utf-8"), "keep me\n")
+            owned_dir = base / "owned"
+            install_owned = cmd.replace(f"-Destination '{user_dir}'", f"-Destination '{owned_dir}'")
+            subprocess.run([ps_bin, "-NoProfile", "-Command", install_owned], capture_output=True,
+                           encoding="utf-8", errors="replace", check=True)
+            self.assertEqual((owned_dir / ".riglock-managed-install").read_bytes(), b"riglock-installer-v1")
+            subprocess.run([ps_bin, "-NoProfile", "-Command", install_owned], capture_output=True,
+                           encoding="utf-8", errors="replace", check=True)
+
+    def test_install_sh_safe_staging_refuses_non_riglock_destination(self) -> None:  # CHANGED
+        sh_bin = shutil.which("sh")
+        if not sh_bin and os.name == "nt":
+            git_exec = subprocess.check_output(["git", "--exec-path"], encoding="utf-8").strip()
+            sh_bin = str(Path(git_exec).parents[2] / "bin" / "sh.exe")
+        if not sh_bin or not Path(sh_bin).is_file():
+            self.skipTest("POSIX shell unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for name in ("new", "user"):
+                payload = base / name
+                (payload / "riglock").mkdir(parents=True)
+                (payload / "init.py").touch()
+            keep = base / "user" / "keep.txt"
+            keep.write_bytes(b"keep me")
+            script = (REPO_ROOT / "install.sh").read_text(encoding="utf-8").split("# Check if running")[0]
+            script += '\npromote_staged_dir "$1" "$2" .\n'
+            proc = subprocess.run([sh_bin, "-c", script, "test", "new", "user"], cwd=base,
+                                  capture_output=True, encoding="utf-8", errors="replace", check=False)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("Refusing to overwrite non-RigLock directory", proc.stderr)
+            self.assertEqual(keep.read_bytes(), b"keep me")
+            proc = subprocess.run([sh_bin, "-c", script, "test", "new", "owned"], cwd=base,
+                                  capture_output=True, encoding="utf-8", errors="replace", check=True)
+            self.assertEqual((base / "owned" / ".riglock-managed-install").read_bytes(), b"riglock-installer-v1")
+            (base / "new" / "riglock").mkdir(parents=True)
+            (base / "new" / "init.py").write_bytes(b"updated")
+            subprocess.run([sh_bin, "-c", script, "test", "new", "owned"], cwd=base,
+                           capture_output=True, encoding="utf-8", errors="replace", check=True)
+            self.assertEqual((base / "owned" / "init.py").read_bytes(), b"updated")
 
 
 if __name__ == "__main__":

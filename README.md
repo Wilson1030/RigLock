@@ -75,7 +75,7 @@ RigLock maps your confirmed providers deterministically across 8 engineering tie
 | **1** (single provider) | `single-vendor` | Cold-start isolation enforced (`author_dispatch_id != verifier_dispatch_id`) |
 | **0** (no LLM providers) | `gate-only` | 0-token deterministic Git & static quality gates active |
 
-> **Optional BiteLock Rust spine:** If the `bitelock` binary is installed on `PATH`, RigLock routes supported static checks through it automatically via `spine_adapter.py`. Otherwise, it runs on the built-in 0-dependency Python spine with identical gate semantics.
+> **Optional BiteLock Rust spine:** The Git hook uses `--spine auto`. The built-in Python staged check determines whether the commit passes. For a clean change, RigLock accepts the native result only when `.project/RISK_POLICY.json` exists, `bitelock` supports the staged gate, and that gate succeeds. A missing policy, missing receipt (`RECEIPT_MISSING`), or other native error leaves the Python result in effect. Use `--spine bitelock` to run the native gate directly and enforce its own policy and receipt requirements.
 
 ---
 

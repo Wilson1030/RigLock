@@ -9,8 +9,9 @@ import re
 import stat
 import subprocess
 import sys
+from contextlib import contextmanager  # CHANGED
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from riglock import __version__
 
@@ -178,12 +179,15 @@ def build_manifest_payload(
     }
 
 
-def _load_install_state(state_path: Path) -> dict[str, Any]:
+def load_owned_install_state(state_path: Path, root: Path) -> dict[str, Any]:  # CHANGED
     if not state_path.is_file():
         return {}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if (isinstance(data, dict) and data.get("version") == 1 and data.get("host") in SUPPORTED_HOSTS
+                and data.get("target_root") == str(root) and isinstance(data.get("owned_files"), list)):
+            return data
+        return {}
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -222,7 +226,7 @@ def install_host_adapter(
     manifest_path = effective_dept / "manifest.json"
     state_path = effective_dept / "install-state.json"
 
-    prev_state = _load_install_state(state_path)
+    prev_state = load_owned_install_state(state_path, root)
     prev_owned = {str(Path(p).resolve()) for p in prev_state.get("owned_files", []) if isinstance(p, str)}
 
     variables = build_template_variables(
@@ -257,9 +261,9 @@ def install_host_adapter(
     preserved_user_files: list[str] = []
     owned_files: set[str] = set(prev_owned)
 
-    def _write_managed(dest: Path, content: str, *, always_owned: bool = False) -> None:
+    def _write_managed(dest: Path, content: str) -> None:
         resolved = str(dest.resolve())
-        if dest.exists() and not always_owned and not force and resolved not in prev_owned:
+        if dest.exists() and not force and resolved not in prev_owned:
             preserved_files.append(str(dest))
             preserved_user_files.append(str(dest))
             return
@@ -279,12 +283,15 @@ def install_host_adapter(
             dest = skills_dest_dir / skill_dir.name / "SKILL.md"
             _write_managed(dest, render_template(tmpl.read_text(encoding="utf-8"), variables))
 
-    if manifest_path.exists() and preserve_manifest:
+    user_manifest = manifest_path.exists() and str(manifest_path.resolve()) not in prev_owned  # CHANGED
+    if manifest_path.exists() and (preserve_manifest or (user_manifest and not force)):
         preserved_files.append(str(manifest_path))
-        if str(manifest_path.resolve()) in prev_owned or state_path.is_file():
-            owned_files.add(str(manifest_path.resolve()))
     else:
-        _write_managed(manifest_path, manifest_rendered, always_owned=True)
+        _write_managed(manifest_path, manifest_rendered)
+    if user_manifest:
+        owned_files.discard(str(manifest_path.resolve()))
+        if preserve_manifest or not force:
+            preserved_user_files.append(str(manifest_path))
 
     if host == "orca":
         _write_managed(root / "SOUL.md", soul_rendered)
@@ -516,17 +523,18 @@ def ensure_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     meta_path = _exclude_meta_path(exclude_path)
     meta = _load_exclude_meta(meta_path)
 
-    existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
+    existing = exclude_path.read_bytes() if exclude_path.is_file() else b""  # CHANGED
+    encoded_entry = entry.encode("utf-8")
     lines = [ln.strip() for ln in existing.splitlines()]
-    if entry in lines:
+    if encoded_entry in lines:
         prior_owned = bool(meta["entries"].get(entry, {}).get("owned", False))
-        meta["entries"][entry] = {"owned": prior_owned}
+        meta["entries"].setdefault(entry, {"owned": False})
         meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         return {"exclude_path": str(exclude_path), "action": "already_present", "owned": prior_owned}
 
-    sep = "" if not existing or existing.endswith("\n") else "\n"
-    exclude_path.write_text(f"{existing}{sep}{entry}\n", encoding="utf-8")
-    meta["entries"][entry] = {"owned": True}
+    sep = b"\n" if existing and not existing.endswith(b"\n") else b""
+    exclude_path.write_bytes(existing + sep + encoded_entry + b"\n")
+    meta["entries"][entry] = {"owned": True, "added_separator": bool(sep)}
     meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return {"exclude_path": str(exclude_path), "action": "added", "owned": True}
 
@@ -559,9 +567,82 @@ def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     if not owned:
         return {"exclude_path": str(exclude_path), "action": "preserved_preexisting", "owned": False}
 
-    lines = exclude_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    kept = [ln for ln in lines if ln.strip() != entry]
+    encoded_entry = entry.encode("utf-8")  # CHANGED
+    lines = exclude_path.read_bytes().splitlines(keepends=True)
+    kept = [ln for ln in lines if ln.strip() != encoded_entry]
     if len(kept) == len(lines):
         return {"exclude_path": str(exclude_path), "action": "not_present", "owned": True}
-    exclude_path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    restored = b"".join(kept)
+    if entry_meta.get("added_separator") and lines[-1].strip() == encoded_entry:
+        restored = restored.removesuffix(b"\n")
+    exclude_path.write_bytes(restored)
     return {"exclude_path": str(exclude_path), "action": "removed", "owned": True}
+
+
+@contextmanager  # CHANGED
+def _locked_git_owners(root: Path) -> Iterator[Path]:
+    common_dir = subprocess.check_output(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, encoding="utf-8"
+    ).strip()
+    registry = Path(common_dir) / "riglock-shared-owners.json"
+    # A stable lock file keeps concurrent installers and uninstallers serialized across worktrees.
+    with registry.with_suffix(".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield registry
+
+
+def install_git_resources(repo_root: Path | str) -> tuple[dict[str, Any], dict[str, Any]]:
+    root = resolve_git_toplevel(repo_root)
+    with _locked_git_owners(root) as registry:
+        owners = _read_git_owners(registry, root)
+        owners[str(root)] = [str(resolve_git_hooks_dir(root)), str(resolve_git_exclude_path(root))]
+        _write_git_owners(registry, owners)
+        return chain_pre_commit_hook(root), ensure_git_info_exclude(root)
+
+
+def uninstall_git_resources(repo_root: Path | str) -> tuple[dict[str, Any], dict[str, Any]]:
+    root = resolve_git_toplevel(repo_root)
+    with _locked_git_owners(root) as registry:
+        owners = _read_git_owners(registry, root)
+        owners.pop(str(root), None)
+        hooks = str(resolve_git_hooks_dir(root))
+        exclude = str(resolve_git_exclude_path(root))
+        hook_result = {"hook_path": str(Path(hooks) / "pre-commit"), "action": "retained_shared"}
+        exclude_result = {"exclude_path": exclude, "action": "retained_shared"}
+        if not any(hooks == owner_hooks for owner_hooks, _ in owners.values()):
+            hook_result = unchain_pre_commit_hook(root)
+        if not any(exclude == owner_exclude for _, owner_exclude in owners.values()):
+            exclude_result = remove_git_info_exclude(root)
+        _write_git_owners(registry, owners)
+        return hook_result, exclude_result
+
+
+def _read_git_owners(registry: Path, root: Path) -> dict[str, list[str]]:
+    if registry.exists():
+        return json.loads(registry.read_text(encoding="utf-8"))
+    # Read the v0.1 install state of each registered Git worktree on first use.
+    output = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"], cwd=root, encoding="utf-8")
+    owners: dict[str, list[str]] = {}
+    for field in output.split("\0"):
+        if field.startswith("worktree "):
+            worktree = Path(field.removeprefix("worktree ")).resolve()
+            if any(load_owned_install_state(worktree / dept / "install-state.json", worktree) for dept in (".riglock", "dept")):
+                owners[str(worktree)] = [str(resolve_git_hooks_dir(worktree)), str(resolve_git_exclude_path(worktree))]
+    return owners
+
+
+def _write_git_owners(registry: Path, owners: dict[str, list[str]]) -> None:
+    if not owners:
+        registry.unlink(missing_ok=True)
+        return
+    temp = registry.with_suffix(".tmp")
+    temp.write_text(json.dumps(owners, indent=2) + "\n", encoding="utf-8")
+    temp.replace(registry)

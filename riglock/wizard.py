@@ -12,13 +12,12 @@ from typing import Any, Sequence
 from riglock import __version__
 from riglock.adapters import (
     SUPPORTED_HOSTS,
-    chain_pre_commit_hook,
-    ensure_git_info_exclude,
+    install_git_resources,  # CHANGED
     install_host_adapter,
     is_git_repo,
 )
 from riglock.detect import PROVIDER_BY_KEY, detect_environment
-from riglock.dispatch import assert_key_outside_repo, ensure_hmac_key, resolve_hmac_key_file
+from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
 from riglock.lifecycle import infer_install_context, run_doctor
 from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, solve_tiers
 
@@ -523,9 +522,8 @@ def apply_configuration(
             ],
         }
 
-    # Validate HMAC key location BEFORE writing any adapter files or Git hooks.
-    assert_key_outside_repo(hmac_path, target if is_git else None)
-    hmac_res = ensure_hmac_key(repo_root=target if is_git else None)
+    # CHANGED: Validate the location and existing key before writing adapter files or hooks.
+    hmac_res = ensure_hmac_key(hmac_path, repo_root=target if is_git else None)
 
     adapter_res = install_host_adapter(
         host,
@@ -540,8 +538,7 @@ def apply_configuration(
     hook_res = None
     exclude_res = None
     if is_git:
-        hook_res = chain_pre_commit_hook(target)
-        exclude_res = ensure_git_info_exclude(target)
+        hook_res, exclude_res = install_git_resources(target)
 
     return {
         "dry_run": False,

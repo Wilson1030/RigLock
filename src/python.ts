@@ -56,7 +56,7 @@ export function findPython(): PythonCandidate {
   throw new Error("Python 3.10+ is required for RigLock core execution but was not found on PATH.");
 }
 
-export function runRiglockJson<T = unknown>(args: string[], allowNonZero = false): { status: number; data: T } {
+export function runRiglock(args: string[]): { status: number; stdout: string; stderr: string } { // CHANGED
   const py = findPython();
   const env = buildPythonEnv();
   const res = spawnSync(py.cmd, [...py.prefixArgs, "-B", "-m", "riglock", ...args], {
@@ -64,15 +64,24 @@ export function runRiglockJson<T = unknown>(args: string[], allowNonZero = false
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const exitCode = res.status ?? 1;
-  const stdout = (res.stdout ?? "").trim();
-  const stderr = (res.stderr ?? "").trim();
+  if (res.error) throw res.error;
+  return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+}
+
+export class PythonProcessError extends Error { // CHANGED
+  constructor(readonly status: number, readonly stderr: string, message: string) {
+    super(message);
+  }
+}
+
+export function runRiglockJson<T = unknown>(args: string[], allowNonZero = false): { status: number; data: T } {
+  const { status: exitCode, stdout, stderr } = runRiglock(args);
 
   if (exitCode !== 0 && !allowNonZero) {
-    throw new Error(stderr || stdout || `riglock ${args.join(" ")} exited with code ${exitCode}`);
+    throw new PythonProcessError(exitCode, stderr, stdout || `riglock ${args.join(" ")} exited with code ${exitCode}`);
   }
-  if (!stdout) {
-    throw new Error(stderr || `No JSON output from riglock ${args.join(" ")}`);
+  if (!stdout.trim()) {
+    throw new PythonProcessError(exitCode || 1, stderr, `No JSON output from riglock ${args.join(" ")}`);
   }
   return { status: exitCode, data: JSON.parse(stdout) as T };
 }

@@ -19,12 +19,13 @@ from riglock.adapters import (
     ensure_git_info_exclude,
     install_host_adapter,
     is_git_repo,
-    remove_git_info_exclude,
+    load_owned_install_state,
     resolve_git_hooks_dir,
-    unchain_pre_commit_hook,
+    resolve_git_toplevel,
+    uninstall_git_resources,  # CHANGED
 )
 from riglock.detect import detect_environment
-from riglock.dispatch import DispatchError, assert_key_outside_repo, resolve_hmac_key_file
+from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
 from riglock.harnesses import spine_adapter
 from riglock.solver import TIERS, solve_tiers
 
@@ -71,11 +72,12 @@ def infer_install_context(
 ) -> dict[str, Any]:
     """Infer target_root, host, dept_dir, manifest_path, install_state, and repo_root."""
     resolved_target = Path(target_root or repo_root or Path.cwd()).expanduser().resolve()
-    resolved_repo = (
-        Path(repo_root).expanduser().resolve()
-        if repo_root is not None
-        else (resolved_target if is_git_repo(resolved_target) else None)
-    )
+    git_candidate = Path(repo_root).expanduser().resolve() if repo_root is not None else resolved_target
+    resolved_repo = resolve_git_toplevel(git_candidate) if is_git_repo(git_candidate) else None  # CHANGED
+    if target_root is None and repo_root is None and dept_dir is None and resolved_repo is not None:
+        if not any(load_owned_install_state(resolved_target / name / "install-state.json", resolved_target)
+                   for name in (".riglock", "dept")):
+            resolved_target = resolved_repo
 
     candidate_depts: list[Path] = []
     if dept_dir is not None:
@@ -94,11 +96,14 @@ def infer_install_context(
     for cand in candidate_depts:
         sp = cand / "install-state.json"
         mp = cand / "manifest.json"
-        if sp.is_file() and not state:
-            state = _read_json_dict(sp)
+        candidate_state = load_owned_install_state(sp, resolved_target)
+        if candidate_state and not state:
+            state = candidate_state
             state_path = sp
-            if effective_dept is None:
-                effective_dept = cand
+            effective_dept = cand
+            if manifest_path is None:
+                resolved_manifest = mp
+                manifest = _read_json_dict(mp)
         if mp.is_file() and not manifest:
             manifest = _read_json_dict(mp)
             if resolved_manifest is None:
@@ -172,25 +177,25 @@ def run_doctor(
     )
 
     bitelock_bin = spine_adapter.detect_bitelock_binary()
-    spine_backend = "bitelock" if bitelock_bin else "python"
+    spine_backend = "python"  # CHANGED
     checks.append(
         _check_entry(
             "spine",
             "ok",
-            f"Active spine: {spine_backend}" + (f" ({bitelock_bin})" if bitelock_bin else " (0-dep fallback)"),
+            "Default staged guard: python" + (f" (optional BiteLock: {bitelock_bin})" if bitelock_bin else ""),
         )
     )
 
     resolved_key = resolve_hmac_key_file(key_file)
     try:
-        assert_key_outside_repo(resolved_key, Path(repo_root).resolve() if repo_root is not None else None)
+        key_present = validate_hmac_key(resolved_key, Path(repo_root).resolve() if repo_root is not None else None) is not None
         key_status = (
-            "ok" if resolved_key.is_file() else "warn",
-            f"HMAC key {'present' if resolved_key.is_file() else 'not yet initialized'} at {resolved_key}",
-            None if resolved_key.is_file() else "Key is auto-created on first coordinator dispatch/sign.",
+            "ok" if key_present else "warn",
+            f"HMAC key {'present' if key_present else 'not yet initialized'} at {resolved_key}",
+            None if key_present else "Key is auto-created on first coordinator dispatch/sign.",
         )
     except DispatchError as exc:
-        key_status = ("fail", str(exc), "Move key outside repository (~/.riglock_secrets/).")
+        key_status = ("fail", str(exc), "Use a file with 64 hexadecimal characters outside repositories and evidence.")
     checks.append(_check_entry("hmac_key", *key_status))
 
     if repo_root is not None:
@@ -249,7 +254,7 @@ def run_upgrade(
     )
     resolved_host = ctx["host"]
     root: Path = ctx["target_root"]
-    if not resolved_host:
+    if not resolved_host or (host is None and not ctx["state"]):  # CHANGED
         return {
             "status": "error",
             "error": f"No existing RigLock installation found in {root}; pass --host explicitly or run `riglock init` first.",
@@ -347,9 +352,8 @@ def run_uninstall(
     hook_result: dict[str, Any] | None = None
     exclude_result: dict[str, Any] | None = None
 
-    if resolved_repo is not None and is_git_repo(resolved_repo):
-        hook_result = unchain_pre_commit_hook(resolved_repo)
-        exclude_result = remove_git_info_exclude(resolved_repo)
+    if state and resolved_repo is not None and is_git_repo(root) and resolve_git_toplevel(root) == resolved_repo:  # CHANGED
+        hook_result, exclude_result = uninstall_git_resources(resolved_repo)
 
     if state:
         for raw in state.get("owned_files", []):
@@ -372,21 +376,21 @@ def run_uninstall(
         candidates: list[Path] = []
         eff_dept = effective_dept or (root / "dept" if resolved_host == "orca" else root / ".riglock")
         if resolved_host == "orca":
-            candidates.extend([root / "SOUL.md", eff_dept / "CHARTER.md", eff_dept / "manifest.json"])
+            candidates.extend([root / "SOUL.md", eff_dept / "CHARTER.md"])
             for s in skill_names:
                 candidates.append(eff_dept / "skills" / s / "SKILL.md")
         elif resolved_host == "claude-code":
-            candidates.extend([root / "CLAUDE.md", eff_dept / "manifest.json"])
+            candidates.append(root / "CLAUDE.md")
             for s in skill_names:
                 candidates.append(root / ".claude" / "skills" / s / "SKILL.md")
         elif resolved_host == "codex":
-            candidates.extend([root / "AGENTS.md", eff_dept / "manifest.json"])
+            candidates.append(root / "AGENTS.md")
             for s in skill_names:
                 candidates.append(root / ".agents" / "skills" / s / "SKILL.md")
         elif resolved_host == "cursor":
-            candidates.extend([root / ".cursor" / "rules" / "riglock.mdc", eff_dept / "manifest.json"])
+            candidates.append(root / ".cursor" / "rules" / "riglock.mdc")
         elif resolved_host == "generic":
-            candidates.extend([root / "AGENTS.md", eff_dept / "manifest.json"])
+            candidates.append(root / "AGENTS.md")
 
         for path in candidates:
             if not path.is_file():

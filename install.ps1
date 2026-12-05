@@ -25,7 +25,8 @@ function Find-Python {
 
 function Test-RigLockPayload {
     param([Parameter(Mandatory = $true)][string]$Dir)
-    return (Test-Path (Join-Path $Dir "init.py")) -and (Test-Path (Join-Path $Dir "riglock"))
+    return (Test-Path -LiteralPath (Join-Path $Dir "init.py") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Dir "riglock") -PathType Container) # CHANGED
 }
 
 function Install-StagedRigLock {
@@ -37,6 +38,8 @@ function Install-StagedRigLock {
     if (-not (Test-RigLockPayload -Dir $SourceRoot)) {
         throw "Staged RigLock payload is incomplete (missing init.py or riglock/): $SourceRoot"
     }
+    $markerName = ".riglock-managed-install" # CHANGED
+    [System.IO.File]::WriteAllText((Join-Path $SourceRoot $markerName), "riglock-installer-v1")
 
     if (Test-Path $Destination) {
         if (-not (Test-Path $Destination -PathType Container)) {
@@ -44,7 +47,10 @@ function Install-StagedRigLock {
         }
         $existingItems = @(Get-ChildItem -Force -Path $Destination)
         if ($existingItems.Count -gt 0) {
-            $isOwned = (Test-Path (Join-Path $Destination ".riglock-app-marker")) -or (Test-RigLockPayload -Dir $Destination)
+            $marker = Get-Item -LiteralPath (Join-Path $Destination $markerName) -Force -ErrorAction SilentlyContinue # CHANGED
+            $isOwned = $marker -and -not $marker.PSIsContainer -and
+                -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
+                ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($marker.FullName)) -ceq "riglock-installer-v1")
             if (-not $isOwned) {
                 throw "Refusing to overwrite non-RigLock directory: $Destination"
             }
@@ -70,7 +76,6 @@ function Install-StagedRigLock {
         Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $Destination -Recurse -Force
     }
 
-    Set-Content -Path (Join-Path $Destination ".riglock-app-marker") -Value "riglock-app-v1" -Encoding ASCII
 }
 
 function Invoke-RigLockInit {

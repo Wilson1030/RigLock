@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json  # CHANGED
 import os
 import stat
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from riglock.adapters import (
     EVIDENCE_EXCLUDE_ENTRY,
@@ -23,6 +25,7 @@ from riglock.adapters import (
 )
 from riglock.lifecycle import run_doctor, run_uninstall
 from riglock.solver import solve_tiers
+from riglock.wizard import apply_configuration
 
 
 def _git_init_with_commit(repo: Path) -> None:
@@ -38,6 +41,90 @@ def _git_init_with_commit(repo: Path) -> None:
 class TestAdapters(unittest.TestCase):
     def setUp(self) -> None:
         self.solved = solve_tiers(["anthropic", "openai", "deepseek"])
+
+    def test_hook_auto_uses_python_when_native_contract_is_missing(self) -> None:  # CHANGED
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            _git_init_with_commit(repo)
+            chain_pre_commit_hook(repo)
+            if os.name == "nt":
+                native = base / "bitelock.cmd"
+                script = ('@echo off\nif "%1"=="--help" (\n echo   gate   Run gate\n exit /b 0\n)\n'
+                          'echo called>native-called\necho RECEIPT_MISSING 1>&2\nexit /b 1\n')
+            else:
+                native = base / "bitelock"
+                script = ("#!/bin/sh\nif [ \"$1\" = '--help' ]; then echo '  gate   Run gate'; exit 0; fi\n"
+                          "touch native-called\necho RECEIPT_MISSING >&2\nexit 1\n")
+            native.write_text(script, encoding="utf-8")
+            native.chmod(0o755)
+            env = {**os.environ, "PATH": str(base) + os.pathsep + os.environ["PATH"]}
+
+            for policy_present, source, exit_code in ((False, "x = 1\n", 0), (True, "x = 2\n", 0),
+                                                       (True, "import json\nx = 3\n", 1)):
+                if policy_present:
+                    (repo / ".project").mkdir(exist_ok=True)
+                    (repo / ".project" / "RISK_POLICY.json").write_text("{}", encoding="utf-8")
+                (repo / "app.py").write_text(source, encoding="utf-8")
+                subprocess.run(["git", "add", "app.py"], cwd=repo, capture_output=True, check=True)
+                proc = subprocess.run(["git", "commit", "-m", "Check staged code"], cwd=repo, env=env,
+                                      capture_output=True, encoding="utf-8", errors="replace")
+                self.assertEqual(proc.returncode, exit_code, proc.stdout + proc.stderr)
+                self.assertEqual((repo / "native-called").exists(), policy_present)
+                if exit_code:
+                    self.assertIn("SIMPLICITY_UNUSED_IMPORT", proc.stderr + proc.stdout)
+
+    def test_shared_git_resources_survive_until_last_worktree_uninstalls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "main"
+            worktree = base / "linked"
+            _git_init_with_commit(repo)
+            subprocess.run(["git", "worktree", "add", "-b", "linked", str(worktree)], cwd=repo,
+                           capture_output=True, check=True)
+            hook = resolve_git_hooks_dir(repo) / "pre-commit"
+            original = b"#!/bin/sh\nexit 0\n"
+            hook.write_bytes(original)
+            hook.chmod(0o755)
+            exclude = repo / ".git" / "info" / "exclude"
+            exclude.write_bytes(b"# custom rules\r\n*.local")
+            before = exclude.read_bytes()
+            with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(base / "hmac.key")}):
+                for root in (repo, worktree, worktree):
+                    apply_configuration(host="generic", target_dir=root, solved=self.solved)
+
+            linked_result = run_uninstall(target_root=worktree)
+            self.assertEqual(linked_result["hook"]["action"], "retained_shared")
+            self.assertEqual(linked_result["exclude"]["action"], "retained_shared")
+            self.assertTrue((repo / ".riglock" / "install-state.json").is_file())
+            self.assertFalse((worktree / ".riglock" / "install-state.json").exists())
+            self.assertIsNone(run_uninstall(target_root=worktree)["hook"])
+            self.assertIn(HOOK_START.encode(), hook.read_bytes())
+            self.assertIn(EVIDENCE_EXCLUDE_ENTRY.encode(), exclude.read_bytes())
+            run_uninstall(target_root=repo)
+            self.assertEqual(hook.read_bytes(), original)
+            self.assertEqual(exclude.read_bytes(), before)
+            self.assertFalse((repo / ".git" / "riglock-shared-owners.json").exists())
+
+    def test_user_manifest_remains_unowned_even_after_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for host, dept in (("generic", ".riglock"), ("orca", "dept")):
+                with self.subTest(host=host):
+                    root = Path(tmp) / host
+                    manifest = root / dept / "manifest.json"
+                    manifest.parent.mkdir(parents=True)
+                    user_content = b'{"schema": "riglock-manifest-v1", "user_data": true}\n'
+                    manifest.write_bytes(user_content)
+                    for force in (False, True):
+                        result = install_host_adapter(host, root, self.solved, preserve_manifest=False, force=force)
+                        self.assertNotIn(str(manifest.resolve()), result["owned_files"])
+                        if force:
+                            self.assertIn("model_tiers", json.loads(manifest.read_bytes()))
+                        else:
+                            self.assertEqual(manifest.read_bytes(), user_content)
+                        before = manifest.read_bytes()
+                        run_uninstall(target_root=root)
+                        self.assertEqual(manifest.read_bytes(), before)
 
     def test_all_five_host_targets_and_discoverable_manifests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

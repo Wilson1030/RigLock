@@ -74,7 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pre = sub.add_parser("pre-commit", help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
     p_pre.add_argument("--repo", default=".", help="Target git repository root")
-    p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto")
+    p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto",  # CHANGED
+                       help="Auto enforces the Python staged guard and accepts compatible BiteLock results")
     p_pre.add_argument("--format", choices=("text", "json"), default="text")
 
     p_init = sub.add_parser("init", help="Run the 5-step RigLock interactive setup wizard")

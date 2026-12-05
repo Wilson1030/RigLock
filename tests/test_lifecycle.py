@@ -77,10 +77,12 @@ class TestLifecycle(unittest.TestCase):
             self.assertTrue((repo / ".riglock" / "manifest.json").is_file())
             self.assertTrue((repo / ".riglock" / "install-state.json").is_file())
 
-            # Bare upgrade in cwd without --host or --target
+            nested = repo / "nested"  # CHANGED
+            nested.mkdir()
+            # Bare upgrade from a subdirectory without --host or --target.
             up_proc = subprocess.run(
                 [sys.executable, "-B", "-m", "riglock", "upgrade"],
-                cwd=str(repo),
+                cwd=str(nested),
                 env=env,
                 capture_output=True,
                 text=True,
@@ -90,6 +92,8 @@ class TestLifecycle(unittest.TestCase):
             self.assertEqual(up_data["status"], "upgraded")
             self.assertEqual(up_data["host"], "generic")
             self.assertTrue(up_data["manifest_preserved"])
+            self.assertEqual(up_data["target_root"], str(repo.resolve()))
+            self.assertFalse((nested / ".riglock").exists())
 
             # Bare doctor in cwd without --repo or --manifest
             doc_proc = subprocess.run(
@@ -103,10 +107,10 @@ class TestLifecycle(unittest.TestCase):
             doc_data = json.loads(doc_proc.stdout)
             self.assertEqual(doc_data["status"], "ok")
 
-            # Bare uninstall in cwd without --repo, --host, or --target
+            # Bare uninstall from a subdirectory without --repo, --host, or --target.
             un_proc = subprocess.run(
                 [sys.executable, "-B", "-m", "riglock", "uninstall"],
-                cwd=str(repo),
+                cwd=str(nested),
                 env=env,
                 capture_output=True,
                 text=True,
@@ -114,6 +118,7 @@ class TestLifecycle(unittest.TestCase):
             )
             un_data = json.loads(un_proc.stdout)
             self.assertEqual(un_data["status"], "uninstalled")
+            self.assertEqual(un_data["target_root"], str(repo.resolve()))
             self.assertFalse((repo / "AGENTS.md").exists())
             self.assertFalse((repo / ".riglock").exists())
             self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
@@ -163,6 +168,8 @@ class TestLifecycle(unittest.TestCase):
                 )
                 os.chmod(fake_bin, 0o755)
 
+            (repo / ".project").mkdir()  # CHANGED
+            (repo / ".project" / "RISK_POLICY.json").write_text("{}", encoding="utf-8")
             res_bl = spine_adapter.run_with_spine(
                 "auto",
                 "pre-commit-check",

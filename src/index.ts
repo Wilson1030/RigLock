@@ -1,4 +1,4 @@
-import { runRiglockJson } from "./python.js";
+import { PythonProcessError, runRiglock } from "./python.js"; // CHANGED
 import { CostProfile, HostName, PresetName, runNodeWizard } from "./wizard.js";
 import { ThemeName } from "./theme.js";
 
@@ -37,18 +37,6 @@ Options:
 `);
 }
 
-function getFlagValue(args: string[], flag: string): { present: boolean; value?: string; missingValue: boolean } {
-  const idx = args.indexOf(flag);
-  if (idx === -1) {
-    return { present: false, missingValue: false };
-  }
-  const next = args[idx + 1];
-  if (next === undefined || next.startsWith("-")) {
-    return { present: true, missingValue: true };
-  }
-  return { present: true, value: next, missingValue: false };
-}
-
 function validateChoice<T extends string>(
   flag: string,
   val: string | undefined,
@@ -62,7 +50,84 @@ function validateChoice<T extends string>(
   return val as T;
 }
 
+function forwardToPython(args: string[]): number { // CHANGED
+  const { status, stdout, stderr } = runRiglock(args);
+  process.stdout.write(stdout);
+  process.stderr.write(stderr);
+  return status;
+}
+
+function parseWizardArgs(args: string[]) { // CHANGED
+  const valueFlags = ["--theme", "--preset", "--target-dir", "--host", "--user-language", "--language", "--cost-profile"];
+  const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force"];
+  const values = new Map<string, string>();
+  const switches = new Set<string>();
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index];
+    const delimiter = token.indexOf("=");
+    const flag = delimiter === -1 ? token : token.slice(0, delimiter);
+    if (valueFlags.includes(flag)) {
+      const value = delimiter === -1 ? args[index + 1] : token.slice(delimiter + 1);
+      if (value === undefined || (delimiter === -1 && value.startsWith("-"))) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      if (delimiter === -1) index++;
+      values.set(flag, value);
+    } else if (booleanFlags.includes(token)) {
+      switches.add(token);
+    } else {
+      throw new Error(`Unrecognized argument: ${token}`);
+    }
+  }
+  return { values, switches };
+}
+
+async function runWizardCommand(command: string, rest: string[]): Promise<number> { // CHANGED
+  if (rest.includes("--json")) return forwardToPython([command, ...rest]);
+  let parsed;
+  try {
+    parsed = parseWizardArgs(rest);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const { values, switches } = parsed;
+  const theme = validateChoice("--theme", values.get("--theme") ?? "blue", VALID_THEMES);
+  const preset = validateChoice("--preset", values.get("--preset") ?? "auto", VALID_PRESETS);
+  const host = validateChoice("--host", values.get("--host"), VALID_HOSTS);
+  const costProfile = validateChoice("--cost-profile", values.get("--cost-profile"), VALID_COST_PROFILES);
+  if (!theme || !preset || (values.has("--host") && !host) || (values.has("--cost-profile") && !costProfile)) {
+    return 2;
+  }
+  try {
+    return await runNodeWizard({
+      reconfigure: command === "reconfigure",
+      theme,
+      noColor: switches.has("--no-color"),
+      yes: switches.has("--yes") || switches.has("-y"),
+      preset,
+      dryRun: switches.has("--dry-run"),
+      targetDir: values.get("--target-dir"),
+      host,
+      userLanguage: values.get("--user-language") ?? values.get("--language"),
+      costProfile,
+      force: switches.has("--force"),
+    });
+  } catch (error) {
+    if (!(error instanceof PythonProcessError)) throw error;
+    process.stderr.write(error.stderr || `${error.message}\n`);
+    return error.status;
+  }
+}
+
 export async function main(argv: string[]): Promise<number> {
+  const first = argv[0];
+  const command = first && !first.startsWith("-") ? first : "init";
+  const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
+  if (["demo", "doctor", "upgrade", "uninstall"].includes(command)) {
+    return forwardToPython([command, ...rest]);
+  }
+
   if (argv.includes("--help") || argv.includes("-h")) {
     printHelp();
     return 0;
@@ -72,98 +137,8 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const first = argv[0];
-  const command = first && !first.startsWith("-") ? first : "init";
-  const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
-
-  if (command === "demo") {
-    const { status, data } = runRiglockJson(["demo"], true);
-    console.log(JSON.stringify(data, null, 2));
-    return status;
-  }
-
-  if (command === "doctor" || command === "upgrade" || command === "uninstall") {
-    const { status, data } = runRiglockJson([command, ...rest], true);
-    console.log(JSON.stringify(data, null, 2));
-    return status;
-  }
-
   if (command === "init" || command === "reconfigure") {
-    const themeFlag = getFlagValue(rest, "--theme");
-    if (themeFlag.missingValue) {
-      console.error("Missing value for --theme (expected: blue, purple)");
-      return 2;
-    }
-    let theme: ThemeName = "blue";
-    if (themeFlag.present) {
-      const checked = validateChoice("--theme", themeFlag.value, VALID_THEMES);
-      if (!checked) return 2;
-      theme = checked;
-    }
-
-    const presetFlag = getFlagValue(rest, "--preset");
-    if (presetFlag.missingValue) {
-      console.error(`Missing value for --preset (expected: ${VALID_PRESETS.join(", ")})`);
-      return 2;
-    }
-    let preset: PresetName = "auto";
-    if (presetFlag.present) {
-      const checked = validateChoice("--preset", presetFlag.value, VALID_PRESETS);
-      if (!checked) return 2;
-      preset = checked;
-    }
-
-    const costFlag = getFlagValue(rest, "--cost-profile");
-    if (costFlag.missingValue) {
-      console.error(`Missing value for --cost-profile (expected: ${VALID_COST_PROFILES.join(", ")})`);
-      return 2;
-    }
-    let costProfile: CostProfile | undefined = undefined;
-    if (costFlag.present) {
-      const checked = validateChoice("--cost-profile", costFlag.value, VALID_COST_PROFILES);
-      if (!checked) return 2;
-      costProfile = checked;
-    }
-
-    const hostFlag = getFlagValue(rest, "--host");
-    if (hostFlag.missingValue) {
-      console.error(`Missing value for --host (expected: ${VALID_HOSTS.join(", ")})`);
-      return 2;
-    }
-    let host: HostName | undefined = undefined;
-    if (hostFlag.present) {
-      const checked = validateChoice("--host", hostFlag.value, VALID_HOSTS);
-      if (!checked) return 2;
-      host = checked;
-    }
-
-    const targetFlag = getFlagValue(rest, "--target-dir");
-    if (targetFlag.missingValue) {
-      console.error("Missing value for --target-dir");
-      return 2;
-    }
-
-    const langFlag = getFlagValue(rest, "--user-language");
-    const langAliasFlag = getFlagValue(rest, "--language");
-    if (langFlag.missingValue || langAliasFlag.missingValue) {
-      console.error("Missing value for --user-language");
-      return 2;
-    }
-    const userLanguage = langFlag.value ?? langAliasFlag.value;
-
-    return runNodeWizard({
-      reconfigure: command === "reconfigure",
-      theme,
-      noColor: rest.includes("--no-color"),
-      yes: rest.includes("--yes") || rest.includes("-y"),
-      preset,
-      dryRun: rest.includes("--dry-run"),
-      targetDir: targetFlag.value,
-      host,
-      userLanguage,
-      costProfile,
-      force: rest.includes("--force"),
-    });
+    return runWizardCommand(command, rest);
   }
 
   console.error(`Unknown command: ${command}`);

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import subprocess  # CHANGED
 import sys
 import tarfile
 import zipfile
@@ -31,8 +32,8 @@ ALLOWED_TREE_SUFFIXES: dict[str, set[str]] = {
     "src": {".ts"},
     "bin": {".js"},
     "scripts": {".py"},
-    "dist": {".js", ".d.ts", ".map"},
 }
+BUILT_DIST_FILES = ("dist/index.js", "dist/python.js", "dist/theme.js", "dist/wizard.js")  # CHANGED
 EXECUTABLE_REL_PATHS: set[str] = {"install.sh", "bin/riglock.js", "init.py"}
 EXCLUDED_NAMES: set[str] = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
 
@@ -48,26 +49,15 @@ def _is_clean_rel_path(rel: Path) -> bool:
 
 def collect_release_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     """Return sorted relative paths of allowlisted files to include in release archives."""
-    selected: list[Path] = []
-    for name in ALLOWED_ROOT_FILES:
-        candidate = repo_root / name
-        if candidate.is_file():
-            selected.append(Path(name))
-
-    for top_dir, allowed_exts in sorted(ALLOWED_TREE_SUFFIXES.items()):
-        root_dir = repo_root / top_dir
-        if not root_dir.is_dir():
-            continue
-        for path in sorted(root_dir.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(repo_root)
-            if not _is_clean_rel_path(rel):
-                continue
-            if path.suffix.lower() in allowed_exts:
-                selected.append(rel)
-
-    return sorted(set(selected), key=lambda p: p.as_posix())
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=repo_root).decode("utf-8")  # CHANGED
+    selected = {Path(name) for name in BUILT_DIST_FILES}
+    for name in filter(None, tracked.split("\0")):
+        rel = Path(name)
+        if name in ALLOWED_ROOT_FILES or (
+            _is_clean_rel_path(rel) and rel.suffix.lower() in ALLOWED_TREE_SUFFIXES.get(rel.parts[0], ())
+        ):
+            selected.add(rel)
+    return sorted((p for p in selected if (repo_root / p).is_file()), key=lambda p: p.as_posix())
 
 
 def _sha256_file(path: Path) -> str:

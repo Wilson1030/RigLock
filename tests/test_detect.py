@@ -17,9 +17,6 @@ class _PresenceOnlyEnv(Mapping[str, str]):
     def __init__(self, keys: dict[str, str]) -> None:
         self._keys = keys
 
-    def __contains__(self, key: object) -> bool:
-        return key in self._keys
-
     def __getitem__(self, key: str) -> str:
         raise AssertionError(f"Secret value read attempted for {key!r}")
 
@@ -40,10 +37,11 @@ class TestDetect(unittest.TestCase):
             "OPENAI_API_KEY": "sk-openai-ANOTHER_SECRET_99999",
             "GEMINI_API_KEY": "",
         })
-        keys = detect_api_keys(env=fake_secrets)
+        with patch("riglock.detect.os.environ", fake_secrets):  # CHANGED
+            keys = detect_api_keys()
         self.assertTrue(keys["ANTHROPIC_API_KEY"])
         self.assertTrue(keys["OPENAI_API_KEY"])
-        # Empty-but-present key is detected purely via `key in source` without reading its value
+        # Empty-but-present keys are detected by name alone.
         self.assertTrue(keys["GEMINI_API_KEY"])
         self.assertFalse(keys["XAI_API_KEY"])
 
@@ -62,6 +60,10 @@ class TestDetect(unittest.TestCase):
                 "ANTHROPIC_API_KEY": "sk-ant-secret",
                 "CUSTOM_BEARER_TOKEN": "tok-123",
                 "APP_SECRET": "sec-456",
+                "AWS_ACCESS_KEY_ID": "aws-test",  # CHANGED
+                "GITHUB_PAT": "pat-test",
+                "PED_HMAC_KEY_FILE": "key-path-test",
+                "UNRECOGNIZED_VALUE": "arbitrary-test",
             },
             clear=False,
         ):
@@ -89,6 +91,10 @@ class TestDetect(unittest.TestCase):
             self.assertNotIn("ANTHROPIC_API_KEY", captured_env)
             self.assertNotIn("CUSTOM_BEARER_TOKEN", captured_env)
             self.assertNotIn("APP_SECRET", captured_env)
+            self.assertNotIn("AWS_ACCESS_KEY_ID", captured_env)
+            self.assertNotIn("GITHUB_PAT", captured_env)
+            self.assertNotIn("PED_HMAC_KEY_FILE", captured_env)
+            self.assertNotIn("UNRECOGNIZED_VALUE", captured_env)
 
     def test_detect_structure(self) -> None:
         env_report = detect_environment(env={})

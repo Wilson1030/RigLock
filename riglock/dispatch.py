@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re  # CHANGED
 import secrets
 import subprocess
 from pathlib import Path
@@ -29,11 +30,11 @@ def _canonical_json(payload: dict[str, Any]) -> bytes:
 def resolve_hmac_key_file(key_file: Path | str | None = None) -> Path:
     """Resolve the Coordinator HMAC key path outside repositories."""
     if key_file is not None:
-        return Path(key_file).expanduser().resolve()
-    env_override = os.environ.get("RIGLOCK_HMAC_KEY_FILE")
+        return Path(key_file).expanduser().absolute()  # CHANGED
+    env_override = os.environ.get("RIGLOCK_HMAC_KEY_FILE") or os.environ.get("PED_HMAC_KEY_FILE")
     if env_override:
-        return Path(env_override).expanduser().resolve()
-    return DEFAULT_HMAC_KEY_FILE.expanduser().resolve()
+        return Path(env_override).expanduser().absolute()
+    return DEFAULT_HMAC_KEY_FILE.expanduser().absolute()
 
 
 def _existing_ancestor(path: Path) -> Path | None:
@@ -48,7 +49,9 @@ def _existing_ancestor(path: Path) -> Path | None:
 def _is_inside_any_git_repo(path: Path) -> Path | None:
     """Return enclosing git toplevel/gitdir if path lies inside any Git repo or worktree."""
     for candidate in (path, *path.parents):
-        if candidate.name.lower() == ".git" or (candidate / ".git").exists():
+        if (candidate.name.lower() == ".git" or (candidate / ".git").exists()
+                or ((candidate / "HEAD").is_file() and (candidate / "objects").is_dir()
+                    and (candidate / "refs").is_dir())):  # CHANGED
             return candidate
     anc = _existing_ancestor(path)
     if anc is not None:
@@ -59,6 +62,7 @@ def _is_inside_any_git_repo(path: Path) -> Path | None:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env={k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}},
             check=False,
         )
         if proc.returncode == 0:
@@ -74,6 +78,8 @@ def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> No
     for candidate in (raw_abs, resolved_key):
         if ".git" in [p.lower() for p in candidate.parts]:
             raise DispatchError("UNSAFE_KEY_LOCATION", f"HMAC key must never live inside .git: {resolved_key}")
+        if any(p.name.lower() == "03_evidence" and p.parent.name.lower() == ".project" for p in candidate.parents):
+            raise DispatchError("UNSAFE_KEY_LOCATION", f"HMAC key must never live inside task evidence: {resolved_key}")
 
     if repo_root is not None:
         resolved_repo = Path(repo_root).expanduser().resolve()
@@ -109,15 +115,28 @@ def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> No
         )
 
 
-def _assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> None:
+def validate_hmac_key(key_path: Path, repo_root: Path | None = None) -> bytes | None:  # CHANGED
+    """Validate the key boundary and return its ASCII hex bytes if it exists."""
     assert_key_outside_repo(key_path, repo_root=repo_root)
+    try:
+        if key_path.exists() and not key_path.is_file():
+            raise DispatchError("UNREADABLE_HMAC_KEY", f"External HMAC key must be a regular file: {key_path}")
+        encoded = key_path.read_bytes().removesuffix(b"\n").removesuffix(b"\r")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise DispatchError("UNREADABLE_HMAC_KEY", f"Could not read external HMAC key: {key_path}") from exc
+    if not re.fullmatch(rb"[0-9a-fA-F]{64}", encoded):
+        raise DispatchError("INVALID_HMAC_KEY", f"Invalid format for the external HMAC key at {key_path}. Expected 32 hex-encoded bytes.")
+    return encoded
 
 
 def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> Path:
     """Atomically create the Coordinator HMAC-SHA256 key (0o600 on POSIX) outside any repo."""
-    key_path = resolve_hmac_key_file(key_file)
-    assert_key_outside_repo(key_path, Path(repo_root) if repo_root is not None else None)
-    if not key_path.is_file():
+    location = resolve_hmac_key_file(key_file)
+    repo = Path(repo_root) if repo_root is not None else None
+    key_path = location.resolve()
+    if validate_hmac_key(location, repo) is None:  # CHANGED
         key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         token_bytes = (secrets.token_hex(32) + "\n").encode("utf-8")
         tmp_path = key_path.parent / f".riglock-key-{os.getpid()}-{secrets.token_hex(6)}.tmp"
@@ -140,15 +159,20 @@ def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | 
                     os.replace(tmp_path, key_path)
         finally:
             tmp_path.unlink(missing_ok=True)
+        validate_hmac_key(location, repo)
     return key_path
 
 
 def _load_hmac_secret(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> bytes:
-    key_path = ensure_hmac_key(key_file, repo_root=repo_root)
-    secret = key_path.read_text(encoding="utf-8").strip()
-    if not secret:
-        raise DispatchError("EMPTY_HMAC_KEY", f"HMAC key file is empty: {key_path}")
-    return secret.encode("utf-8")
+    key_path = resolve_hmac_key_file(key_file)
+    repo = Path(repo_root) if repo_root is not None else None
+    secret = validate_hmac_key(key_path, repo)  # CHANGED
+    if secret is None:
+        ensure_hmac_key(key_path, repo_root=repo)
+        secret = validate_hmac_key(key_path, repo)
+    if secret is None:
+        raise DispatchError("UNREADABLE_HMAC_KEY", f"External HMAC key is unavailable: {key_path}")
+    return secret
 
 
 def sign_record(

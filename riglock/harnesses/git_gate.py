@@ -28,6 +28,11 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+
+if __package__ in (None, ""):  # CHANGED
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
 try:
     from riglock.harnesses import mutation_probe, static_quality_gate
     from riglock.harnesses.run_check import compute_input_digest, sha256_text
@@ -42,7 +47,6 @@ WORKTREE_ROOT = Path(os.environ.get("RIGLOCK_WORKTREE_ROOT", os.environ.get("PED
 POLICY, VERIFY = ".project/RISK_POLICY.json", ".project/VERIFY_COMMANDS.json"
 FEATURE_MAP = ".project/FEATURE_MAP.json"
 DEFAULT_TELEMETRY_FILE = DEPT / "telemetry.jsonl"
-DEFAULT_HMAC_KEY_FILE = Path.home() / ".riglock_secrets" / "coordinator_hmac.key"
 SPAWN_FIELDS = ("task_id", "repo_root", "branch", "worktree", "author_dispatch_id", "base_sha", "warm_lane", "spawn_id")
 HARD_PROTECTED_POLICY_PATHS = (POLICY, "RISK_POLICY.json", VERIFY)
 ACTIVE, ARCHIVE = ".project/03_EVIDENCE/active", ".project/03_EVIDENCE/archive"
@@ -1048,14 +1052,6 @@ def gate_metadata_path(repo: Path, task: str, field: str) -> Path:
     return git_dir / f"ped-{sha256_text(task)}-{field}"
 
 
-def _key_location_is_internal(path: Path, repo: Path, git_dirs: tuple[Path, Path]) -> bool:
-    return (path.is_relative_to(repo) or any(path.is_relative_to(d) for d in git_dirs)
-            or any(p.name.lower() == ".git" or (p / ".git").exists()
-                   or ((p / "HEAD").is_file() and (p / "objects").is_dir() and (p / "refs").is_dir())
-                   or (p.name.lower() == "03_evidence" and p.parent.name.lower() == ".project")
-                   for p in path.parents))
-
-
 def _create_coordinator_key(path: Path) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".ped-key-", delete=False) as handle:
@@ -1079,22 +1075,18 @@ def _create_coordinator_key(path: Path) -> None:
 
 
 def coordinator_hmac_key(repo: Path, override: str = "", *, create: bool = False) -> bytes:
-    location = Path(override or os.environ.get("PED_HMAC_KEY_FILE") or DEFAULT_HMAC_KEY_FILE).expanduser().absolute()
-    path = location.resolve()
-    git_dirs = tuple(Path(out(repo, "rev-parse", "--path-format=absolute", arg)).resolve()
-                     for arg in ("--git-dir", "--git-common-dir"))
-    if any(_key_location_is_internal(p, repo, git_dirs) for p in (location, path)):
-        raise GateError("The coordinator HMAC key must be outside all repositories, Git directories, and task evidence.")
+    location = resolve_hmac_key_file(override or None)  # CHANGED
     try:
-        if create and not path.exists():
-            _create_coordinator_key(path)
-        if not path.is_file():
-            raise GateError("External coordinator HMAC key is unavailable. Restore it or re-spawn the task.")
-        encoded_key = path.read_bytes().strip()
+        encoded_key = validate_hmac_key(location, repo)
+        if create and encoded_key is None:
+            _create_coordinator_key(location.resolve())
+            encoded_key = validate_hmac_key(location, repo)
+    except DispatchError as exc:
+        raise GateError(str(exc)) from exc
     except OSError as exc:
         raise GateError("Could not provision or read the external coordinator HMAC key.") from exc
-    if not re.fullmatch(rb"[0-9a-fA-F]{64}", encoded_key):
-        raise GateError("Invalid format for the external coordinator HMAC key. Expected 32 hex-encoded bytes.")
+    if encoded_key is None:
+        raise GateError("External coordinator HMAC key is unavailable. Restore it or re-spawn the task.")
     return bytes.fromhex(encoded_key.decode("ascii"))
 
 

@@ -33,14 +33,16 @@ promote_staged_dir() {
     echo "Error: Staged RigLock payload is incomplete (missing init.py or riglock/)." >&2
     return 1
   fi
+  printf '%s' 'riglock-installer-v1' > "$src/.riglock-managed-install" # CHANGED
 
   if [ -e "$dest" ]; then
     if [ ! -d "$dest" ]; then
       echo "Error: Destination exists and is not a directory: $dest" >&2
       return 1
     fi
-    if [ -n "$(ls -A "$dest" 2>/dev/null || true)" ]; then
-      if [ ! -f "$dest/.riglock-app-marker" ] && ! validate_payload "$dest"; then
+    if ! rmdir "$dest" 2>/dev/null; then # CHANGED
+      marker="$dest/.riglock-managed-install" # CHANGED
+      if [ ! -f "$marker" ] || [ -L "$marker" ] || ! printf '%s' 'riglock-installer-v1' | cmp -s - "$marker"; then
         echo "Error: Refusing to overwrite non-RigLock directory: $dest" >&2
         return 1
       fi
@@ -53,7 +55,6 @@ promote_staged_dir() {
         return 1
       fi
     else
-      rmdir "$dest" 2>/dev/null || true
       mkdir -p "$(dirname "$dest")"
       mv "$src" "$dest" 2>/dev/null || { mkdir -p "$dest" && cp -R "$src"/. "$dest"/; }
     fi
@@ -62,7 +63,6 @@ promote_staged_dir() {
     mv "$src" "$dest" 2>/dev/null || { mkdir -p "$dest" && cp -R "$src"/. "$dest"/; }
   fi
 
-  printf 'riglock-app-v1\n' > "$dest/.riglock-app-marker"
 }
 
 run_from_dir() {

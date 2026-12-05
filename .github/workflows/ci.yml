@@ -29,17 +29,18 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Build Node CLI # CHANGED
+        run: npm ci && npm run build
+
       - name: Run Python test suite (including real Git hook execution tests)
         run: python -B -m unittest discover -s tests -v
 
       - name: Run RigLock 0-token demo
         run: python -B -m riglock demo
 
-      - name: Build Node CLI and run smoke tests
+      - name: Run Node CLI smoke tests
         shell: bash
         run: |
-          npm ci
-          npm run build
           node bin/riglock.js --help
           node bin/riglock.js demo
           node bin/riglock.js init --yes --dry-run --no-color

@@ -268,7 +268,26 @@ def resolve_spine(mode: str = "auto", subcmd: str = "gate", bitelock_bin: str = 
 
 
 def run_with_spine(mode: str, subcmd: str, args: list[str], cwd: Path, bitelock_bin: str = "") -> dict:
-    """Execute subcommand on resolved spine, cleanly falling back to PythonSpine only when unavailable."""
+    """Run the staged guard before accepting an optional native result in auto mode."""
+    if mode == "auto" and subcmd == "pre-commit-check":  # CHANGED
+        result = PythonSpine().run(subcmd, args, cwd)
+        result["fallback_used"] = True
+        translated = _native_command(subcmd, args, cwd)
+        if result["exit_code"] != 0 or translated is None:
+            return result
+        _, repo = translated
+        if not (repo / ".project" / "RISK_POLICY.json").is_file():
+            return result
+        spine, fallback = resolve_spine(mode=mode, subcmd=subcmd, bitelock_bin=bitelock_bin, args=args)
+        if not fallback:
+            try:
+                native_result = spine.run(subcmd, args, cwd)
+            except OSError:
+                return result
+            if native_result["exit_code"] == 0:
+                return native_result
+        return result
+
     spine, fallback = resolve_spine(mode=mode, subcmd=subcmd, bitelock_bin=bitelock_bin, args=args)
     res = spine.run(subcmd, args, cwd)
     if fallback:
