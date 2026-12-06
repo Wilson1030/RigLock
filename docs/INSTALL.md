@@ -86,6 +86,25 @@ When an existing `pre-commit` hook is found:
 2. RigLock writes a POSIX wrapper that executes `pre-commit.riglock.orig` first (supporting shell scripts, Python hooks, and non-zero exits) and then runs `riglock pre-commit --spine auto`.
 3. Adding `.project/03_EVIDENCE/` to `.git/info/exclude` is tracked in `riglock-exclude.meta.json` so existing exclude rules are untouched.
 
+## Checking and Approving Model Updates
+
+```bash
+riglock models check
+riglock models check --json --offline --catalog ./catalog.json
+riglock models update
+riglock models update --yes --tiers TIER_VERIFY --offline --catalog ./catalog.json
+```
+
+RigLock checks existing manifests during `init`, `reconfigure`, and `doctor`. The update prompt defaults to Skip. A non-interactive run only reports available updates. To apply a specific set without prompting, pass `--yes --tiers` with comma-separated tier names or `all`. `--apply` also provides explicit approval. Updates preserve each selected tier’s original effort and change only its model ID.
+
+Local discovery uses the Codex model cache when present and the installed Orca host catalog when available. `--offline` uses local files only. You can supply an optional zero-auth HTTP(S) catalog with `--catalog-url`. Discovered catalogs use a 24-hour local cache. Set a different expiry with `--ttl-hours` or bypass it with `--no-cache`. Unavailable catalogs do not prevent startup.
+
+A catalog maps provider names to model IDs or entries with an optional `efforts` array:
+
+```json
+{"providers":{"openai":[{"id":"gpt-6.3-sol","efforts":["medium"]}]}}
+```
+
 ## Upgrading Without Losing Custom Mappings
 
 `riglock upgrade` updates rendered host templates and skills while preserving your `manifest.json` tier assignments:

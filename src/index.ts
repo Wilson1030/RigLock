@@ -1,4 +1,4 @@
-import { PythonProcessError, runRiglock } from "./python.js"; // CHANGED
+import { PythonProcessError, runRiglock, runRiglockInTerminal } from "./python.js"; // CHANGED
 import { CostProfile, HostName, PresetName, runNodeWizard } from "./wizard.js";
 import { ThemeName } from "./theme.js";
 
@@ -17,8 +17,11 @@ Commands:
   init            Run the 5-step setup wizard (default)
   reconfigure     Re-run the wizard using existing manifest defaults
   doctor          Verify Python, Git, hooks, manifest, HMAC key, and spine
+  models check    Check for same-family tier model updates
+  models update   Approve and apply selected tier model updates
   upgrade         Upgrade templates/skills while preserving manifest.json
   uninstall       Remove RigLock hooks, owned excludes, and managed files
+  audit-check     Check agent context, source LOC, and opt-in telemetry
   demo            Run isolated 0-token gate demo (violation -> block -> fix -> pass)
   check           Run staged 0-token pre-commit check (alias for pre-commit)
   pre-commit      Run staged 0-token pre-commit check
@@ -36,6 +39,7 @@ Options:
   --force                       Overwrite existing user-owned host files
   --with-hook                   Install opt-in Git pre-commit hook (chains existing hooks)
   --no-hook                     Skip Git hook installation (default; use 'riglock check')
+  --offline                     Check models with local data only
   --version, -v                 Show version
   --help, -h                    Show this help
 `);
@@ -62,8 +66,10 @@ function forwardToPython(args: string[]): number { // CHANGED
 }
 
 function parseWizardArgs(args: string[]) { // CHANGED
-  const valueFlags = ["--theme", "--preset", "--target-dir", "--host", "--user-language", "--language", "--cost-profile"];
-  const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force", "--with-hook", "--no-hook"];
+  const valueFlags = ["--theme", "--preset", "--target-dir", "--host", "--user-language", "--language", "--cost-profile",
+    "--catalog", "--catalog-url", "--ttl-hours"]; // CHANGED
+  const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force", "--with-hook", "--no-hook",
+    "--offline", "--no-cache"]; // CHANGED
   const values = new Map<string, string>();
   const switches = new Set<string>();
   for (let index = 0; index < args.length; index++) {
@@ -120,6 +126,11 @@ async function runWizardCommand(command: string, rest: string[]): Promise<number
       costProfile,
       force: switches.has("--force"),
       installHook: switches.has("--with-hook") ? true : switches.has("--no-hook") ? false : undefined,
+      catalogFlags: [ // CHANGED
+        ...["--offline", "--no-cache", "--no-color"].filter((flag) => switches.has(flag)),
+        ...["--catalog", "--catalog-url", "--ttl-hours"].filter((flag) => values.has(flag))
+          .map((flag) => `${flag}=${values.get(flag)}`),
+      ],
     });
   } catch (error) {
     if (!(error instanceof PythonProcessError)) throw error;
@@ -132,7 +143,10 @@ export async function main(argv: string[]): Promise<number> {
   const first = argv[0];
   const command = first && !first.startsWith("-") ? first : "init";
   const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
-  if (["demo", "doctor", "upgrade", "uninstall", "pre-commit", "check"].includes(command)) {
+  if (command === "models" || command === "doctor") { // CHANGED
+    return runRiglockInTerminal([command, ...rest]);
+  }
+  if (["audit-check", "demo", "upgrade", "uninstall", "pre-commit", "check"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
 

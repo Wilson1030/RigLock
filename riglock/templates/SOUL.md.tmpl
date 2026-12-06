@@ -12,6 +12,7 @@
 - **Modes**: `DOER` (default: implement + verify) vs `COACH` (user writes final deliverables; agent advises and reviews).
 
 ## 3. Data-Driven Tier Routing
+- Run `riglock models check` before starting new multi-tier dispatches and get owner approval before upgrading any tier.
 Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs in specs:
 {{TIER_SUMMARY}}
 

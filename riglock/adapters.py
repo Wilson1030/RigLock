@@ -110,7 +110,7 @@ def _format_tier_summary(solved: dict[str, Any]) -> str:
             lines.append(f"- `{tier_name}`: disabled (0-token gate only)")
         else:
             lines.append(
-                f"- `{tier_name}`: `{spec.get('agent')}` / `{spec.get('model')}` ({spec.get('effort')})"
+                f"- `{tier_name}`: `{spec.get('agent')}` ({spec.get('effort')}); Read the Model ID From the Manifest."  # CHANGED
             )
     return "\n".join(lines)
 

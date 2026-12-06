@@ -17,10 +17,13 @@ from riglock.adapters import SUPPORTED_HOSTS, is_git_repo
 from riglock.detect import detect_environment
 from riglock.dispatch import DispatchError
 from riglock.harnesses import spine_adapter
+from riglock.harnesses.context_audit_monitor import add_audit_arguments, run_audit  # CHANGED
 from riglock.lifecycle import infer_install_context, run_demo, run_doctor, run_uninstall, run_upgrade
+from riglock.models import add_catalog_arguments, run_model_command, startup_check  # CHANGED
 from riglock.solver import COST_PROFILES, solve_tiers
 from riglock.wizard import (
     PRESETS,
+    existing_routing,  # CHANGED
     add_wizard_arguments,
     apply_configuration,
     resolve_wizard_defaults,
@@ -50,11 +53,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_solve.add_argument("--providers", nargs="*", default=[], help="Confirmed provider names")
     p_solve.add_argument("--cost-profile", choices=COST_PROFILES, default="balanced")
     p_solve.add_argument("--disable-external-research", action="store_true")
+    p_solve.add_argument("--target-dir", help=argparse.SUPPRESS)  # CHANGED
+    p_solve.add_argument("--host", choices=SUPPORTED_HOSTS, help=argparse.SUPPRESS)  # CHANGED
 
     p_doctor = sub.add_parser("doctor", help="Verify Git, Python, hooks, manifest, HMAC key, and spine")
     p_doctor.add_argument("--repo", default=None, help="Target git repository root")
     p_doctor.add_argument("--manifest", default=None, help="Path to manifest.json")
     p_doctor.add_argument("--hmac-key-file", default=None, help="Path to coordinator HMAC key")
+    p_doctor.add_argument("--yes", "-y", action="store_true", help="Report updates without prompting")  # CHANGED
+    p_doctor.add_argument("--dry-run", action="store_true", help="Report updates without prompting")  # CHANGED
+    p_doctor.add_argument("--skip-model-check", action="store_true", help=argparse.SUPPRESS)  # CHANGED
+    add_catalog_arguments(p_doctor)  # CHANGED
+
+    model_actions = sub.add_parser("models", help="Check for or approve tier model updates").add_subparsers(  # CHANGED
+        dest="model_action", required=True)
+    for action in ("check", "update"):
+        model_parser = model_actions.add_parser(action)
+        model_parser.add_argument("--manifest", help="Path to manifest.json")
+        model_parser.add_argument("--target-dir", help=argparse.SUPPRESS)
+        model_parser.add_argument("--host", choices=SUPPORTED_HOSTS, help=argparse.SUPPRESS)
+        model_parser.add_argument("--yes", "-y", action="store_true", help="Run without prompting")
+        add_catalog_arguments(model_parser)
+        if action == "check":
+            model_parser.add_argument("--json", action="store_true", help="Emit proposed updates as JSON")
+            model_parser.add_argument("--startup", action="store_true", help=argparse.SUPPRESS)
+            model_parser.add_argument("--no-color", action="store_true", help=argparse.SUPPRESS)
+        else:
+            model_parser.add_argument("--tiers", help="Comma-separated tier names or all")
+            model_parser.add_argument("--apply", action="store_true", help="Apply eligible updates without prompting")
 
     p_upgrade = sub.add_parser("upgrade", help="Upgrade RigLock templates while preserving manifest.json")
     p_upgrade.add_argument("--host", default=None, choices=SUPPORTED_HOSTS)
@@ -69,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_uninstall.add_argument("--host", default=None, choices=SUPPORTED_HOSTS)
     p_uninstall.add_argument("--target", "--target-dir", dest="target", default=None, help="Target host/project root")
     p_uninstall.add_argument("--dept-dir", default=None)
+
+    p_audit = sub.add_parser("audit-check", help="Check Context Budgets and Local Telemetry")  # CHANGED
+    add_audit_arguments(p_audit)
 
     sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
 
@@ -100,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--user-language", default="English")
     p_apply.add_argument("--solved-json", default=None, help="Optional pre-solved JSON string")
     p_apply.add_argument("--dry-run", action="store_true")
+    p_apply.add_argument("--preserve-manifest", action="store_true", help=argparse.SUPPRESS)  # CHANGED
     p_apply.add_argument("--force", action="store_true")
     apply_hook_group = p_apply.add_mutually_exclusive_group()
     apply_hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=False)
@@ -120,8 +150,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "solve":
         ext = False if args.disable_external_research else None
         out = solve_tiers(args.providers, cost_profile=args.cost_profile, enable_external_research=ext)
+        if args.target_dir:  # CHANGED
+            out = existing_routing(args.target_dir, args.host, out)
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
+
+    if args.command == "models":  # CHANGED
+        ctx = infer_install_context(target_root=args.target_dir, host=args.host, manifest_path=args.manifest)
+        return run_model_command(ctx["manifest_path"], args)
 
     if args.command == "doctor":
         repo_arg = args.repo
@@ -129,9 +165,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if repo_arg is None and is_git_repo(Path.cwd()):
             repo_arg = str(Path.cwd())
         if manifest_arg is None:
-            ctx = infer_install_context(target_root=repo_arg or Path.cwd())
+            ctx = infer_install_context(repo_root=args.repo)  # CHANGED
             if ctx["manifest_path"] and Path(ctx["manifest_path"]).is_file():
                 manifest_arg = str(ctx["manifest_path"])
+        if manifest_arg and not args.skip_model_check:  # CHANGED
+            startup_check(Path(manifest_arg), args)
         out = run_doctor(repo_root=repo_arg, manifest_path=manifest_arg, key_file=args.hmac_key_file)
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0 if out["status"] != "fail" else 1
@@ -157,6 +195,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
+
+    if args.command == "audit-check":  # CHANGED
+        return run_audit(args)
 
     if args.command == "demo":
         out = run_demo()
@@ -204,6 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             force=args.force,
             install_hook=args.install_hook,
             json_output=args.json,
+            catalog_options=args,  # CHANGED
         )
         if args.json:
             print(json.dumps(out, indent=2, ensure_ascii=False))
@@ -220,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 force=args.force,
                 install_hook=bool(args.install_hook),
+                preserve_manifest=args.preserve_manifest,  # CHANGED
             )
         except DispatchError as exc:
             print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)}, indent=2, ensure_ascii=False), file=sys.stderr)

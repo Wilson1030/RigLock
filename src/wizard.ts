@@ -2,7 +2,7 @@ import * as p from "@clack/prompts";
 import { spawn } from "node:child_process"; // CHANGED
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { findPython, PACKAGE_ROOT, runRiglockJson } from "./python.js"; // CHANGED
+import { findPython, PACKAGE_ROOT, runRiglockInTerminal, runRiglockJson } from "./python.js"; // CHANGED
 import { Palette, ThemeName, createPalette } from "./theme.js";
 
 export type HostName = "orca" | "claude-code" | "codex" | "cursor" | "generic";
@@ -22,6 +22,7 @@ export interface WizardOptions {
   costProfile?: CostProfile;
   force?: boolean;
   installHook?: boolean;
+  catalogFlags?: string[]; // CHANGED
 }
 
 interface DetectOutput {
@@ -170,12 +171,20 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   let userLanguage = defaults.user_language;
   let providers = defaults.providers;
   let costProfile: CostProfile = defaults.cost_profile;
+  let preserveManifest = (options.preset ?? "auto") === "auto" && !options.costProfile; // CHANGED
+  const checkModels = () => runRiglockInTerminal([ // CHANGED
+    "models", "check", "--startup", "--target-dir", targetDir, "--host", host,
+    ...(!interactive || options.dryRun ? ["--yes"] : []), ...(options.catalogFlags ?? []),
+  ]);
+  const routingArgs = () => preserveManifest ? ["--target-dir", targetDir, "--host", host] : []; // CHANGED
 
   const headerTitle = options.reconfigure
     ? "RigLock Reconfigure - Local Only · Zero Telemetry"
     : "RigLock Init - Local Only · Zero Telemetry";
 
   if (!interactive) {
+    const modelStatus = checkModels(); // CHANGED
+    if (modelStatus) return modelStatus;
     console.log();
     console.log(`  ${pal.pill(" RigLock v0.1.0 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.rail("│")}`); // CHANGED
@@ -189,6 +198,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
 
     const { data: solved } = runRiglockJson<SolvedOutput>([
       "solve",
+      ...routingArgs(), // CHANGED
       "--cost-profile",
       costProfile,
       "--providers",
@@ -216,6 +226,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     ];
     if (options.dryRun) applyArgs.push("--dry-run");
     if (options.force) applyArgs.push("--force");
+    if (preserveManifest) applyArgs.push("--preserve-manifest"); // CHANGED
     const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
 
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 4/5")}  ${pal.bold(options.dryRun ? "Dry-Run Simulation (no files written)" : "Non-Invasive Installation")}`);
@@ -240,7 +251,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     }
     console.log(`  ${pal.rail("│")}`); // CHANGED
 
-    const docArgs = ["doctor"];
+    const docArgs = ["doctor", "--skip-model-check"]; // CHANGED
     if (applied.is_git_repo) docArgs.push("--repo", targetDir);
     if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
     const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
@@ -295,6 +306,8 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return 1;
   }
   userLanguage = String(langAns);
+  const modelStatus = checkModels(); // CHANGED
+  if (modelStatus) return modelStatus;
 
   p.log.info(
     `Step 2/5 · Local Environment (${pal.gray("100% local · zero telemetry · keys never read")})\n` +
@@ -311,10 +324,15 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     p.cancel("Setup cancelled.");
     return 1;
   }
-  providers = provAns as string[];
+  const selectedProviders = provAns as string[]; // CHANGED
+  if (providers.length !== selectedProviders.length || providers.some((provider) => !selectedProviders.includes(provider))) {
+    preserveManifest = false;
+  }
+  providers = selectedProviders;
 
   let { data: solved } = runRiglockJson<SolvedOutput>([
     "solve",
+    ...routingArgs(), // CHANGED
     "--cost-profile",
     costProfile,
     "--providers",
@@ -336,9 +354,11 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return 1;
   }
   if (routeAction === "lean" || routeAction === "full") {
+    preserveManifest = false; // CHANGED
     costProfile = routeAction;
     solved = runRiglockJson<SolvedOutput>(["solve", "--cost-profile", costProfile, "--providers", ...providers]).data;
   } else if (routeAction === "single") {
+    preserveManifest = false; // CHANGED
     const primary = providers.length ? [providers[0]] : ["anthropic"];
     solved = runRiglockJson<SolvedOutput>(["solve", "--cost-profile", costProfile, "--providers", ...primary]).data;
   }
@@ -382,6 +402,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   ];
   if (options.dryRun) applyArgs.push("--dry-run");
   if (options.force) applyArgs.push("--force");
+  if (preserveManifest) applyArgs.push("--preserve-manifest"); // CHANGED
   const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
   spin.stop(options.dryRun ? "[dry-run] No target configuration files modified" : "Installation complete");
 
@@ -390,7 +411,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     if (install === true) await runOptionalAction("_install_bitelock");
   }
 
-  const docArgs = ["doctor"];
+  const docArgs = ["doctor", "--skip-model-check"]; // CHANGED
   if (applied.is_git_repo) docArgs.push("--repo", targetDir);
   if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
   const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);

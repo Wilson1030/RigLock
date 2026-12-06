@@ -7,9 +7,9 @@ Coding agents frequently verify their own edits, skip checks under context press
 [![npm](https://img.shields.io/npm/v/riglock?style=flat-square)](https://www.npmjs.com/package/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[![Play the 19-second RigLock demo](assets/demo-poster.png)](assets/demo.mp4)
+[![Play the 40-second RigLock installation and guardrail demo](assets/demo-poster.png)](assets/demo.mp4)
 
-Select the poster to open the MP4. The demo shows a hook-free dry run with cross-vendor verification, followed by a zero-token block and a passing rerun after the Strike-1 fix.
+The 40-second walkthrough covers installation options, the five-step wizard, owner-approved model updates, and a zero-token gate that passes after a local Strike-1 fix.
 
 ## Installation
 
@@ -149,11 +149,21 @@ Installed skills stay on disk and add zero prompt tokens until a task loads them
 
 The solver routes eight tiers from confirmed providers. Three or more providers support specialized lanes. Two share light build and reconnaissance capacity while keeping verification cross-vendor. One keeps author and verifier dispatches separate within the same vendor. Zero leaves the local gates available. RigLock installs no agent runtime hooks. Run `riglock check` manually or in CI, or opt into Git pre-commit chaining with `--with-hook`.
 
+### 7. Startup Model Updates With Owner Approval
+
+On startup, `init` (when a manifest exists), `reconfigure`, and `doctor` check the providers already configured in `manifest.json`. RigLock proposes only newer models in the same family and preserves each tier’s effort. Interactive runs offer All, Select, or Skip. Automation prints a notice. Check or approve updates later with `riglock models`. Use `--offline` to skip provider discovery and public catalog requests.
+
+### 8. Extreme Optimization & Token Diet
+
+Mount `extreme-optimization` for one measured pass: profile bottlenecks (`100x-speed`), remove dead code and abstraction (`delete-half`), turn historical fixes into property tests (`bugs-to-property-tests`), prove invariants or produce counterexamples (`prove-or-break-invariants`), or reduce token use with deterministic scripts and AST slicing (`cut-token-burn`).
+
+Run `riglock audit-check` on demand to check agent-facing document budgets. Record a local source baseline with `--write-baseline <file>` and compare against it with `--baseline <file>`. Pass `--telemetry <file>` to check recent strike rate, latency, and token use from local merge records. It exits silently on success or emits JSON recommendations with exit 2 when thresholds are crossed. Run it manually or schedule it in your own automation.
+
 ## Built-In Skills (Zero Resident Tax)
 
-All eight skills stay on disk and add zero context tokens until explicitly loaded for a task.
+The nine built-in skills use zero resident tokens until mounted.
 
-| Skill | When to load it |
+| Skill | When to Load It |
 | :--- | :--- |
 | `context-ablation-audit` | Run a blinded A/B/C evaluation of agent instructions and move enforceable rules into lints and tests. |
 | `interrogate` | Challenge a spec or code path before building to expose contradictions, missing evidence, and weak acceptance checks. |
@@ -163,6 +173,7 @@ All eight skills stay on disk and add zero context tokens until explicitly loade
 | `feature-map-builder` | Build and validate `FEATURE_MAP.json` for zero-token AST context slicing. |
 | `project-intake` | Play back the complete scope, constraints, and acceptance criteria for owner alignment before execution. |
 | `obsidian-vault-lookup` | Look up relevant notes on demand in a local Obsidian vault. |
+| `extreme-optimization` | Run an on-demand performance, code pruning, regression testing, invariant, or token reduction pass. |
 
 ## Commands
 
@@ -172,8 +183,11 @@ All eight skills stay on disk and add zero context tokens until explicitly loade
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
 | `riglock check` | Run the 0-token staged check manually or in CI (first-class alias for `riglock pre-commit`, `--spine auto\|python\|bitelock`, `--format text\|json`) |
 | `riglock doctor` | Check Python, Git, guardrail mode / hook wrapper, manifest schema, HMAC key, and spine |
+| `riglock models check` | List newer same-family models for configured tiers (`--json`, `--offline`, `--catalog`, `--catalog-url`, `--ttl-hours`, `--no-cache`) |
+| `riglock models update` | Approve model updates interactively or explicitly use `--yes --tiers TIER_VERIFY` (or `--tiers all`). Supports the same catalog and offline options. |
 | `riglock upgrade` | Update rendered rules and skills while preserving `manifest.json` |
 | `riglock uninstall` | Restore original pre-commit hook bytes/mode and remove only RigLock-owned excludes and managed files |
+| `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
 | `riglock demo` | Run an isolated temporary-repo 0-token gate demo (violation -> block -> fix -> pass) |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 

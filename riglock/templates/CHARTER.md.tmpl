@@ -22,6 +22,7 @@ Single source of truth for RigLock engineering rules. Project-specific facts liv
 ---
 
 ## 3. Model Routing & Bounded Reuse
+- Run `riglock models check` before starting new multi-tier dispatches and get owner approval before upgrading any tier.
 - Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs in specs.
 - A single worker handles one coherent subtask in bounded steps and at most 1 Strike-1 self-heal round before escalating.
 

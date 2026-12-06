@@ -26,8 +26,11 @@ let cachedPython: PythonCandidate | null = null;
 
 function buildPythonEnv(): NodeJS.ProcessEnv {
   const sep = process.platform === "win32" ? ";" : ":";
+  const env = Object.fromEntries( // CHANGED
+    Object.keys(process.env).map((name) => [name, /_API_KEY$/i.test(name) ? "" : process.env[name]])
+  );
   return {
-    ...process.env,
+    ...env,
     PYTHONUTF8: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONDONTWRITEBYTECODE: "1",
@@ -41,12 +44,15 @@ export function findPython(): PythonCandidate {
   if (cachedPython) {
     return cachedPython;
   }
-  const env = buildPythonEnv();
+  const probeEnv = Object.fromEntries( // CHANGED
+    ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA"]
+      .map((name) => [name, process.env[name]])
+  );
   for (const cand of CANDIDATES) {
     const res = spawnSync(
       cand.cmd,
       [...cand.prefixArgs, "-B", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"],
-      { encoding: "utf-8", env, stdio: "pipe" }
+      { encoding: "utf-8", env: probeEnv, stdio: "ignore" }
     );
     if (res.status === 0) {
       cachedPython = cand;
@@ -66,6 +72,16 @@ export function runRiglock(args: string[]): { status: number; stdout: string; st
   });
   if (res.error) throw res.error;
   return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+}
+
+export function runRiglockInTerminal(args: string[]): number { // CHANGED
+  const py = findPython();
+  const res = spawnSync(py.cmd, [...py.prefixArgs, "-B", "-m", "riglock", ...args], {
+    env: buildPythonEnv(),
+    stdio: "inherit",
+  });
+  if (res.error) throw res.error;
+  return res.status ?? 1;
 }
 
 export class PythonProcessError extends Error { // CHANGED

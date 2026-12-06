@@ -23,6 +23,7 @@ from riglock.adapters import (
 from riglock.detect import PROVIDER_BY_KEY, _sanitized_probe_env, detect_environment  # CHANGED
 from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
 from riglock.lifecycle import infer_install_context, run_doctor
+from riglock.models import DEFAULT_TTL_HOURS, add_catalog_arguments, startup_check  # CHANGED
 from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, solve_tiers
 
 THEMES = ("blue", "purple")
@@ -414,7 +415,7 @@ def smart_default_target(host: str, explicit_target: str | None = None) -> Path:
     if explicit_target:
         return Path(explicit_target).expanduser().resolve()
     cwd = Path.cwd().resolve()
-    if is_git_repo(cwd):
+    if is_git_repo(cwd) or any((cwd / dept / "manifest.json").is_file() for dept in ("dept", ".riglock")):  # CHANGED
         return cwd
     if host == "orca":
         return (Path.home() / ".orca" / "bots" / "riglock-coordinator").resolve()
@@ -436,12 +437,9 @@ def resolve_wizard_defaults(
     initial_host = host or (detected_hosts[0] if detected_hosts else "generic")
     initial_target = smart_default_target(initial_host, target_dir)
 
-    existing: dict[str, Any] = {}
-    state: dict[str, Any] = {}
-    if reconfigure:
-        ctx = infer_install_context(target_root=initial_target, host=host)
-        existing = ctx["manifest"]
-        state = ctx["state"]
+    ctx = infer_install_context(target_root=initial_target, host=host)  # CHANGED
+    existing = ctx["manifest"]
+    state = ctx["state"]
 
     selected_host = host or str(existing.get("host") or state.get("host") or initial_host)
     if selected_host not in SUPPORTED_HOSTS:
@@ -457,7 +455,7 @@ def resolve_wizard_defaults(
     )
 
     detected_providers = infer_detected_providers(env_info)
-    if reconfigure and isinstance(existing.get("model_tiers"), dict):
+    if isinstance(existing.get("model_tiers"), dict):  # CHANGED
         rank = {p: idx for idx, p in enumerate(PROVIDER_PRIORITY)}
         found_existing = {
             spec.get("provider")
@@ -482,6 +480,27 @@ def resolve_wizard_defaults(
         "providers": selected_providers,
         "reconfigure": reconfigure,
     }
+
+
+def existing_routing(target_dir: str, host: str | None, solved: dict) -> dict:  # CHANGED
+    manifest = infer_install_context(target_root=target_dir, host=host)["manifest"]
+    tiers = manifest.get("model_tiers")
+    if not isinstance(tiers, dict):
+        return solved
+    active = {tier: spec for tier, spec in tiers.items() if isinstance(spec, dict)}
+    author = active.get("TIER_BUILD", {}).get("provider")
+    verifier = active.get("TIER_VERIFY", {}).get("provider")
+    result = {key: value for key, value in solved.items() if key != "deterministic_hash"}
+    result.update(
+        mode=manifest.get("solver_mode") or solved["mode"],
+        tiers=active,
+        tradeoffs=[],
+        isolation_contract={**solved["isolation_contract"],
+                            "cross_vendor_verification": bool(author and verifier and author != verifier)},
+    )
+    payload = json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    result["deterministic_hash"] = hashlib.sha256(payload).hexdigest()
+    return result
 
 
 def _render_routing_table(ui: WizardUI, solved: dict[str, Any]) -> None:
@@ -628,6 +647,7 @@ def run_wizard(
     force: bool = False,
     install_hook: bool | None = None,
     json_output: bool = False,
+    catalog_options: argparse.Namespace | None = None,  # CHANGED
 ) -> dict[str, Any]:
     """Run the 5-step RigLock setup/reconfigure wizard."""
     palette = ThemePalette(theme=theme, no_color=no_color)
@@ -651,6 +671,11 @@ def run_wizard(
     selected_cost_profile = defaults["cost_profile"]
     selected_providers = list(defaults["providers"])
     solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
+    preserve_manifest = preset == "auto" and cost_profile is None  # CHANGED
+    checked_manifests: set[Path] = set()
+    model_options = catalog_options or argparse.Namespace(
+        yes=assume_yes, dry_run=dry_run, json=json_output, no_color=no_color,
+        no_cache=False, offline=False, catalog=None, catalog_url=None, ttl_hours=DEFAULT_TTL_HOURS)
 
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
@@ -678,6 +703,10 @@ def run_wizard(
             step = 2
 
         elif step == 2:
+            manifest = infer_install_context(target_root=selected_target, host=selected_host)["manifest_path"]  # CHANGED
+            if manifest and manifest not in checked_manifests:
+                startup_check(manifest, model_options)
+                checked_manifests.add(manifest)
             if not json_output:
                 ui.step_start(
                     2,
@@ -702,6 +731,8 @@ def run_wizard(
                 if went_back:
                     step = 1
                     continue
+                if set(chosen_providers) != set(selected_providers):  # CHANGED
+                    preserve_manifest = False
                 selected_providers = chosen_providers
                 solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
 
@@ -711,6 +742,8 @@ def run_wizard(
             step = 3
 
         elif step == 3:
+            if preserve_manifest:  # CHANGED
+                solved = existing_routing(selected_target, selected_host, solved)
             if not json_output:
                 ui.step_start(3, 5, "Deterministic Tier Routing", "Preview of the 8-tier assignment and verification boundary.")
                 _render_routing_table(ui, solved)
@@ -725,8 +758,10 @@ def run_wizard(
                     step = 2
                     continue
                 if action == "custom":
+                    preserve_manifest = False  # CHANGED
                     solved = _customize_tiers(ui, solved, selected_providers)
                 elif action == "single":
+                    preserve_manifest = False  # CHANGED
                     primary = [selected_providers[0]] if selected_providers else ["anthropic"]
                     solved = solve_tiers(primary, cost_profile=selected_cost_profile)
             if not json_output:
@@ -757,7 +792,7 @@ def run_wizard(
                 solved=solved,
                 user_language=selected_lang,
                 dry_run=dry_run,
-                preserve_manifest=False,
+                preserve_manifest=preserve_manifest,  # CHANGED
                 force=force,
                 install_hook=effective_install_hook,
             )
@@ -862,6 +897,7 @@ def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
         help="Skip Git hook installation (default; use 'riglock check' manually or in CI)",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
+    add_catalog_arguments(parser)  # CHANGED
 
 
 def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int:
@@ -889,6 +925,7 @@ def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int
         force=args.force,
         install_hook=args.install_hook,
         json_output=args.json,
+        catalog_options=args,  # CHANGED
     )
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))

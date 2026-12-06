@@ -44,6 +44,7 @@
   <rect width="1200" height="970" rx="26" class="canvas"/>
   <text x="40" y="61" class="title">RigLock Architecture</text>
   <text x="41" y="93" class="subtitle">End-to-End Execution &amp; Governance Flow</text>
+  <text x="1159" y="93" text-anchor="end" class="label blue">Startup Model-Update Check · Ask Before Upgrade</text>
 
   <g>
     <rect x="40" y="121" width="1120" height="91" rx="16" class="panel"/>
