@@ -346,7 +346,7 @@ class TestAdapters(unittest.TestCase):
             self.assertFalse(ex_res["owned"])
 
             ad_res = install_host_adapter("codex", repo, self.solved)
-            self.assertIn(str(agents_md), ad_res["preserved_user_files"])
+            self.assertIn(str(agents_md.resolve()), ad_res["preserved_user_files"])
             self.assertEqual(agents_md.read_text(encoding="utf-8"), user_agents)
             self.assertTrue((repo / ".agents" / "skills" / "deep-trace" / "SKILL.md").is_file())
 
