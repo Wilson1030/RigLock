@@ -143,7 +143,7 @@ On Strike-1, the current worker gets one local repair attempt with compact JSON 
 
 ### 5. On-Demand Skills and Zero-Token AST Context Slicing
 
-Installed skills stay on disk and add zero prompt tokens until a task loads them. For Python work, `context_slice.py` starts with the affected feature in `.project/FEATURE_MAP.json`, extracts relevant symbol skeletons with the AST, and finds reverse callers within the configured output budget. A worker gets the signatures and call sites it needs to start without loading whole modules into its prompt.
+Full skill bodies stay on disk until loaded for a task: on Orca (`dept/skills/`), even summaries stay off the resident prompt (0 resident tokens) until the coordinator mounts a skill; on Claude Code, Codex, and Grok (`.claude/skills/`, `.agents/skills/`), the host indexes only a one-line frontmatter summary for automatic intent discovery and loads the full `SKILL.md` on demand. For Python work, `context_slice.py` starts with the affected feature in `.project/FEATURE_MAP.json`, extracts relevant symbol skeletons with the AST, and finds reverse callers within the configured output budget. A worker gets the signatures and call sites it needs to start without loading whole modules into its prompt.
 
 ### 6. Subscription-Aware Tier Degradation and Zero Forced Hooks
 
@@ -159,9 +159,11 @@ Mount `extreme-optimization` for one measured pass: profile bottlenecks (`100x-s
 
 Run `riglock audit-check` on demand to check agent-facing document budgets. Record a local source baseline with `--write-baseline <file>` and compare against it with `--baseline <file>`. Pass `--telemetry <file>` to check recent strike rate, latency, and token use from local merge records. It exits silently on success or emits JSON recommendations with exit 2 when thresholds are crossed. Run it manually or schedule it in your own automation.
 
-## Built-In Skills (Zero Resident Tax)
+## Built-In Skills (On-Demand Loading)
 
-The nine built-in skills use zero resident tokens until mounted.
+Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`), skills add **zero resident tokens** (not even summaries) until explicitly mounted by the coordinator or requested by the owner. On **Claude Code / Codex / Grok** (`.claude/skills/`, `.agents/skills/`), the host reads only a one-line frontmatter summary at startup so it can auto-discover relevant skills, and loads the full `SKILL.md` only when matched.
+
+- **Tip for custom skills**: Keep engineering/audit skills in `dept/skills/` (0 summary tax), and place domain/design skills you want auto-matched without naming them (such as frontend UI/UX skills) in your host's native skills directory (`.agents/skills/` or `.claude/skills/`).
 
 | Skill | When to Load It |
 | :--- | :--- |
