@@ -1,19 +1,19 @@
 {
-  "name": "riglock",
+  "name": "@wilson1030/riglock",
   "version": "0.1.0",
   "description": "Platform-agnostic multi-model orchestration, 0-token Git guardrails, and cold-start blind verification.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Wilson1030/riglock.git"
+    "url": "git+https://github.com/Wilson1030/RigLock.git"
   },
-  "homepage": "https://github.com/Wilson1030/riglock#readme",
+  "homepage": "https://github.com/Wilson1030/RigLock#readme",
   "bugs": {
-    "url": "https://github.com/Wilson1030/riglock/issues"
+    "url": "https://github.com/Wilson1030/RigLock/issues"
   },
   "type": "module",
   "bin": {
-    "riglock": "./bin/riglock.js"
+    "riglock": "bin/riglock.js"
   },
   "main": "./dist/index.js",
   "scripts": {

@@ -4,7 +4,7 @@ Coding agents frequently verify their own edits, skip checks under context press
 
 [![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
-[![npm](https://img.shields.io/npm/v/riglock?style=flat-square)](https://www.npmjs.com/package/riglock)
+[![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 https://github.com/user-attachments/assets/41b1de7e-77ca-4ac5-ab43-2e2052220555
@@ -18,7 +18,7 @@ Requires **Python 3.10+** and **Git**. Node.js 18+ is optional for the `@clack/p
 With Node.js 18+:
 
 ```sh
-npx riglock init
+npx @wilson1030/riglock init
 ```
 
 On macOS and Linux:

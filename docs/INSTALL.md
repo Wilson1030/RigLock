@@ -1,6 +1,6 @@
 # Installing RigLock
 
-RigLock requires **Python 3.10+** and **Git**. Node.js 18+ is optional: when present, `npx riglock init` launches the `@clack/prompts` interactive TUI; when absent, the installers and `init.py` launch the zero-dependency Python ANSI wizard with identical flags and output.
+RigLock requires **Python 3.10+** and **Git**. Node.js 18+ is optional: when present, `npx @wilson1030/riglock init` launches the `@clack/prompts` interactive TUI; when absent, the installers and `init.py` launch the zero-dependency Python ANSI wizard with identical flags and output.
 
 ## Windows (PowerShell 5.1 & PowerShell 7+)
 
@@ -36,14 +36,14 @@ The script checks `python3` and `python` for version 3.10+, stages into `mktemp 
 
 | Method | Runtime Needed | Interactive UI | Best For |
 | :--- | :--- | :--- | :--- |
-| `npx riglock init` | Node.js 18+ & Python 3.10+ | `@clack/prompts` TUI | Repos already using Node/npm |
+| `npx @wilson1030/riglock init` | Node.js 18+ & Python 3.10+ | `@clack/prompts` TUI | Repos already using Node/npm |
 | Release `.tar.gz` / `.zip` | Python 3.10+ & Git | Python ANSI wizard | Air-gapped or Node-free machines |
 | `git clone` + `python3 -B init.py` | Python 3.10+ & Git | Python ANSI wizard | Local hacking or custom builds |
 
 To preview without writing any files:
 
 ```sh
-npx riglock init --yes --dry-run
+npx @wilson1030/riglock init --yes --dry-run
 # or
 python3 -B init.py --yes --dry-run
 ```
