@@ -2,12 +2,12 @@
 
 Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock is a local-first orchestration and guardrail layer: it routes work across 8 deterministic tiers based on the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks via `riglock check` with **zero forced Git hooks** (run manually or in CI, or opt in to pre-commit chaining with `--with-hook`). It runs on your machine with zero telemetry by default.
 
-[![CI](https://github.com/Wilson1030/riglock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/riglock/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Wilson1030/riglock?style=flat-square)](https://github.com/Wilson1030/riglock/releases/latest)
+[![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
 [![npm](https://img.shields.io/npm/v/riglock?style=flat-square)](https://www.npmjs.com/package/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[![Play the 40-second RigLock installation and guardrail demo](assets/demo-poster.png)](assets/demo.mp4)
+https://github.com/user-attachments/assets/41b1de7e-77ca-4ac5-ab43-2e2052220555
 
 The 40-second walkthrough covers installation options, the five-step wizard, owner-approved model updates, and a zero-token gate that passes after a local Strike-1 fix.
 
