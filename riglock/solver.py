@@ -135,6 +135,8 @@ def _tier_entry(
     spec = PROVIDER_CATALOG[provider]
     if tier == "TIER_ORCHESTRATE" and provider == "gemini" and slot == "strong":
         slot = "heavy"
+    elif tier == "TIER_CORE" and provider == "gemini" and slot == "heavy":
+        slot = "strong"
     model = spec[slot]
     alts = [m for m in spec["alternatives"] if m != model]
     return {
@@ -206,7 +208,10 @@ def solve_tiers(
         cross_vendor = False
     elif count == 2:
         mode = "dual-vendor"
-        p_build, p_verify = eng_providers[0], eng_providers[1]
+        if "gemini" in eng_providers and "openai" in eng_providers:
+            p_build, p_verify = "gemini", "openai"
+        else:
+            p_build, p_verify = eng_providers[0], eng_providers[1]
         p_light = "deepseek" if "deepseek" in eng_providers else ("gemini" if "gemini" in eng_providers else p_build)
         tiers["TIER_ORCHESTRATE"] = _tier_entry("TIER_ORCHESTRATE", p_build, _slot_for_cost(cost_profile, "strong"), "medium")
         tiers["TIER_RECON"] = _tier_entry("TIER_RECON", p_light, "fast", "high")
@@ -222,10 +227,18 @@ def solve_tiers(
         cross_vendor = True
     else:
         mode = "full-heterogeneous"
-        p_build = eng_providers[0]
-        p_verify = eng_providers[1]
-        p_light = "deepseek" if "deepseek" in eng_providers else eng_providers[2]
-        p_orch = "gemini" if "gemini" in eng_providers else p_build
+        p_orch = "gemini" if "gemini" in eng_providers else eng_providers[0]
+        if "gemini" in eng_providers and "openai" in eng_providers:
+            p_build = "gemini"
+            p_verify = "openai"
+        else:
+            p_build = eng_providers[0]
+            p_verify = eng_providers[1]
+        if "deepseek" in eng_providers:
+            p_light = "deepseek"
+        else:
+            remaining = [p for p in eng_providers if p not in (p_build, p_verify)]
+            p_light = remaining[0] if remaining else eng_providers[2]
         tiers["TIER_ORCHESTRATE"] = _tier_entry("TIER_ORCHESTRATE", p_orch, _slot_for_cost(cost_profile, "strong"), "medium")
         tiers["TIER_RECON"] = _tier_entry("TIER_RECON", p_light, "fast", "high")
         tiers["TIER_BUILD_LIGHT"] = _tier_entry("TIER_BUILD_LIGHT", p_light, "fast", "high")

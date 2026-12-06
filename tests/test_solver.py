@@ -58,7 +58,23 @@ class TestSolver(unittest.TestCase):
 
         lean = solve_tiers(["anthropic", "openai", "gemini", "deepseek", "xai"], cost_profile="lean")
         self.assertNotEqual(lean["deterministic_hash"], balanced["deterministic_hash"])
-        self.assertEqual(lean["tiers"]["TIER_BUILD"]["model"], "claude-haiku-5.5")
+        self.assertEqual(lean["tiers"]["TIER_BUILD"]["model"], "gemini-4-flash")
+
+    def test_owner_four_provider_stack_matches_proven_defaults(self) -> None:
+        tiers = solve_tiers(["openai", "gemini", "deepseek", "xai"], cost_profile="balanced")["tiers"]
+        self.assertEqual(tiers["TIER_ORCHESTRATE"]["model"], "gemini-4-neon")
+        self.assertEqual(tiers["TIER_ORCHESTRATE"]["effort"], "medium")
+        self.assertEqual(tiers["TIER_BUILD"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(tiers["TIER_BUILD"]["effort"], "medium")
+        self.assertEqual(tiers["TIER_CORE"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(tiers["TIER_CORE"]["effort"], "high")
+        self.assertEqual(tiers["TIER_VERIFY"]["model"], "gpt-6.2-sol")
+        self.assertEqual(tiers["TIER_VERIFY"]["effort"], "medium")
+        self.assertEqual(tiers["TIER_AUDIT"]["model"], "gpt-6.2-sol")
+        self.assertEqual(tiers["TIER_AUDIT"]["effort"], "high")
+        self.assertEqual(tiers["TIER_RECON"]["model"], "deepseek/deepseek-flash")
+        self.assertEqual(tiers["TIER_BUILD_LIGHT"]["model"], "deepseek/deepseek-flash")
+        self.assertEqual(tiers["TIER_RESEARCH_EXTERNAL"]["model"], "grok-4.7")
 
     def test_gemini_and_pi_single_vendor_roles(self) -> None:  # CHANGED
         gemini = solve_tiers(["antigravity"])["tiers"]
