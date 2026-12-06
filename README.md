@@ -7,7 +7,7 @@ Coding agents frequently verify their own edits, skip checks under context press
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-https://github.com/user-attachments/assets/41b1de7e-77ca-4ac5-ab43-2e2052220555
+https://github.com/user-attachments/assets/e8e42c94-7d17-4d35-963b-dbc7e4eff07f
 
 The 40-second walkthrough covers installation options, the five-step wizard, owner-approved model updates, and a zero-token gate that passes after a local Strike-1 fix.
 
