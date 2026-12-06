@@ -70,10 +70,10 @@ class TestModels(unittest.TestCase):
 
     def test_haiku_never_updates_to_opus_or_other_provider(self) -> None:
         self.manifest.write_text(json.dumps({"model_tiers": {"TIER_RECON": {
-            "provider": "anthropic", "agent": "claude", "model": "claude-haiku-4-5",
+            "provider": "anthropic", "agent": "claude", "model": "claude-haiku-5.5",
         }}}), encoding="utf-8")
         self.catalog.write_text(json.dumps({"providers": {
-            "anthropic": ["claude-opus-4-6"], "openai": ["claude-haiku-5"],
+            "anthropic": ["claude-opus-5.5", "claude-opus-5.6"], "openai": ["claude-haiku-5.6"],
         }}), encoding="utf-8")
         status, out, _ = self.model_command("check", "--json", "--offline", "--catalog", str(self.catalog))
         self.assertEqual((status, json.loads(out)), (0, {"updates": []}))

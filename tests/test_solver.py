@@ -24,8 +24,8 @@ class TestSolver(unittest.TestCase):
         self.assertTrue(res["tiers"]["TIER_VERIFY"]["enabled"])
         self.assertEqual(res["tiers"]["TIER_BUILD"]["provider"], "anthropic")
         self.assertEqual(res["tiers"]["TIER_VERIFY"]["provider"], "anthropic")
-        self.assertEqual(res["tiers"]["TIER_CORE"]["model"], "claude-opus-4-6")  # CHANGED
-        self.assertEqual(res["tiers"]["TIER_BUILD_LIGHT"]["model"], "claude-haiku-4-5")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_CORE"]["model"], "claude-opus-5.5")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_BUILD_LIGHT"]["model"], "claude-haiku-5.5")  # CHANGED
         self.assertIn("TIER_RESEARCH_EXTERNAL", res["pruned_modules"])
         self.assertFalse(res["tiers"]["TIER_RESEARCH_EXTERNAL"]["enabled"])
         self.assertTrue(res["isolation_contract"]["enforce_cold_start"])
@@ -41,7 +41,7 @@ class TestSolver(unittest.TestCase):
         )
         self.assertTrue(res["isolation_contract"]["cross_vendor_verification"])
         self.assertIn("TIER_RESEARCH_EXTERNAL", res["pruned_modules"])
-        self.assertEqual(res["tiers"]["TIER_BUILD"]["model"], "claude-sonnet-4-6")  # CHANGED
+        self.assertEqual(res["tiers"]["TIER_BUILD"]["model"], "claude-sonnet-5.5")  # CHANGED
         self.assertEqual(res["tiers"]["TIER_VERIFY"]["model"], "gpt-6.2-sol")  # CHANGED
         self.assertEqual(res["tiers"]["TIER_VERIFY"]["alternatives"], [])  # CHANGED
 
@@ -58,7 +58,7 @@ class TestSolver(unittest.TestCase):
 
         lean = solve_tiers(["anthropic", "openai", "gemini", "deepseek", "xai"], cost_profile="lean")
         self.assertNotEqual(lean["deterministic_hash"], balanced["deterministic_hash"])
-        self.assertEqual(lean["tiers"]["TIER_BUILD"]["model"], "claude-haiku-4-5")
+        self.assertEqual(lean["tiers"]["TIER_BUILD"]["model"], "claude-haiku-5.5")
 
     def test_gemini_and_pi_single_vendor_roles(self) -> None:  # CHANGED
         gemini = solve_tiers(["antigravity"])["tiers"]

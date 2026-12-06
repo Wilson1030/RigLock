@@ -38,7 +38,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "google": "gemini",
     "antigravity": "gemini",
     "deepseek": "deepseek",
-    "pi": "deepseek",  # CHANGED
+    "pi": "deepseek",
     "xai": "xai",
     "grok": "xai",
     "openrouter": "openrouter",
@@ -56,31 +56,31 @@ PROVIDER_PRIORITY: tuple[str, ...] = (
 PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     "anthropic": {
         "agent": "claude",
-        "strong": "claude-sonnet-4-6",
-        "heavy": "claude-opus-4-6",
-        "fast": "claude-haiku-4-5",
-        "alternatives": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+        "strong": "claude-sonnet-5.5",
+        "heavy": "claude-opus-5.5",
+        "fast": "claude-haiku-5.5",
+        "alternatives": ["claude-opus-5.5", "claude-sonnet-5.5", "claude-haiku-5.5"],
     },
     "openai": {
         "agent": "codex",
-        "strong": "gpt-6.2-sol",  # CHANGED
-        "heavy": "gpt-6.2-sol",  # CHANGED
-        "fast": "gpt-6.2-sol",  # CHANGED
-        "alternatives": ["gpt-6.2-sol"],  # CHANGED
+        "strong": "gpt-6.2-sol",
+        "heavy": "gpt-6.2-sol",
+        "fast": "gpt-6.2-sol",
+        "alternatives": ["gpt-6.2-sol"],
     },
     "gemini": {
         "agent": "gemini",
-        "strong": "gemini-4-hydrogen",  # CHANGED
-        "heavy": "gemini-4-neon",  # CHANGED
-        "fast": "gemini-4-flash",  # CHANGED
-        "alternatives": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"],  # CHANGED
+        "strong": "gemini-4-hydrogen",
+        "heavy": "gemini-4-neon",
+        "fast": "gemini-4-flash",
+        "alternatives": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"],
     },
     "deepseek": {
         "agent": "pi",
         "strong": "deepseek/deepseek-reasoner",
         "heavy": "deepseek/deepseek-reasoner",
-        "fast": "deepseek/deepseek-flash",  # CHANGED
-        "alternatives": ["deepseek/deepseek-flash", "deepseek/deepseek-reasoner"],  # CHANGED
+        "fast": "deepseek/deepseek-flash",
+        "alternatives": ["deepseek/deepseek-flash", "deepseek/deepseek-reasoner"],
     },
     "openrouter": {
         "agent": "opencode",
@@ -91,10 +91,10 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     },
     "xai": {
         "agent": "grok",
-        "strong": "grok-4.7",  # CHANGED
-        "heavy": "grok-4.7",  # CHANGED
-        "fast": "grok-4.7",  # CHANGED
-        "alternatives": ["grok-4.7"],  # CHANGED
+        "strong": "grok-4.7",
+        "heavy": "grok-4.7",
+        "fast": "grok-4.7",
+        "alternatives": ["grok-4.7"],
     },
 }
 
@@ -133,8 +133,8 @@ def _tier_entry(
             "alternatives": [],
         }
     spec = PROVIDER_CATALOG[provider]
-    if tier == "TIER_ORCHESTRATE" and provider == "gemini" and slot == "strong":  # CHANGED
-        slot = "heavy"  # CHANGED
+    if tier == "TIER_ORCHESTRATE" and provider == "gemini" and slot == "strong":
+        slot = "heavy"
     model = spec[slot]
     alts = [m for m in spec["alternatives"] if m != model]
     return {

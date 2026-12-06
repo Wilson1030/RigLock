@@ -41,7 +41,7 @@ def model_identity(model: str) -> tuple[str, str, tuple[int, ...]]:
     versions = [i for i in range(1, len(tokens)) if VERSION.fullmatch(tokens[i])]
     if not versions:
         return prefix, name, ()
-    # Adjacent trailing numbers represent releases such as claude-sonnet-4-6.
+    # Accept legacy IDs with separate major and minor tokens in saved manifests.
     if versions == [len(tokens) - 2, len(tokens) - 1] and all(tokens[i].isdigit() for i in versions):
         version = tuple(int(tokens[i]) for i in versions)
     elif len(versions) == 1:
