@@ -362,7 +362,7 @@ class TestAdapters(unittest.TestCase):
 
             # With force=True, AGENTS.md is overwritten and owned
             ad_force = install_host_adapter("codex", repo, self.solved, force=True)
-            self.assertIn(str(agents_md), ad_force["written_files"])
+            self.assertIn(str(agents_md.resolve()), ad_force["written_files"])
             self.assertIn("RigLock", agents_md.read_text(encoding="utf-8"))
 
     def test_non_invasive_husky_hook_chaining_and_exclude_and_uninstall(self) -> None:
