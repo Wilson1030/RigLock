@@ -261,16 +261,48 @@ def find_reverse_callers(repo: Path, owned_files: list[str]) -> list[str]:
     return sorted(set(hits))
 
 
-def _truncate_slice_lines(lines: list[str], max_lines: int) -> str:
+def _render_bounded_slice(
+    header_lines: list[str], body_lines: list[str], callers: list[str], max_lines: int
+) -> str:
+    """Assemble slice prioritizing header and reverse callers cleanly within max_lines."""
     if max_lines <= 0:
         raise ValueError(f"--max-lines must be a positive integer (got {max_lines}).")
-    flat = "\n".join(lines).splitlines()
-    if len(flat) > max_lines:
+    header = "\n".join(header_lines).splitlines()
+    body = "\n".join(body_lines).splitlines()
+    caller_section = ["", "## Reverse Callers (0-Token AST Scan)"] + (
+        [f"- `{c}`" for c in callers] if callers else ["- (no external callers found)"]
+    )
+    if len(header) >= max_lines:
         if max_lines == 1:
-            flat = flat[:1]
-        else:
-            flat = flat[:max_lines - 1] + [f"... [truncated to max_lines={max_lines}]"]
-    return "\n".join(flat) + "\n"
+            return header[0] + "\n"
+        return "\n".join([*header[:max_lines - 1], f"... [truncated to max_lines={max_lines}]"]) + "\n"
+
+    avail = max_lines - len(header)
+    if len(body) + len(caller_section) <= avail:
+        return "\n".join([*header, *body, *caller_section]) + "\n"
+
+    def _fit(lines: list[str], budget: int, msg: str) -> list[str]:
+        if budget <= 0:
+            return []
+        if len(lines) <= budget:
+            return lines
+        return [*lines[:budget - 1], msg] if budget >= 2 else lines[:budget]
+
+    min_caller = min(len(caller_section), max(3, max_lines // 3))
+    if len(body) <= avail - min_caller:
+        kept_body = body
+        kept_callers = _fit(
+            caller_section, avail - len(body),
+            f"... ({len(caller_section) - (avail - len(body)) + 1} more reverse caller lines)",
+        )
+    else:
+        c_budget = min(avail, min_caller)
+        kept_callers = _fit(
+            caller_section, c_budget,
+            f"... ({len(caller_section) - c_budget + 1} more reverse caller lines)",
+        )
+        kept_body = _fit(body, avail - len(kept_callers), f"... [truncated to max_lines={max_lines}]")
+    return "\n".join([*header, *kept_body, *kept_callers]) + "\n"
 
 
 def _git_changed_files(repo: Path) -> list[str]:
@@ -320,28 +352,27 @@ def build_fallback_slice(repo: Path, target_files: list[str], feature_id: str = 
     if not files:
         raise ValueError(f"{FEATURE_MAP_REL} does not exist and no --files or git changed files were found.")
     title = feature_id or "degrade-open"
-    lines: list[str] = [
+    header = [
         f"# Feature Slice: {title} (degrade-open fallback)",
         f"- **Target Files**: {', '.join(files)}",
     ]
+    body: list[str] = []
     for norm in files:
         fpath = repo / norm
-        lines.append(f"### `{norm}`")
+        body.append(f"### `{norm}`")
         if not fpath.is_file():
-            lines.append(f"(missing file: {norm})")
+            body.append(f"(missing file: {norm})")
             continue
         if norm.endswith(".py"):
-            lines.append("```python")
-            lines.extend(_extract_python_skeleton(fpath))
-            lines.append("```")
+            body.append("```python")
+            body.extend(_extract_python_skeleton(fpath))
+            body.append("```")
         else:
-            lines.append("```")
-            lines.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
-            lines.append("```")
+            body.append("```")
+            body.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
+            body.append("```")
     callers = find_reverse_callers(repo, files)
-    lines.append("\n## Reverse Callers (0-Token AST Scan)")
-    lines.extend([f"- `{c}`" for c in callers] if callers else ["- (no external callers found)"])
-    return _truncate_slice_lines(lines, max_lines)
+    return _render_bounded_slice(header, body, callers, max_lines)
 
 
 def build_feature_slice(
@@ -365,7 +396,7 @@ def build_feature_slice(
             return build_fallback_slice(repo, files, feature_id=feature_id, max_lines=max_lines)
         raise ValueError(f"Feature '{feature_id}' not found in {FEATURE_MAP_REL}.")
 
-    lines: list[str] = [
+    header: list[str] = [
         f"# Feature Slice: {feature_id}",
         f"- **Summary**: {feat.get('summary', '')}",
         f"- **Risk Tier**: {feat.get('risk_tier', 'standard')}",
@@ -376,9 +407,9 @@ def build_feature_slice(
     for label, key in (("Prerequisites", "prerequisites"), ("Invariants", "invariants"), ("Gotchas", "gotchas")):
         items = feat.get(key) or []
         if items:
-            lines.append(f"- **{label}**: " + "; ".join(str(x) for x in items))
+            header.append(f"- **{label}**: " + "; ".join(str(x) for x in items))
 
-    lines.append("\n## Target Entrypoints")
+    body: list[str] = ["", "## Target Entrypoints"]
     for entry in feat.get("entrypoints", []):
         if ":" in entry:
             raw_file, symbol = entry.split(":", 1)
@@ -386,27 +417,21 @@ def build_feature_slice(
             raw_file, symbol = entry, ""
         norm = _norm(raw_file)
         fpath = repo / norm
-        lines.append(f"### `{entry}`")
+        body.append(f"### `{entry}`")
         if not fpath.exists():
-            lines.append(f"(missing file: {norm})")
+            body.append(f"(missing file: {norm})")
             continue
         if norm.endswith(".py") and symbol:
-            lines.append("```python")
-            lines.extend(_extract_symbol_source(fpath, symbol).splitlines())
-            lines.append("```")
+            body.append("```python")
+            body.extend(_extract_symbol_source(fpath, symbol).splitlines())
+            body.append("```")
         else:
-            lines.append("```")
-            lines.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
-            lines.append("```")
+            body.append("```")
+            body.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
+            body.append("```")
 
     callers = find_reverse_callers(repo, feat.get("owned_files", []))
-    lines.append("\n## Reverse Callers (0-Token AST Scan)")
-    if callers:
-        lines.extend(f"- `{c}`" for c in callers)
-    else:
-        lines.append("- (no external callers found)")
-
-    return _truncate_slice_lines(lines, max_lines)
+    return _render_bounded_slice(header, body, callers, max_lines)
 
 
 def main() -> int:

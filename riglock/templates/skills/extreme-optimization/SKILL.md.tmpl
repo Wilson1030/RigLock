@@ -1,28 +1,23 @@
 ---
 name: extreme-optimization
-description: Run a measured performance, pruning, regression testing, invariant, or token reduction pass on demand.
+description: On-demand performance, dead-code pruning, regression property testing, invariant audit, or token-diet pass.
 ---
 
 # Extreme Optimization & Token Diet
 
-Mount this skill when the owner requests one of the five modes below. Record the workload, baseline, acceptance checks, and constraints before editing. Run the same workload and deterministic tests after the change, and report the measured result.
+Mount on explicit request for any mode below. Record workload, baseline, acceptance checks, and constraints before editing; re-run the same workload and tests after editing and report measured results.
 
 ## 100x Speed
-
-Profile representative workloads first. Use the profiles to eliminate the highest-cost work through algorithm changes, batching, caching, or a justified native fast path. Re-run comparable benchmarks and report the observed speedup with the correctness checks that passed.
+Profile representative workloads first. Eliminate top hotspots via algorithmic wins, batching, caching, or a justified native fast path. Re-run comparable benchmarks and verify all correctness checks.
 
 ## Delete Half
-
-Use reachability, call sites, and test coverage to identify dead code, duplicate paths, and unnecessary abstraction. Delete in small steps and verify supported callers and public contracts after each change. Report net line count and run the test suite and diff-scoped mutation checks.
+Use reachability, call sites, and coverage to prune dead code, duplicate paths, and speculative abstractions. Delete in small steps, preserving public contracts, and report net LOC delta + full tests and diff-scoped mutation checks.
 
 ## Bugs to Property Tests
-
-Inspect Git history for fixes within the requested scope. Reproduce each defect on its pre-fix revision, then turn the underlying invariant into a deterministic property or invariant test. Keep minimal counterexamples as regression fixtures. Map each test to the prior defect and report any defects still uncovered.
+Inspect `git log` for fixes in scope, reproduce each defect class, and lock its invariant with a deterministic property/invariant test and minimal counterexample fixtures. Report defect-to-test mapping and any remaining gaps.
 
 ## Prove or Break Invariants
-
-Enumerate implicit preconditions, postconditions, ordering rules, conservation laws, and trust boundaries. For each one, document its assumptions and prove it, enforce it with a mechanical check, or construct the smallest executable counterexample. Record the evidence and gaps in an invariant ledger.
+Enumerate implicit preconditions, postconditions, ordering laws, conservation rules, and trust boundaries. Document assumptions and prove, mechanically assert, or construct a minimal failing counterexample for each in an invariant ledger.
 
 ## Cut Token Burn
-
-Measure model tokens and context bytes on comparable tasks. Identify repeated reads, broad context, unnecessary retries, over-tiered work, and mechanical work currently done by a model. Move deterministic work to local scripts such as `context_slice.py`, `run_check.py`, and `artifact_checks.py`. Use AST slices to narrow context. Report before-and-after token usage and verify that the same acceptance checks still pass.
+Measure tokens and context bytes on comparable tasks. Eliminate repeated reads, broad context, avoidable retries, over-tiered routing, and LLM-run mechanical checks by pushing them into `context_slice.py`, `run_check.py`, and `artifact_checks.py`. Report before/after byte/token counts with equal or higher accuracy.

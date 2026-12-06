@@ -158,6 +158,12 @@ def _slot_for_cost(cost_profile: str, default_slot: str) -> str:
     return default_slot
 
 
+def canonical_hash(payload: dict[str, Any]) -> str:
+    """Return a deterministic SHA-256 hex digest for a canonical JSON dictionary."""
+    digest_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(digest_bytes).hexdigest()
+
+
 def solve_tiers(
     providers: list[str] | tuple[str, ...],
     cost_profile: str = "balanced",
@@ -283,6 +289,5 @@ def solve_tiers(
         },
         "tradeoffs": tradeoffs,
     }
-    digest_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    payload["deterministic_hash"] = hashlib.sha256(digest_bytes).hexdigest()
+    payload["deterministic_hash"] = canonical_hash(payload)
     return payload

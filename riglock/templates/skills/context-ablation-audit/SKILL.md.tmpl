@@ -1,17 +1,17 @@
 ---
 name: context-ablation-audit
-description: On-demand blinded ablation audit of unstructured agent-facing prose (AGENTS.md, skills, rules, architecture/spec docs). Replaces enforceable prose with executable lints/types/tests.
+description: Blinded ablation audit of agent-facing prose (AGENTS.md, skills, rules, docs). Replaces enforceable prose with executable lints/types/tests.
 ---
 
 # Context Ablation Audit
 
-Run only when triggered by bloat/strike alerts or when explicitly requested by the owner.
+Run only on bloat/strike alerts or explicit owner request.
 
 ## Protocol
-1. **Inventory (0-Token First)**: List every doc, rule, and skill file with exact byte sizes, then classify each claim into:
-   - *Restates code or types* -> delete.
-   - *Mechanically enforceable* -> convert into a linter, compiler check, typed API, `artifact_checks.py` / `static_quality_gate.py` / `RISK_POLICY.json` rule, or test, then delete the prose.
-   - *Irreducible judgment call* -> candidate to keep, only if concise.
-2. **Prune & Enforce**: Move enforceable rules into CI/lints/tests first, delete dead prose, and shrink root instructions to only what automated checks cannot catch.
-3. **Blinded Ablation Eval**: Compare full instructions vs domain-only vs minimal root instructions on representative tasks using a separate judge model (`TIER_VERIFY` / `TIER_AUDIT`) + automated probe tests.
-4. **Scorecard & Prune**: Report unused docs/skills, delete everything failing the prune rule, and convert recurring failure modes into tests or lints.
+1. **Inventory (0-Token First)**: List docs/rules/skills with exact byte sizes; classify each claim:
+   - *Restates code/types* -> delete.
+   - *Mechanically enforceable* -> move to lint, typecheck, `artifact_checks.py` / `static_quality_gate.py` / `RISK_POLICY.json`, or test; delete prose.
+   - *Irreducible judgment call* -> keep only if concise.
+2. **Prune & Enforce**: Automate enforceable rules first; shrink root instructions to what checks cannot catch.
+3. **Blinded Ablation Eval**: Compare full vs domain-only vs minimal root instructions via a separate judge (`TIER_VERIFY` / `TIER_AUDIT`) + probe tests.
+4. **Scorecard & Prune**: Report unused docs/skills, delete losers, convert recurring failures into tests/lints.

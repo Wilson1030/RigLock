@@ -13,6 +13,7 @@ unsupported.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -70,7 +72,27 @@ class PythonSpine(GateSpine):
 
     def run(self, subcmd: str, args: list[str], cwd: Path) -> dict:
         t0 = time.perf_counter()
-        if subcmd in ("gate", "spawn", "merge", "pre-commit-check", "hook-sync"):
+        if subcmd == "pre-commit-check":
+            from riglock.harnesses import git_gate
+
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            effective_args = [subcmd, *args] if "--repo" in args else [subcmd, "--repo", str(cwd), *args]
+            try:
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    exit_code = int(git_gate.main(effective_args))
+            except SystemExit as exc:
+                exit_code = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            return {
+                "backend": self.backend,
+                "spine_backend": self.backend,
+                "binary_path": sys.executable,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "exit_code": exit_code,
+                "stdout": out_buf.getvalue(),
+                "stderr": err_buf.getvalue(),
+                "fallback_used": False,
+            }
+        if subcmd in ("gate", "spawn", "merge", "hook-sync"):
             cmd = [sys.executable, "-B", str(GIT_GATE), subcmd, *args]
         elif subcmd == "slice":
             cmd = [sys.executable, "-B", str(CONTEXT_SLICE), *args]

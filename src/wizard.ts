@@ -151,6 +151,37 @@ async function runOptionalAction(action: "_install_bitelock" | "_star_riglock"):
   }
 }
 
+function buildApplyArgs(
+  host: HostName,
+  targetDir: string,
+  userLanguage: string,
+  solved: SolvedOutput,
+  installHook: boolean,
+  options: WizardOptions,
+  preserveManifest: boolean,
+): string[] {
+  const args = [
+    "apply", "--host", host, "--target-dir", targetDir, "--user-language", userLanguage,
+    "--solved-json", JSON.stringify(solved), installHook ? "--with-hook" : "--no-hook",
+  ];
+  if (options.dryRun) args.push("--dry-run");
+  if (options.force) args.push("--force");
+  if (preserveManifest) args.push("--preserve-manifest");
+  return args;
+}
+
+function runDoctorChecks(applied: ApplyOutput, targetDir: string, dryRun: boolean, pal: Palette): { status: string; lines: string[] } {
+  const docArgs = ["doctor", "--skip-model-check"];
+  if (applied.is_git_repo) docArgs.push("--repo", targetDir);
+  if (!dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
+  const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
+  const lines = doc.checks.map((chk) => {
+    const g = chk.status === "ok" ? pal.green("✓") : chk.status === "warn" ? pal.yellow("●") : pal.red("●");
+    return `${g} ${chk.name.padEnd(10)} ${chk.detail}`;
+  });
+  return { status: doc.status, lines };
+}
+
 export async function runNodeWizard(options: WizardOptions): Promise<number> {
   const pal = createPalette(options.theme ?? "blue", Boolean(options.noColor));
   const interactive = !options.yes && Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
@@ -212,22 +243,9 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     console.log(`  ${pal.rail("│")}`); // CHANGED
 
     const installHook = options.installHook ?? false;
-    const applyArgs = [
-      "apply",
-      "--host",
-      host,
-      "--target-dir",
-      targetDir,
-      "--user-language",
-      userLanguage,
-      "--solved-json",
-      JSON.stringify(solved),
-      installHook ? "--with-hook" : "--no-hook",
-    ];
-    if (options.dryRun) applyArgs.push("--dry-run");
-    if (options.force) applyArgs.push("--force");
-    if (preserveManifest) applyArgs.push("--preserve-manifest"); // CHANGED
-    const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
+    const { data: applied } = runRiglockJson<ApplyOutput>(
+      buildApplyArgs(host, targetDir, userLanguage, solved, installHook, options, preserveManifest),
+    );
 
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 4/5")}  ${pal.bold(options.dryRun ? "Dry-Run Simulation (no files written)" : "Non-Invasive Installation")}`);
     if (options.dryRun) {
@@ -251,14 +269,10 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     }
     console.log(`  ${pal.rail("│")}`); // CHANGED
 
-    const docArgs = ["doctor", "--skip-model-check"]; // CHANGED
-    if (applied.is_git_repo) docArgs.push("--repo", targetDir);
-    if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
-    const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
+    const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 5/5")}  ${pal.bold("Health Check (riglock doctor)")}`);
-    for (const chk of doc.checks) {
-      const g = chk.status === "ok" ? pal.green("✓") : chk.status === "warn" ? pal.yellow("●") : pal.red("●");
-      console.log(`  ${pal.rail("│")}  ${g} ${chk.name.padEnd(10)} ${chk.detail}`); // CHANGED
+    for (const line of doc.lines) {
+      console.log(`  ${pal.rail("│")}  ${line}`);
     }
     console.log(`  ${pal.green("✓")}  Doctor status: ${doc.status}`);
     console.log(`  ${pal.green("└")}  ${pal.green(options.dryRun ? "RigLock dry-run finished." : "RigLock is ready.")}`);
@@ -388,22 +402,9 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
 
   const spin = p.spinner();
   spin.start(options.dryRun ? "Step 4/5 · Simulating dry-run..." : "Step 4/5 · Installing RigLock...");
-  const applyArgs = [
-    "apply",
-    "--host",
-    host,
-    "--target-dir",
-    targetDir,
-    "--user-language",
-    userLanguage,
-    "--solved-json",
-    JSON.stringify(solved),
-    installHook ? "--with-hook" : "--no-hook",
-  ];
-  if (options.dryRun) applyArgs.push("--dry-run");
-  if (options.force) applyArgs.push("--force");
-  if (preserveManifest) applyArgs.push("--preserve-manifest"); // CHANGED
-  const { data: applied } = runRiglockJson<ApplyOutput>(applyArgs);
+  const { data: applied } = runRiglockJson<ApplyOutput>(
+    buildApplyArgs(host, targetDir, userLanguage, solved, installHook, options, preserveManifest),
+  );
   spin.stop(options.dryRun ? "[dry-run] No target configuration files modified" : "Installation complete");
 
   if (offerExtras && !envInfo.tools.bitelock.available) { // CHANGED
@@ -411,16 +412,8 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     if (install === true) await runOptionalAction("_install_bitelock");
   }
 
-  const docArgs = ["doctor", "--skip-model-check"]; // CHANGED
-  if (applied.is_git_repo) docArgs.push("--repo", targetDir);
-  if (!options.dryRun && existsSync(applied.manifest_path)) docArgs.push("--manifest", applied.manifest_path);
-  const { data: doc } = runRiglockJson<DoctorOutput>(docArgs, true);
-
-  const docLines = doc.checks.map((chk) => {
-    const g = chk.status === "ok" ? pal.green("✓") : chk.status === "warn" ? pal.yellow("●") : pal.red("●");
-    return `${g} ${chk.name.padEnd(10)} ${chk.detail}`;
-  });
-  p.note(docLines.join("\n"), `Step 5/5 · Doctor (${doc.status})`);
+  const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
+  p.note(doc.lines.join("\n"), `Step 5/5 · Doctor (${doc.status})`);
 
   if (offerExtras && doc.status !== "fail") { // CHANGED
     const star = await p.confirm({ message: "Optional: Star Wilson1030/riglock (and BiteLock) on GitHub?", initialValue: false });

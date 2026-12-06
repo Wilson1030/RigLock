@@ -37,13 +37,9 @@ def render_template(template_text: str, variables: dict[str, str]) -> str:
     return result
 
 
-def is_git_repo(path: Path | str) -> bool:
-    """Return True if path is inside a Git working tree (standard repo or linked worktree)."""
-    root = Path(path).resolve()
-    if not root.exists():
-        return False
-    proc = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"],
+def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
         cwd=str(root),
         capture_output=True,
         text=True,
@@ -51,6 +47,14 @@ def is_git_repo(path: Path | str) -> bool:
         errors="replace",
         check=False,
     )
+
+
+def is_git_repo(path: Path | str) -> bool:
+    """Return True if path is inside a Git working tree (standard repo or linked worktree)."""
+    root = Path(path).resolve()
+    if not root.exists():
+        return False
+    proc = _run_git(root, "rev-parse", "--is-inside-work-tree")
     if proc.returncode == 0 and proc.stdout.strip().lower() == "true":
         return True
     return (root / ".git").exists()
@@ -61,15 +65,7 @@ def resolve_git_toplevel(repo_root: Path | str) -> Path:
     root = Path(repo_root).resolve()
     if not root.exists():
         raise FileNotFoundError(f"Not a git repository: {root}")
-    proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    proc = _run_git(root, "rev-parse", "--show-toplevel")
     if proc.returncode != 0 or not proc.stdout.strip():
         raise FileNotFoundError(f"Not a git repository: {root}")
     return Path(proc.stdout.strip()).resolve()
@@ -78,15 +74,7 @@ def resolve_git_toplevel(repo_root: Path | str) -> Path:
 def resolve_git_path(repo_root: Path | str, git_rel: str) -> Path:
     """Resolve a Git path (handling core.hooksPath and linked worktrees) via ``git rev-parse --git-path``."""
     root = Path(repo_root).resolve()
-    proc = subprocess.run(
-        ["git", "rev-parse", "--git-path", git_rel],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    proc = _run_git(root, "rev-parse", "--git-path", git_rel)
     if proc.returncode != 0 or not proc.stdout.strip():
         return (root / ".git" / git_rel).resolve()
     raw = Path(proc.stdout.strip())
@@ -184,8 +172,11 @@ def load_owned_install_state(state_path: Path, root: Path) -> dict[str, Any]:  #
         return {}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
+        saved_root = data.get("target_root") if isinstance(data, dict) else None
         if (isinstance(data, dict) and data.get("version") == 1 and data.get("host") in SUPPORTED_HOSTS
-                and data.get("target_root") == str(root) and isinstance(data.get("owned_files"), list)):
+                and isinstance(saved_root, str) and bool(saved_root)
+                and Path(saved_root).expanduser().resolve() == root.resolve()
+                and isinstance(data.get("owned_files"), list)):
             return data
         return {}
     except (OSError, json.JSONDecodeError):
@@ -430,6 +421,24 @@ def chain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
     }
 
 
+def _restore_orig_hook(hook_path: Path, orig_path: Path, meta_path: Path) -> dict[str, Any]:
+    orig_bytes = orig_path.read_bytes()
+    orig_mode = _read_orig_mode(meta_path, orig_path)
+    hook_path.write_bytes(orig_bytes)
+    try:
+        os.chmod(hook_path, orig_mode)
+    except OSError:
+        pass
+    orig_path.unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+    return {
+        "hook_path": str(hook_path),
+        "action": "restored_original",
+        "restored_bytes": len(orig_bytes),
+        "restored_mode": oct(orig_mode),
+    }
+
+
 def unchain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
     """Restore any pre-existing pre-commit hook byte-for-byte (with mode) or remove RigLock's hook."""
     root = Path(repo_root).resolve()
@@ -440,16 +449,7 @@ def unchain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
 
     if not hook_path.is_file():
         if orig_path.is_file():
-            orig_bytes = orig_path.read_bytes()
-            orig_mode = _read_orig_mode(meta_path, orig_path)
-            hook_path.write_bytes(orig_bytes)
-            try:
-                os.chmod(hook_path, orig_mode)
-            except OSError:
-                pass
-            orig_path.unlink(missing_ok=True)
-            meta_path.unlink(missing_ok=True)
-            return {"hook_path": str(hook_path), "action": "restored_original"}
+            return _restore_orig_hook(hook_path, orig_path, meta_path)
         meta_path.unlink(missing_ok=True)
         return {"hook_path": str(hook_path), "action": "not_present"}
 
@@ -458,21 +458,7 @@ def unchain_pre_commit_hook(repo_root: Path | str) -> dict[str, Any]:
         return {"hook_path": str(hook_path), "action": "no_riglock_block"}
 
     if orig_path.is_file():
-        orig_bytes = orig_path.read_bytes()
-        orig_mode = _read_orig_mode(meta_path, orig_path)
-        hook_path.write_bytes(orig_bytes)
-        try:
-            os.chmod(hook_path, orig_mode)
-        except OSError:
-            pass
-        orig_path.unlink(missing_ok=True)
-        meta_path.unlink(missing_ok=True)
-        return {
-            "hook_path": str(hook_path),
-            "action": "restored_original",
-            "restored_bytes": len(orig_bytes),
-            "restored_mode": oct(orig_mode),
-        }
+        return _restore_orig_hook(hook_path, orig_path, meta_path)
 
     pattern = re.compile(
         r"\n?" + re.escape(HOOK_START) + r".*?" + re.escape(HOOK_END) + r"\n?",
@@ -492,8 +478,9 @@ def _read_orig_mode(meta_path: Path, orig_path: Path) -> int:
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if isinstance(meta.get("orig_mode"), int):
-                return int(meta["orig_mode"])
+            mode = meta.get("orig_mode") if isinstance(meta, dict) else None
+            if isinstance(mode, int) and not isinstance(mode, bool):
+                return int(mode)
         except (OSError, json.JSONDecodeError, ValueError):
             pass
     return stat.S_IMODE(orig_path.stat().st_mode)
@@ -539,6 +526,15 @@ def ensure_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     return {"exclude_path": str(exclude_path), "action": "added", "owned": True}
 
 
+def _save_or_prune_exclude_meta(meta_path: Path, meta: dict[str, Any], entry: str) -> None:
+    if entry in meta.get("entries", {}):
+        del meta["entries"][entry]
+        if meta["entries"]:
+            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        else:
+            meta_path.unlink(missing_ok=True)
+
+
 def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE_ENTRY) -> dict[str, Any]:
     """Remove RigLock's entry from ``info/exclude`` ONLY if RigLock created it."""
     root = Path(repo_root).resolve()
@@ -546,23 +542,12 @@ def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     meta_path = _exclude_meta_path(exclude_path)
     meta = _load_exclude_meta(meta_path)
     entry_meta = meta.get("entries", {}).get(entry)
+    _save_or_prune_exclude_meta(meta_path, meta, entry)
 
     if not exclude_path.is_file():
-        if entry in meta.get("entries", {}):
-            del meta["entries"][entry]
-            if meta["entries"]:
-                meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-            else:
-                meta_path.unlink(missing_ok=True)
         return {"exclude_path": str(exclude_path), "action": "not_present", "owned": False}
 
     owned = bool(entry_meta.get("owned", False)) if isinstance(entry_meta, dict) else False
-    if entry in meta.get("entries", {}):
-        del meta["entries"][entry]
-        if meta["entries"]:
-            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-        else:
-            meta_path.unlink(missing_ok=True)
 
     if not owned:
         return {"exclude_path": str(exclude_path), "action": "preserved_preexisting", "owned": False}
@@ -579,14 +564,11 @@ def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     return {"exclude_path": str(exclude_path), "action": "removed", "owned": True}
 
 
-@contextmanager  # CHANGED
-def _locked_git_owners(root: Path) -> Iterator[Path]:
-    common_dir = subprocess.check_output(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, encoding="utf-8"
-    ).strip()
-    registry = Path(common_dir) / "riglock-shared-owners.json"
-    # A stable lock file keeps concurrent installers and uninstallers serialized across worktrees.
-    with registry.with_suffix(".lock").open("a+b") as lock:
+@contextmanager
+def file_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an exclusive cross-platform advisory lock on lock_path."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
 
@@ -595,7 +577,18 @@ def _locked_git_owners(root: Path) -> Iterator[Path]:
         else:
             import fcntl
 
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager  # CHANGED
+def _locked_git_owners(root: Path) -> Iterator[Path]:
+    common_dir = subprocess.check_output(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, encoding="utf-8"
+    ).strip()
+    registry = Path(common_dir) / "riglock-shared-owners.json"
+    # A stable lock file keeps concurrent installers and uninstallers serialized across worktrees.
+    with file_lock(registry.with_suffix(".lock")):
         yield registry
 
 
@@ -629,8 +622,16 @@ def uninstall_git_resources(repo_root: Path | str) -> tuple[dict[str, Any], dict
 
 def _read_git_owners(registry: Path, root: Path) -> dict[str, list[str]]:
     if registry.exists():
-        return json.loads(registry.read_text(encoding="utf-8"))
-    # Read the v0.1 install state of each registered Git worktree on first use.
+        try:
+            data = json.loads(registry.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    k: v for k, v in data.items()
+                    if isinstance(k, str) and isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v)
+                }
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    # Read the v0.1 install state of each registered Git worktree on first use or corrupted registry recovery.
     output = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"], cwd=root, encoding="utf-8")
     owners: dict[str, list[str]] = {}
     for field in output.split("\0"):

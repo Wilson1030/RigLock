@@ -386,6 +386,14 @@ def _build_isolated_workspace(
         shutil.copytree(repo, ws, symlinks=True, ignore=IGNORED_COPY_PATTERNS)
 
 
+def _early_report(status: str, t0: float, *, baseline_passed: bool = False, kill_rate: float = 0.0, **extra: Any) -> dict[str, Any]:
+    return {
+        "status": status, "baseline_passed": baseline_passed, "mutants_tested": 0, "killed": 0,
+        "survived": 0, "timeouts": 0, "inconclusive": 0, "kill_rate": kill_rate,
+        "survivors": [], "inconclusive_mutants": [], "elapsed_ms": int((time.monotonic() - t0) * 1000), **extra,
+    }
+
+
 def run_mutation_probe(
     repo: Path,
     test_cmd: str,
@@ -408,29 +416,9 @@ def run_mutation_probe(
             diff_targets = _parse_git_diff_lines(repo, base)
             targets = {k: v for k, v in diff_targets.items()}
     except GitDiffError as exc:
-        return {
-            "status": "GIT_DIFF_FAILED",
-            "baseline_passed": False,
-            "error": str(exc),
-            "mutants_tested": 0,
-            "killed": 0,
-            "survived": 0,
-            "kill_rate": 0.0,
-            "survivors": [],
-            "elapsed_ms": int((time.monotonic() - t0) * 1000),
-        }
+        return _early_report("GIT_DIFF_FAILED", t0, error=str(exc))
     except TargetPathError as exc:
-        return {
-            "status": "INVALID_TARGET_PATH",
-            "baseline_passed": False,
-            "error": str(exc),
-            "mutants_tested": 0,
-            "killed": 0,
-            "survived": 0,
-            "kill_rate": 0.0,
-            "survivors": [],
-            "elapsed_ms": int((time.monotonic() - t0) * 1000),
-        }
+        return _early_report("INVALID_TARGET_PATH", t0, error=str(exc))
 
     all_mutants: list[Mutant] = []
     for rel_posix in sorted(targets.keys()):
@@ -445,42 +433,11 @@ def run_mutation_probe(
     with tempfile.TemporaryDirectory(prefix="ped_mut_") as td:
         ws = Path(td) / "repo"
         try:
-            _build_isolated_workspace(
-                repo,
-                ws,
-                fixtures=fixtures,
-                extra_targets=list(targets.keys()),
-            )
+            _build_isolated_workspace(repo, ws, fixtures=fixtures, extra_targets=list(targets.keys()))
         except WorkspaceIsolationError as exc:
-            return {
-                "status": "WORKSPACE_ISOLATION_FAILED",
-                "baseline_passed": False,
-                "error": str(exc),
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "timeouts": 0,
-                "inconclusive": 0,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "inconclusive_mutants": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("WORKSPACE_ISOLATION_FAILED", t0, error=str(exc))
         except TargetPathError as exc:
-            return {
-                "status": "INVALID_TARGET_PATH",
-                "baseline_passed": False,
-                "error": str(exc),
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "timeouts": 0,
-                "inconclusive": 0,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "inconclusive_mutants": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("INVALID_TARGET_PATH", t0, error=str(exc))
         ws_resolved = ws.resolve()
 
         # Verify containment of all selected mutant targets before running or writing.
@@ -488,77 +445,20 @@ def run_mutation_probe(
             for mutant in selected_mutants:
                 _assert_contained_write_target(ws_resolved, mutant.file)
         except WorkspaceIsolationError as exc:
-            return {
-                "status": "WORKSPACE_ISOLATION_FAILED",
-                "baseline_passed": False,
-                "error": str(exc),
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "timeouts": 0,
-                "inconclusive": 0,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "inconclusive_mutants": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("WORKSPACE_ISOLATION_FAILED", t0, error=str(exc))
         except TargetPathError as exc:
-            return {
-                "status": "SYMLINK_ESCAPE_BLOCKED",
-                "baseline_passed": False,
-                "error": str(exc),
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("SYMLINK_ESCAPE_BLOCKED", t0, error=str(exc))
 
         # 1. Baseline sanity check on unmutated isolated copy.
         base_rc, base_out, base_timed_out = _run_cmd(formatted_cmd, cwd=ws, timeout=timeout, shell=True)
         if base_timed_out:
-            return {
-                "status": "INCONCLUSIVE",
-                "baseline_passed": False,
-                "baseline_exit_code": base_rc,
-                "baseline_output": base_out,
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "timeouts": 1,
-                "inconclusive": 1,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "inconclusive_mutants": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("INCONCLUSIVE", t0, baseline_exit_code=base_rc, baseline_output=base_out, timeouts=1, inconclusive=1)
         if base_rc != 0:
-            return {
-                "status": "BASELINE_FAILED",
-                "baseline_passed": False,
-                "baseline_exit_code": base_rc,
-                "baseline_output": base_out,
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "kill_rate": 0.0,
-                "survivors": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("BASELINE_FAILED", t0, baseline_exit_code=base_rc, baseline_output=base_out)
 
         # 2. Explicit no-op if zero mutable operators exist in the targeted diff.
         if not selected_mutants:
-            return {
-                "status": "NO_MUTANTS_IN_DIFF",
-                "baseline_passed": True,
-                "mutants_tested": 0,
-                "killed": 0,
-                "survived": 0,
-                "kill_rate": 1.0,
-                "survivors": [],
-                "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            }
+            return _early_report("NO_MUTANTS_IN_DIFF", t0, baseline_passed=True, kill_rate=1.0)
 
         # 3. Apply and test each mutant one at a time, restoring immediately after.
         killed = 0

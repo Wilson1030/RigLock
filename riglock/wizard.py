@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib  # CHANGED
 import json
 import os
-import subprocess  # CHANGED
 import sys
-import tempfile  # CHANGED
 from pathlib import Path
 from typing import Any, Sequence
-from urllib.request import urlopen  # CHANGED
 
 from riglock import __version__
 from riglock.adapters import (
@@ -23,8 +19,7 @@ from riglock.adapters import (
 from riglock.detect import PROVIDER_BY_KEY, _sanitized_probe_env, detect_environment  # CHANGED
 from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
 from riglock.lifecycle import infer_install_context, run_doctor
-from riglock.models import DEFAULT_TTL_HOURS, add_catalog_arguments, startup_check  # CHANGED
-from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, solve_tiers
+from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, canonical_hash, solve_tiers
 
 THEMES = ("blue", "purple")
 PRESETS = ("auto", "dual", "single", "gate-only")
@@ -95,17 +90,8 @@ class ThemePalette:
         tc = _supports_truecolor()
 
         if not self.enabled:
-            self.reset = ""
-            self.bold = ""
-            self.dim = ""
-            self.accent = ""
-            self.accent_bg = ""
-            self.green = ""
-            self.yellow = ""
-            self.red = ""
-            self.gray = ""
-            self.rail = ""  # CHANGED
-            self.white = ""
+            for attr in ("reset", "bold", "dim", "accent", "accent_bg", "green", "yellow", "red", "gray", "rail", "white"):
+                setattr(self, attr, "")
             return
 
         self.reset = "\x1b[0m"
@@ -197,6 +183,11 @@ def _confirm_optional(prompt: str) -> bool:  # CHANGED
 
 
 def _install_bitelock() -> None:  # CHANGED
+    import hashlib
+    import subprocess
+    import tempfile
+    from urllib.request import urlopen
+
     base = "https://raw.githubusercontent.com/Wilson1030/bitelock/v0.2.1"
     if sys.platform == "win32":
         name, digest = "install.ps1", "4a794640bb05690e3af13c1fab476f4f1174355a229cdf1e5c69825fe2a28a7f"
@@ -219,6 +210,8 @@ def _install_bitelock() -> None:  # CHANGED
 
 
 def _star_riglock() -> None:  # CHANGED
+    import subprocess
+
     env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
     for repo in ("Wilson1030/riglock", "Wilson1030/bitelock"):
         try:
@@ -498,8 +491,7 @@ def existing_routing(target_dir: str, host: str | None, solved: dict) -> dict:  
         isolation_contract={**solved["isolation_contract"],
                             "cross_vendor_verification": bool(author and verifier and author != verifier)},
     )
-    payload = json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    result["deterministic_hash"] = hashlib.sha256(payload).hexdigest()
+    result["deterministic_hash"] = canonical_hash(result)
     return result
 
 
@@ -656,12 +648,8 @@ def run_wizard(
     ui = WizardUI(palette, interactive=interactive)
 
     defaults = resolve_wizard_defaults(
-        reconfigure=reconfigure,
-        preset=preset,
-        target_dir=target_dir,
-        host=host,
-        user_language=user_language,
-        cost_profile=cost_profile,
+        reconfigure=reconfigure, preset=preset, target_dir=target_dir,
+        host=host, user_language=user_language, cost_profile=cost_profile,
     )
     env_info = defaults["env"]
     detected_hosts = defaults["detected_hosts"]
@@ -675,7 +663,7 @@ def run_wizard(
     checked_manifests: set[Path] = set()
     model_options = catalog_options or argparse.Namespace(
         yes=assume_yes, dry_run=dry_run, json=json_output, no_color=no_color,
-        no_cache=False, offline=False, catalog=None, catalog_url=None, ttl_hours=DEFAULT_TTL_HOURS)
+        no_cache=False, offline=False, catalog=None, catalog_url=None, ttl_hours=24.0)
 
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
@@ -705,15 +693,12 @@ def run_wizard(
         elif step == 2:
             manifest = infer_install_context(target_root=selected_target, host=selected_host)["manifest_path"]  # CHANGED
             if manifest and manifest not in checked_manifests:
+                from riglock.models import startup_check
+
                 startup_check(manifest, model_options)
                 checked_manifests.add(manifest)
             if not json_output:
-                ui.step_start(
-                    2,
-                    5,
-                    "Local Environment & Subscription Scan",
-                    "100% local · zero telemetry · keys never read",
-                )
+                ui.step_start(2, 5, "Local Environment & Subscription Scan", "100% local · zero telemetry · keys never read")
                 git_ver = env_info["tools"]["git"].get("version") or "not found"
                 py_ver = env_info["python"].get("version")
                 ui.info(f"Python {py_ver} · Git: {git_ver}")
@@ -787,14 +772,9 @@ def run_wizard(
             else:
                 effective_install_hook = False
             install_res = apply_configuration(
-                host=selected_host,
-                target_dir=selected_target,
-                solved=solved,
-                user_language=selected_lang,
-                dry_run=dry_run,
-                preserve_manifest=preserve_manifest,  # CHANGED
-                force=force,
-                install_hook=effective_install_hook,
+                host=selected_host, target_dir=selected_target, solved=solved,
+                user_language=selected_lang, dry_run=dry_run,
+                preserve_manifest=preserve_manifest, force=force, install_hook=effective_install_hook,  # CHANGED
             )
             if not json_output:
                 if dry_run:
@@ -833,81 +813,40 @@ def run_wizard(
                 manifest_path=manifest_arg,
             )
             if not json_output:
+                glyphs = {"ok": ("✓", ui.p.green), "warn": ("●", ui.p.yellow)}
                 for chk in doctor_res["checks"]:
-                    st = chk["status"]
-                    if st == "ok":
-                        glyph = ui.p.paint("✓", ui.p.green)
-                    elif st == "warn":
-                        glyph = ui.p.paint("●", ui.p.yellow)
-                    else:
-                        glyph = ui.p.paint("●", ui.p.red)
-                    ui.info(f"{glyph} {chk['name']:<10} {chk['detail']}")
+                    sym, color = glyphs.get(chk["status"], ("●", ui.p.red))
+                    ui.info(f"{ui.p.paint(sym, color)} {chk['name']:<10} {chk['detail']}")
                 ui.step_done(f"Doctor status: {doctor_res['status']}")
                 if offer_extras and doctor_res["status"] != "fail":  # CHANGED
                     if _confirm_optional("Optional: Star Wilson1030/riglock (and BiteLock) on GitHub?"):
                         _star_riglock()
-                ui.outro(
-                    "RigLock is ready." if not dry_run else "RigLock dry-run finished.",
-                    [
-                        ("riglock check", "Run 0-token staged checks manually or in CI"),
-                        ("riglock demo", "Run isolated 0-token gate demo (violation -> block -> fix -> pass)"),
-                        ("riglock doctor", "Verify hooks, manifest, HMAC key, and spine health"),
-                        ("riglock reconfigure", "Re-run this wizard to update providers or host"),
-                    ],
-                )
+                ui.outro("RigLock is ready." if not dry_run else "RigLock dry-run finished.", [
+                    ("riglock check", "Run 0-token staged checks manually or in CI"),
+                    ("riglock demo", "Run isolated 0-token gate demo (violation -> block -> fix -> pass)"),
+                    ("riglock doctor", "Verify hooks, manifest, HMAC key, and spine health"),
+                    ("riglock reconfigure", "Re-run this wizard to update providers or host"),
+                ])
             step = 6
 
     return {
-        "status": "fail" if doctor_res.get("status") == "fail" else "ok",
-        "dry_run": dry_run,
-        "host": selected_host,
-        "target_dir": selected_target,
-        "user_language": selected_lang,
-        "providers": selected_providers,
-        "solved": solved,
-        "install": install_res,
-        "doctor": doctor_res,
+        "status": "fail" if doctor_res.get("status") == "fail" else "ok", "dry_run": dry_run,
+        "host": selected_host, "target_dir": selected_target, "user_language": selected_lang,
+        "providers": selected_providers, "solved": solved, "install": install_res, "doctor": doctor_res,
     }
 
 
 def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
     """Attach shared wizard CLI flags to an argparse parser."""
-    parser.add_argument("--theme", choices=THEMES, default="blue", help="UI accent theme (default: blue)")
-    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
-    parser.add_argument("--yes", "-y", action="store_true", help="Accept defaults non-interactively")
-    parser.add_argument("--preset", choices=PRESETS, default="auto", help="Provider preset for non-interactive runs")
-    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
-    parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
-    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
-    parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
-    parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
-    parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
-    hook_group = parser.add_mutually_exclusive_group()
-    hook_group.add_argument(
-        "--with-hook",
-        dest="install_hook",
-        action="store_true",
-        default=None,
-        help="Install opt-in pre-commit Git hook (chains existing hooks)",
-    )
-    hook_group.add_argument(
-        "--no-hook",
-        dest="install_hook",
-        action="store_false",
-        help="Skip Git hook installation (default; use 'riglock check' manually or in CI)",
-    )
-    parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
-    add_catalog_arguments(parser)  # CHANGED
+    from riglock.cli import add_wizard_arguments as _add_wizard_arguments
+
+    _add_wizard_arguments(parser)
 
 
 def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+    from riglock.cli import _configure_utf8_stdio
+
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="riglock-init", description="RigLock Interactive Setup Wizard")
     add_wizard_arguments(parser)
     args = parser.parse_args(argv)

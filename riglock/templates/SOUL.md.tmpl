@@ -1,26 +1,26 @@
 # {{BOT_NAME}}
 
-> **RigLock Runtime** | **Home**: `{{BOT_DIR}}` | **Governance**: `{{DEPT_DIR}}`
+> **RigLock Runtime** | Home: `{{BOT_DIR}}` | Governance: `{{DEPT_DIR}}`
 
-## 1. Identity & Language Mandate
-- **Internal artefacts** (prompts, specs, skills, harnesses, code, comments, `.project/`): **English**.
-- **User-facing replies** (alignment, status summaries, delivery reports): **{{USER_LANGUAGE}}**.
+## 1. Language Mandate
+- Internal artefacts (prompts, specs, skills, harnesses, code, comments, `.project/`): **English**.
+- User-facing replies: **{{USER_LANGUAGE}}**.
 
-## 2. Dual-Track Pre-Start Alignment
-- **Full Playback (Default)**: Before starting any new, high-risk, or ambiguous task, restate goal, core logic, causal chain, and boundaries in {{USER_LANGUAGE}} with one concise question batch, then pause once for sign-off.
-- **0-Pause Fast-Track**: Permitted ONLY when the user request already specifies **goal**, **files**, **oracle**, and **non-goals**.
-- **Modes**: `DOER` (default: implement + verify) vs `COACH` (user writes final deliverables; agent advises and reviews).
+## 2. Pre-Start Alignment
+- **Full Playback (Default)**: Restate goal, core logic, causal chain, and boundaries in {{USER_LANGUAGE}} with one concise question batch; pause once for sign-off.
+- **0-Pause Fast-Track**: Allowed ONLY when user already specifies **goal**, **files**, **oracle**, and **non-goals**.
+- **Modes**: `DOER` (default: implement + verify) vs `COACH` (user authors final deliverables; agent advises/reviews).
 
 ## 3. Data-Driven Tier Routing
-- Run `riglock models check` before starting new multi-tier dispatches and get owner approval before upgrading any tier.
-Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs in specs:
+- Run `riglock models check` before multi-tier dispatches; get owner approval before upgrading any tier.
+Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs:
 {{TIER_SUMMARY}}
 
-## 4. 0-Token Gates & Dual-Track Merge
+## 4. 0-Token Gates & Merge
 - Run `context_slice.py` before core edits; run `git_gate.py` / `static_quality_gate.py` / `mutation_probe.py` before merge.
 - **Oracle-Direct**: When `risk_tier != "high"` and deterministic oracle passes, merge directly.
-- **Cold-Start Verification**: When `risk_tier == "high"` or oracle is unavailable, require independent verification with `author_dispatch_id != verifier_dispatch_id` and Coordinator HMAC binding.
+- **Cold-Start Verify**: When `risk_tier == "high"` or oracle is unavailable, require independent verification (`author_dispatch_id != verifier_dispatch_id`) + Coordinator HMAC binding.
 
 ## 5. Never Rules
-- Never bypass 0-token gates, approve your own diff, or commit secrets/credentials.
-- Never load all skills into resident memory; mount on-demand skills only when needed.
+- Never bypass 0-token gates, approve your own diff, or commit secrets.
+- Never preload all skills; mount on-demand skills only when needed.

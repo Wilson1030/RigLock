@@ -28,17 +28,15 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Sequence
 
 if __package__ in (None, ""):  # CHANGED
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
 try:
-    from riglock.harnesses import mutation_probe, static_quality_gate
     from riglock.harnesses.run_check import compute_input_digest, sha256_text
 except ImportError:
-    import mutation_probe
-    import static_quality_gate
     from run_check import compute_input_digest, sha256_text
 
 DEPT = Path(__file__).resolve().parent.parent
@@ -533,11 +531,13 @@ def is_anti_gaming_test_file(path: str) -> bool:
     return any(glob_match(name, pat) for pat in ("*_test.*", "*.test.*", "*.spec.*", "test_*.py"))
 
 
-def check_anti_gaming(worktree: Path, diff_ref: tuple[str, ...] = ("main..HEAD",)) -> list[dict]:
+def check_anti_gaming(
+    worktree: Path, diff_ref: tuple[str, ...] = ("main..HEAD",), diff_text: str | None = None
+) -> list[dict]:
     """Block test skip/xfail markers and net assertion deletions in test files."""
     violations: list[dict] = []
     counts: dict[str, dict[str, int]] = {}
-    for op, new_file, old_file, line_no, content in iter_unified_diff_lines(worktree, diff_ref):
+    for op, new_file, old_file, line_no, content in iter_unified_diff_lines(worktree, diff_ref, diff_text=diff_text):
         file_path = new_file if op == "+" else (new_file or old_file)
         if not file_path or not is_anti_gaming_test_file(file_path):
             continue
@@ -1362,6 +1362,10 @@ def _prepare_gate_worktree(repo: Path, task: str, meta: dict) -> tuple[Path, str
 
 def _run_static_quality_check(worktree: Path, policy: dict, changed_files: list[str]) -> tuple[list[dict], dict]:
     """Run AST circular-import and boundary checks on changed Python files; explicit SKIP if none."""
+    try:
+        from riglock.harnesses import static_quality_gate
+    except ImportError:
+        import static_quality_gate
     changed_py = [normalize_posix_path(f) for f in changed_files if f.endswith(".py") and (worktree / f).is_file()]
     if not changed_py:
         return [], {"status": "SKIP", "reason": "no Python files changed"}
@@ -1430,6 +1434,10 @@ def _run_mutation_gate(
     venv = repo / ".venv" / "Scripts" / "python.exe"
     if venv.exists():
         py_test_cmd = py_test_cmd.replace("{PYTHON}", f'"{venv}"')
+    try:
+        from riglock.harnesses import mutation_probe
+    except ImportError:
+        import mutation_probe
     mut_timeout = min(60, max(5, int(float(getattr(a, "timeout", 60)))))
     mut_rep = mutation_probe.run_mutation_probe(
         repo=worktree,
@@ -1484,7 +1492,7 @@ def _run_static_gate_checks(
     groups = (
         ("allowed_paths", check_allowed_paths(decision["changed_files"], allowed_paths)),
         ("policy_self_protection", check_policy_self_protection(decision["changed_files"])),
-        ("anti_gaming", check_anti_gaming(worktree) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
+        ("anti_gaming", check_anti_gaming(worktree, diff_text=diff_text) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
     )
     simp_v, simp_w, simplicity_stats = check_ast_simplicity(
         worktree, policy, added_lines, decision["changed_files"], net_loc_added=max(0, loc_added - loc_deleted)
@@ -1699,20 +1707,15 @@ def remove_worktree(repo: Path, worktree: Path, task: str) -> None:
     git(repo, "worktree", "remove", "--force", str(worktree), check=False)
     last_exc: OSError | None = None
     if worktree.exists():
-        for delay in (0.3, 0.6, 1.2):
+        for delay in (0.3, 0.6, 1.2, 0.0):
             try:
                 shutil.rmtree(worktree)
                 last_exc = None
                 break
             except OSError as exc:
                 last_exc = exc
-                time.sleep(delay)
-        if worktree.exists():
-            try:
-                shutil.rmtree(worktree)
-                last_exc = None
-            except OSError as exc:
-                last_exc = exc
+                if delay:
+                    time.sleep(delay)
     if worktree.exists():
         detail = f" ({last_exc})" if last_exc else ""
         print(f"[WARN] worktree directory still exists after retries: {worktree}{detail}", file=sys.stderr)
@@ -1851,58 +1854,55 @@ def cmd_merge(a) -> int:
     p, meta = task_paths(repo, task), meta_task(repo, task)
     key = coordinator_hmac_key(repo, getattr(a, "hmac_key_file", ""))
     spawn = _verified_spawn(repo, task, meta, key)
+    def _fail_merge(rule: str, file_path: Path | str, msg: str, hint: str) -> None:
+        raise GateError(msg, [make_violation(rule, str(file_path), 0, msg, hint)])
+
     if not p["summary"].exists():
-        msg = "no gate_summary.json; run gate first"
-        raise GateError(msg, [make_violation("MISSING_GATE_SUMMARY", str(p["summary"]), 0, msg,
-                                             f"Run 'git_gate.py gate --repo <repo> --task {task}' before merging.")])
+        _fail_merge("MISSING_GATE_SUMMARY", p["summary"], "no gate_summary.json; run gate first",
+                    f"Run 'git_gate.py gate --repo <repo> --task {task}' before merging.")
     s = json.loads(p["summary"].read_text(encoding="utf-8"))
     worktree = Path(meta["worktree"])
     require_locks(repo)
     skipped_cmds = s.get("skipped_commands") or []
     if s.get("skip_commands") or (skipped_cmds and s.get("computed_mode") != "standard"):
-        msg = "gate summary recorded skipped_commands without standard mode; refusing merge"
-        raise GateError(msg, [make_violation("SKIP_COMMANDS_FORBIDDEN", str(p["summary"]), 0, msg,
-                                             "Re-run gate without skipped_commands or use standard mode with VERDICT.md.")])
+        _fail_merge("SKIP_COMMANDS_FORBIDDEN", p["summary"],
+                    "gate summary recorded skipped_commands without standard mode; refusing merge",
+                    "Re-run gate without skipped_commands or use standard mode with VERDICT.md.")
     if not s.get("all_passed"):
-        msg = "gate summary is not green"
-        raise GateError(msg, [make_violation("GATE_NOT_GREEN", str(p["summary"]), 0, msg,
-                                             "Fix failing checks and re-run gate until all_passed is true.")])
+        _fail_merge("GATE_NOT_GREEN", p["summary"], "gate summary is not green",
+                    "Fix failing checks and re-run gate until all_passed is true.")
     if not clean(repo):
-        msg = "main worktree is dirty; refusing to merge"
-        raise GateError(msg, [make_violation("MAIN_DIRTY", ".", 0, msg,
-                                             "Commit or clean uncommitted changes on main before merging.")])
+        _fail_merge("MAIN_DIRTY", ".", "main worktree is dirty; refusing to merge",
+                    "Commit or clean uncommitted changes on main before merging.")
     if (now := out(repo, "rev-parse", "main")) != s["main_sha"]:
-        msg = f"main moved since gate ({s['main_sha'][:12]} -> {now[:12]}); re-run gate"
-        raise GateError(msg, [make_violation("MAIN_MOVED", ".", 0, msg, "Re-run git_gate.py gate to rebase onto latest main.")])
+        _fail_merge("MAIN_MOVED", ".", f"main moved since gate ({s['main_sha'][:12]} -> {now[:12]}); re-run gate",
+                    "Re-run git_gate.py gate to rebase onto latest main.")
     if not worktree.exists():
-        msg = f"worktree missing: {worktree}"
-        raise GateError(msg, [make_violation("WORKTREE_MISSING", str(worktree), 0, msg,
-                                             "Ensure the task worktree exists before merging.")])
+        _fail_merge("WORKTREE_MISSING", worktree, f"worktree missing: {worktree}",
+                    "Ensure the task worktree exists before merging.")
     _fp, receipt = verify_receipt_state(worktree, p["receipt"], s.get("receipt_sha256"), repo=repo, task=task, key=key)
     if (receipt["task"], receipt["head"], receipt["main_sha"], receipt["computed_mode"], receipt["spawn_id"]) != (
         task, s["head_sha"], now, s["computed_mode"], spawn["spawn_id"]
     ):
         raise GateError("Authenticated receipt does not match the task, commit, base, or gate mode.")
     if not clean(worktree):
-        msg = "worktree dirty after gate; evidence no longer matches"
-        raise GateError(msg, [make_violation("WORKTREE_DIRTY", ".", 0, msg,
-                                             "Commit changes in the worktree and re-run gate.")])
+        _fail_merge("WORKTREE_DIRTY", ".", "worktree dirty after gate; evidence no longer matches",
+                    "Commit changes in the worktree and re-run gate.")
     if (now := out(worktree, "rev-parse", "HEAD")) != s["head_sha"]:
-        msg = f"HEAD moved since gate ({s['head_sha'][:12]} -> {now[:12]}); re-run gate"
-        raise GateError(msg, [make_violation("HEAD_MOVED", ".", 0, msg, "Re-run git_gate.py gate for the new HEAD commit.")])
+        _fail_merge("HEAD_MOVED", ".", f"HEAD moved since gate ({s['head_sha'][:12]} -> {now[:12]}); re-run gate",
+                    "Re-run git_gate.py gate for the new HEAD commit.")
     expected_cmds = [c["name"] for c in main_json(repo, VERIFY)["commands"]]
     evidence_files = s.get("evidence_files") or []
     if expected_cmds and not evidence_files:
-        msg = "no command evidence recorded; refusing 0-check merge"
-        raise GateError(msg, [make_violation("MISSING_EVIDENCE", str(p["summary"]), 0, msg,
-                                             "Re-run git_gate.py gate to generate command evidence.")])
+        _fail_merge("MISSING_EVIDENCE", p["summary"], "no command evidence recorded; refusing 0-check merge",
+                    "Re-run git_gate.py gate to generate command evidence.")
     actual_cmds = [item.get("name") for item in evidence_files]
     if len(actual_cmds) != len(expected_cmds) or set(actual_cmds) != set(expected_cmds):
         missing = sorted(set(expected_cmds) - set(actual_cmds))
         extra = sorted(set(actual_cmds) - set(expected_cmds))
-        msg = f"evidence commands mismatch: missing={missing}, extra={extra}"
-        raise GateError(msg, [make_violation("EVIDENCE_COMMANDS_MISMATCH", str(p["summary"]), 0, msg,
-                                             "Re-run git_gate.py gate to refresh evidence for current VERIFY_COMMANDS.json.")])
+        _fail_merge("EVIDENCE_COMMANDS_MISMATCH", p["summary"],
+                    f"evidence commands mismatch: missing={missing}, extra={extra}",
+                    "Re-run git_gate.py gate to refresh evidence for current VERIFY_COMMANDS.json.")
     skipped_reports: list[str] = []
     executed_map = {c["name"]: c for c in receipt["executed_commands"]}
     if len(executed_map) != len(expected_cmds) or set(executed_map) != set(expected_cmds):
@@ -1911,30 +1911,27 @@ def cmd_merge(a) -> int:
         ev = Path(item["path"])
         raw = ev.read_bytes() if ev.exists() else b""
         if not raw:
-            msg = f"evidence missing: {ev}"
-            raise GateError(msg, [make_violation("EVIDENCE_FILE_MISSING", str(ev), 0, msg, "Re-run git_gate.py gate.")])
+            _fail_merge("EVIDENCE_FILE_MISSING", ev, f"evidence missing: {ev}", "Re-run git_gate.py gate.")
         attestation = executed_map[item["name"]]
         if attestation["sha256"] != hashlib.sha256(raw).hexdigest():
-            msg = f"evidence {ev.name} sha256 does not match receipt executed_commands"
-            raise GateError(msg, [make_violation("RECEIPT_EVIDENCE_MISMATCH", str(ev), 0, msg, "Re-run git_gate.py gate.")])
+            _fail_merge("RECEIPT_EVIDENCE_MISMATCH", ev,
+                        f"evidence {ev.name} sha256 does not match receipt executed_commands", "Re-run git_gate.py gate.")
         rec = json.loads(raw)
         if rec.get("exit_code") != 0:
-            msg = f"evidence {ev.name} exit_code={rec.get('exit_code')}"
-            raise GateError(msg, [make_violation("EVIDENCE_NONZERO_EXIT", str(ev), 0, msg,
-                                                 "Fix the failing check and re-run git_gate.py gate.")])
+            _fail_merge("EVIDENCE_NONZERO_EXIT", ev, f"evidence {ev.name} exit_code={rec.get('exit_code')}",
+                        "Fix the failing check and re-run git_gate.py gate.")
         if rec.get("git_head_sha") != s["head_sha"]:
-            msg = f"evidence {ev.name} measured {rec.get('git_head_sha')}, not {s['head_sha']}"
-            raise GateError(msg, [make_violation("EVIDENCE_STALE_SHA", str(ev), 0, msg, "Re-run git_gate.py gate.")])
+            _fail_merge("EVIDENCE_STALE_SHA", ev, f"evidence {ev.name} measured {rec.get('git_head_sha')}, not {s['head_sha']}",
+                        "Re-run git_gate.py gate.")
         if rec.get("git_dirty") is not False:
-            msg = f"evidence {ev.name} measured a dirty worktree"
-            raise GateError(msg, [make_violation("EVIDENCE_DIRTY_WORKTREE", str(ev), 0, msg,
-                                                 "Commit changes and re-run git_gate.py gate.")])
+            _fail_merge("EVIDENCE_DIRTY_WORKTREE", ev, f"evidence {ev.name} measured a dirty worktree",
+                        "Commit changes and re-run git_gate.py gate.")
         if report_skipped(rec):
             skipped_reports.append(item.get("name", ev.name))
     if skipped_reports and s.get("computed_mode") != "standard":
-        msg = f"skipped command(s) {skipped_reports} require standard mode and VERDICT.md"
-        raise GateError(msg, [make_violation("SKIPPED_REQUIRES_STANDARD", str(p["summary"]), 0, msg,
-                                             "Re-run gate in standard mode and provide VERDICT.md.")])
+        _fail_merge("SKIPPED_REQUIRES_STANDARD", p["summary"],
+                    f"skipped command(s) {skipped_reports} require standard mode and VERDICT.md",
+                    "Re-run gate in standard mode and provide VERDICT.md.")
     main_policy = main_json(repo, POLICY)
     risk_tier = _resolve_risk_tier(
         repo, a, meta, main_policy, str(s.get("computed_mode", "standard")),
@@ -2034,39 +2031,36 @@ def cmd_promote(a) -> int:
     repo = Path(a.repo).resolve()
     policy_path = Path(a.policy).resolve() if a.policy else (repo / POLICY)
     fmt = getattr(a, "format", "text")
+    def _bad_rule(rule: str, msg: str, hint: str) -> None:
+        raise GateError(msg, [make_violation(rule, str(policy_path), 0, msg, hint)], exit_code=2)
+
     if not a.id.strip() or not a.glob.strip() or not a.regex or not a.reason.strip() or not a.fix_hint.strip():
-        msg = "--id, --glob, --regex, --reason, and --fix-hint must all be non-empty"
-        raise GateError(msg, [make_violation("INVALID_RULE", str(policy_path), 0, msg,
-                                             "Provide non-empty values for all rule promotion flags.")], exit_code=2)
+        _bad_rule("INVALID_RULE", "--id, --glob, --regex, --reason, and --fix-hint must all be non-empty",
+                  "Provide non-empty values for all rule promotion flags.")
     try:
         re.compile(a.regex)
     except re.error as exc:
-        msg = f"invalid --regex '{a.regex}': {exc}"
-        raise GateError(msg, [make_violation("INVALID_REGEX", str(policy_path), 0, msg,
-                                             "Fix the Python regular expression syntax in --regex.")], exit_code=2) from exc
+        raise GateError(f"invalid --regex '{a.regex}': {exc}", [
+            make_violation("INVALID_REGEX", str(policy_path), 0, f"invalid --regex '{a.regex}': {exc}",
+                           "Fix the Python regular expression syntax in --regex.")
+        ], exit_code=2) from exc
     if policy_path.exists():
         try:
             policy = json.loads(policy_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            msg = f"failed to parse policy JSON at {policy_path}: {exc}"
-            raise GateError(msg, [make_violation("POLICY_INVALID", str(policy_path), 0, msg,
-                                                 "Fix JSON syntax in the policy file before promoting rules.")],
-                            exit_code=2) from exc
+            raise GateError(f"failed to parse policy JSON at {policy_path}: {exc}", [
+                make_violation("POLICY_INVALID", str(policy_path), 0, f"failed to parse policy JSON at {policy_path}: {exc}",
+                               "Fix JSON syntax in the policy file before promoting rules.")
+            ], exit_code=2) from exc
         if not isinstance(policy, dict):
-            msg = f"policy file must contain a JSON object: {policy_path}"
-            raise GateError(msg, [make_violation("POLICY_INVALID", str(policy_path), 0, msg,
-                                                 "Make the policy file a JSON object.")], exit_code=2)
+            _bad_rule("POLICY_INVALID", f"policy file must contain a JSON object: {policy_path}", "Make the policy file a JSON object.")
     else:
         policy = {"custom_diff_rules": []}
     rules = policy.setdefault("custom_diff_rules", [])
     if not isinstance(rules, list):
-        msg = f"custom_diff_rules must be a list in {policy_path}"
-        raise GateError(msg, [make_violation("POLICY_INVALID", str(policy_path), 0, msg,
-                                             "Set custom_diff_rules to a list in RISK_POLICY.json.")], exit_code=2)
+        _bad_rule("POLICY_INVALID", f"custom_diff_rules must be a list in {policy_path}", "Set custom_diff_rules to a list in RISK_POLICY.json.")
     if any(isinstance(r, dict) and r.get("id") == a.id for r in rules):
-        msg = f"duplicate rule id '{a.id}' already exists in {policy_path}"
-        raise GateError(msg, [make_violation("DUPLICATE_RULE_ID", str(policy_path), 0, msg,
-                                             "Choose a unique --id for the promoted rule.")], exit_code=2)
+        _bad_rule("DUPLICATE_RULE_ID", f"duplicate rule id '{a.id}' already exists in {policy_path}", "Choose a unique --id for the promoted rule.")
     new_rule = {
         "id": a.id,
         "path_globs": [a.glob],
@@ -2113,13 +2107,38 @@ def cmd_pre_commit_check(a) -> int:
             staged_files.append(normalize_posix_path(row[-1]))
     staged_files = sorted(set(staged_files))
     policy_path = repo / POLICY
-    policy = json.loads(policy_path.read_text(encoding="utf-8")) if policy_path.exists() else {}
+    if policy_path.exists():
+        try:
+            policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GateError(
+                f"{POLICY} is invalid JSON: {exc}",
+                [make_violation("POLICY_INVALID", POLICY, getattr(exc, "lineno", 0),
+                                f"Invalid JSON in {POLICY}: {exc}", f"Fix JSON syntax errors in {POLICY}.")],
+            ) from exc
+        if not isinstance(policy, dict):
+            raise GateError(
+                f"{POLICY} must be a JSON object",
+                [make_violation("POLICY_INVALID", POLICY, 1, f"{POLICY} must be a JSON object.",
+                                f"Set root of {POLICY} to a JSON object.")],
+            )
+    else:
+        policy = {}
+
+    staged_cache: dict[str, str] = {}
 
     def _staged_loader(rel: str) -> str:
-        proc = git(repo, "show", f":{rel}", check=False)
+        norm = normalize_posix_path(rel)
+        if norm in staged_cache:
+            return staged_cache[norm]
+        proc = git(repo, "show", f":{norm}", check=False)
         if proc.returncode == 0:
-            return proc.stdout
-        return (repo / rel).read_text(encoding="utf-8", errors="replace")
+            content = proc.stdout
+        else:
+            disk_path = repo / norm
+            content = disk_path.read_text(encoding="utf-8", errors="replace") if disk_path.is_file() else ""
+        staged_cache[norm] = content
+        return content
 
     violations: list[dict] = []
     for f in staged_files:
@@ -2132,14 +2151,15 @@ def cmd_pre_commit_check(a) -> int:
                     f"Python syntax error: {exc.msg}",
                     f"Fix syntax error in '{f}' at line {exc.lineno or 1}.",
                 ))
-    added_lines = collect_added_lines(repo, ("--cached",))
-    violations.extend(check_anti_gaming(repo, ("--cached",)))
+    cached_diff = git(repo, "diff", "--unified=0", "--no-color", "--cached").stdout
+    added_lines = collect_added_lines(repo, ("--cached",), diff_text=cached_diff)
+    violations.extend(check_anti_gaming(repo, ("--cached",), diff_text=cached_diff))
     violations.extend(check_ast_anti_watering(repo, added_lines, staged_files, source_loader=_staged_loader))
     simp_v, _simp_w, _stats = check_ast_simplicity(
         repo, policy, added_lines, staged_files, source_loader=_staged_loader
     )
     violations.extend(simp_v)
-    violations.extend(check_custom_diff_rules(repo, policy, ("--cached",)))
+    violations.extend(check_custom_diff_rules(repo, policy, ("--cached",), diff_text=cached_diff))
     if violations:
         if fmt == "json":
             print(json.dumps({"status": "fail", "violations": violations}, separators=(",", ":"),
@@ -2172,7 +2192,7 @@ def cmd_audit_brief(a) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="PED v4.0 control-plane git gate (local-only).")
     ap.add_argument("--format", choices=["text", "json"], default=argparse.SUPPRESS,
                     help="Output format: text (default) or json.")
@@ -2231,7 +2251,7 @@ def main() -> int:
             p.add_argument("--telemetry", action="store_true", help="Opt in to writing local merge telemetry.")
             p.add_argument("--telemetry-file", default="", help="Override telemetry.jsonl path.")
         p.set_defaults(func=func)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     fmt = getattr(args, "format", "text")
     try:
         return args.func(args)

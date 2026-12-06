@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -13,22 +14,62 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.dont_write_bytecode = True
 
 from riglock import __version__
-from riglock.adapters import SUPPORTED_HOSTS, is_git_repo
-from riglock.detect import detect_environment
-from riglock.dispatch import DispatchError
-from riglock.harnesses import spine_adapter
-from riglock.harnesses.context_audit_monitor import add_audit_arguments, run_audit  # CHANGED
-from riglock.lifecycle import infer_install_context, run_demo, run_doctor, run_uninstall, run_upgrade
-from riglock.models import add_catalog_arguments, run_model_command, startup_check  # CHANGED
-from riglock.solver import COST_PROFILES, solve_tiers
-from riglock.wizard import (
-    PRESETS,
-    existing_routing,  # CHANGED
-    add_wizard_arguments,
-    apply_configuration,
-    resolve_wizard_defaults,
-    run_wizard,
-)
+
+SUPPORTED_HOSTS: tuple[str, ...] = ("orca", "claude-code", "codex", "cursor", "generic")
+COST_PROFILES = ("lean", "balanced", "full")
+PRESETS = ("auto", "dual", "single", "gate-only")
+THEMES = ("blue", "purple")
+DEFAULT_TTL_HOURS = 24.0
+
+
+def _ttl_hours(value: str) -> float:
+    hours = float(value)
+    if not math.isfinite(hours) or hours < 0:
+        raise argparse.ArgumentTypeError("Expected a nonnegative finite number.")
+    return hours
+
+
+def add_catalog_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--offline", action="store_true", help="Use local files only, without invoking provider discovery")
+    parser.add_argument("--catalog", help="Local provider model catalog (JSON)")
+    parser.add_argument("--catalog-url", help="Optional public catalog URL")
+    parser.add_argument("--no-cache", action="store_true", help="Fetch fresh listings without using or writing cache")
+    parser.add_argument("--ttl-hours", type=_ttl_hours, default=DEFAULT_TTL_HOURS, help="Cache lifetime in hours (default: 24)")
+
+
+def add_audit_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--repo", type=Path, default=Path("."), help="Target Git repository")
+    parser.add_argument("--json", action="store_true", help="Emit compact JSON when a threshold is crossed")
+    parser.add_argument("--baseline", type=Path, help="Local source LOC baseline JSON")
+    parser.add_argument("--write-baseline", type=Path, help="Save current source LOC as a baseline")
+    parser.add_argument("--telemetry", type=Path, help="Explicitly opt in to reading a local merge JSONL file")
+    parser.add_argument("--max-doc-bytes", type=int, default=45_000)
+    parser.add_argument("--max-single-doc-bytes", type=int, default=16_000)
+    parser.add_argument("--max-loc-growth", type=float, default=0.25, help="Allowed fractional LOC growth")
+    parser.add_argument("--max-strike-rate", type=float, default=0.35)
+    parser.add_argument("--max-latency-ms", type=float, default=60_000)
+    parser.add_argument("--max-tokens", type=int, default=50_000)
+
+
+def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
+    """Attach shared wizard CLI flags to an argparse parser."""
+    parser.add_argument("--theme", choices=THEMES, default="blue", help="UI accent theme (default: blue)")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+    parser.add_argument("--yes", "-y", action="store_true", help="Accept defaults non-interactively")
+    parser.add_argument("--preset", choices=PRESETS, default="auto", help="Provider preset for non-interactive runs")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
+    parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
+    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
+    parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
+    parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
+    hook_group = parser.add_mutually_exclusive_group()
+    hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=None,
+                            help="Install opt-in pre-commit Git hook (chains existing hooks)")
+    hook_group.add_argument("--no-hook", dest="install_hook", action="store_false",
+                            help="Skip Git hook installation (default; use 'riglock check' manually or in CI)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
+    add_catalog_arguments(parser)
 
 
 def _configure_utf8_stdio() -> None:
@@ -48,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_detect = sub.add_parser("detect", help="Detect local environment, CLIs, and API key presence")
     p_detect.add_argument("--cwd", default=None, help="Target workspace directory")
+    p_detect.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
 
     p_solve = sub.add_parser("solve", help="Run deterministic tier degradation solver")
     p_solve.add_argument("--providers", nargs="*", default=[], help="Confirmed provider names")
@@ -63,6 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_doctor.add_argument("--yes", "-y", action="store_true", help="Report updates without prompting")  # CHANGED
     p_doctor.add_argument("--dry-run", action="store_true", help="Report updates without prompting")  # CHANGED
     p_doctor.add_argument("--skip-model-check", action="store_true", help=argparse.SUPPRESS)  # CHANGED
+    p_doctor.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     add_catalog_arguments(p_doctor)  # CHANGED
 
     model_actions = sub.add_parser("models", help="Check for or approve tier model updates").add_subparsers(  # CHANGED
@@ -137,81 +180,91 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit_json(payload: object) -> int:
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "detect":
-        out = detect_environment(cwd=args.cwd)
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        from riglock.detect import detect_environment
+
+        return _emit_json(detect_environment(cwd=args.cwd))
 
     if args.command == "solve":
+        from riglock.solver import solve_tiers
+
         ext = False if args.disable_external_research else None
         out = solve_tiers(args.providers, cost_profile=args.cost_profile, enable_external_research=ext)
         if args.target_dir:  # CHANGED
+            from riglock.wizard import existing_routing
+
             out = existing_routing(args.target_dir, args.host, out)
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        return _emit_json(out)
 
     if args.command == "models":  # CHANGED
-        ctx = infer_install_context(target_root=args.target_dir, host=args.host, manifest_path=args.manifest)
-        return run_model_command(ctx["manifest_path"], args)
+        from riglock.models import run_model_command
+
+        if args.manifest:
+            manifest_path: Path | None = Path(args.manifest).expanduser().resolve()
+        else:
+            from riglock.lifecycle import infer_install_context
+
+            manifest_path = infer_install_context(target_root=args.target_dir, host=args.host)["manifest_path"]
+        return run_model_command(manifest_path, args)
 
     if args.command == "doctor":
-        repo_arg = args.repo
+        from riglock.adapters import is_git_repo
+        from riglock.lifecycle import infer_install_context, run_doctor
+
+        repo_arg = args.repo or (str(Path.cwd()) if is_git_repo(Path.cwd()) else None)
         manifest_arg = args.manifest
-        if repo_arg is None and is_git_repo(Path.cwd()):
-            repo_arg = str(Path.cwd())
         if manifest_arg is None:
             ctx = infer_install_context(repo_root=args.repo)  # CHANGED
             if ctx["manifest_path"] and Path(ctx["manifest_path"]).is_file():
                 manifest_arg = str(ctx["manifest_path"])
         if manifest_arg and not args.skip_model_check:  # CHANGED
+            from riglock.models import startup_check
+
             startup_check(Path(manifest_arg), args)
         out = run_doctor(repo_root=repo_arg, manifest_path=manifest_arg, key_file=args.hmac_key_file)
-        print(json.dumps(out, indent=2, ensure_ascii=False))
+        _emit_json(out)
         return 0 if out["status"] != "fail" else 1
 
     if args.command == "upgrade":
-        out = run_upgrade(
-            args.host,
-            args.target,
-            dept_dir=args.dept_dir,
-            manifest_path=args.manifest,
-            user_language=args.user_language,
-            force=args.force,
-        )
-        print(json.dumps(out, indent=2, ensure_ascii=False))
+        from riglock.lifecycle import run_upgrade
+
+        out = run_upgrade(args.host, args.target, dept_dir=args.dept_dir, manifest_path=args.manifest,
+                          user_language=args.user_language, force=args.force)
+        _emit_json(out)
         return 0 if out.get("status") != "error" else 1
 
     if args.command == "uninstall":
-        out = run_uninstall(
-            repo_root=args.repo,
-            host=args.host,
-            target_root=args.target,
-            dept_dir=args.dept_dir,
-        )
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        from riglock.lifecycle import run_uninstall
+
+        return _emit_json(run_uninstall(repo_root=args.repo, host=args.host, target_root=args.target, dept_dir=args.dept_dir))
 
     if args.command == "audit-check":  # CHANGED
+        from riglock.harnesses.context_audit_monitor import run_audit
+
         return run_audit(args)
 
     if args.command == "demo":
+        from riglock.lifecycle import run_demo
+
         out = run_demo()
-        print(json.dumps(out, indent=2, ensure_ascii=False))
+        _emit_json(out)
         return 0 if out["status"] == "pass" else 1
 
     if args.command in ("pre-commit", "check"):
+        from riglock.harnesses import spine_adapter
+
         repo_root = Path(args.repo).resolve()
-        res = spine_adapter.run_with_spine(
-            args.spine,
-            "pre-commit-check",
-            ["--repo", str(repo_root), "--format", args.format],
-            repo_root,
-        )
+        res = spine_adapter.run_with_spine(args.spine, "pre-commit-check", ["--repo", str(repo_root), "--format", args.format], repo_root)
         if res.get("stdout"):
             sys.stdout.write(res["stdout"])
         if res.get("stderr"):
@@ -219,56 +272,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(res.get("exit_code", 1))
 
     if args.command == "defaults":
-        out = resolve_wizard_defaults(
-            reconfigure=args.reconfigure,
-            preset=args.preset,
-            target_dir=args.target_dir,
-            host=args.host,
-            user_language=args.user_language,
-            cost_profile=args.cost_profile,
-        )
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        from riglock.wizard import resolve_wizard_defaults
+
+        return _emit_json(resolve_wizard_defaults(
+            reconfigure=args.reconfigure, preset=args.preset, target_dir=args.target_dir,
+            host=args.host, user_language=args.user_language, cost_profile=args.cost_profile,
+        ))
 
     if args.command in ("init", "reconfigure"):
+        from riglock.wizard import run_wizard
+
         out = run_wizard(
-            reconfigure=(args.command == "reconfigure"),
-            theme=args.theme,
-            no_color=args.no_color,
-            assume_yes=args.yes,
-            preset=args.preset,
-            dry_run=args.dry_run,
-            target_dir=args.target_dir,
-            host=args.host,
-            user_language=args.user_language,
-            cost_profile=args.cost_profile,
-            force=args.force,
-            install_hook=args.install_hook,
-            json_output=args.json,
-            catalog_options=args,  # CHANGED
+            reconfigure=(args.command == "reconfigure"), theme=args.theme, no_color=args.no_color,
+            assume_yes=args.yes, preset=args.preset, dry_run=args.dry_run, target_dir=args.target_dir,
+            host=args.host, user_language=args.user_language, cost_profile=args.cost_profile,
+            force=args.force, install_hook=args.install_hook, json_output=args.json, catalog_options=args,  # CHANGED
         )
         if args.json:
-            print(json.dumps(out, indent=2, ensure_ascii=False))
+            _emit_json(out)
         return 1 if out.get("status") == "fail" or out.get("doctor", {}).get("status") == "fail" else 0
 
     if args.command == "apply":
+        from riglock.dispatch import DispatchError
+        from riglock.solver import solve_tiers
+        from riglock.wizard import apply_configuration
+
         solved = json.loads(args.solved_json) if args.solved_json else solve_tiers(args.providers, cost_profile=args.cost_profile)
         try:
             out = apply_configuration(
-                host=args.host,
-                target_dir=args.target_dir,
-                solved=solved,
-                user_language=args.user_language,
-                dry_run=args.dry_run,
-                force=args.force,
-                install_hook=bool(args.install_hook),
+                host=args.host, target_dir=args.target_dir, solved=solved, user_language=args.user_language,
+                dry_run=args.dry_run, force=args.force, install_hook=bool(args.install_hook),
                 preserve_manifest=args.preserve_manifest,  # CHANGED
             )
         except DispatchError as exc:
             print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)}, indent=2, ensure_ascii=False), file=sys.stderr)
             return 1
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        return _emit_json(out)
 
     return 2
 

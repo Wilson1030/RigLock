@@ -23,7 +23,6 @@ import fnmatch
 import json
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -338,39 +337,21 @@ def run_toolchain_probe(
         exe = shutil.which(tool)
         if exe is None:
             is_req = tool in required_set
-            results.append(
-                {
-                    "tool": tool,
-                    "required": is_req,
-                    "status": "FAIL" if is_req else "SKIP",
-                    "exit_code": 1 if is_req else None,
-                    "reason": f"Tool {tool!r} not found on PATH",
-                    "stdout": "",
-                    "stderr": "",
-                }
-            )
+            results.append({
+                "tool": tool, "required": is_req, "status": "FAIL" if is_req else "SKIP",
+                "exit_code": 1 if is_req else None, "reason": f"Tool {tool!r} not found on PATH",
+                "stdout": "", "stderr": "",
+            })
             continue
 
         cmd = TOOL_DEFS.get(tool, {}).get("cmd", [tool])
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        results.append(
-            {
-                "tool": tool,
-                "required": tool in required_set,
-                "status": "PASS" if proc.returncode == 0 else "FAIL",
-                "exit_code": proc.returncode,
-                "reason": "" if proc.returncode == 0 else f"{tool} exited with code {proc.returncode}",
-                "stdout": proc.stdout[-4000:],
-                "stderr": proc.stderr[-4000:],
-            }
-        )
+        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        results.append({
+            "tool": tool, "required": tool in required_set,
+            "status": "PASS" if proc.returncode == 0 else "FAIL", "exit_code": proc.returncode,
+            "reason": "" if proc.returncode == 0 else f"{tool} exited with code {proc.returncode}",
+            "stdout": proc.stdout[-4000:], "stderr": proc.stderr[-4000:],
+        })
 
     return results
 

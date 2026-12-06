@@ -13,14 +13,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from http.client import HTTPException
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from riglock.detect import _sanitized_probe_env
 from riglock.solver import PROVIDER_CATALOG
@@ -139,12 +134,16 @@ def _probe(orca: str, agent: str) -> dict:
     return {agent: _safe_entries(_entries(raw, agent, agent))}
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def _fetch_catalog(url: str) -> dict:
+    import threading
+    from http.client import HTTPException
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+    class _NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
     result: dict = {}
 
     def fetch() -> None:
@@ -174,7 +173,12 @@ def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict:
     path = _state_dir() / f"{digest}.json"
     cached = _read_catalog(path)
     timestamp = cached.get("checked_at")
-    if isinstance(timestamp, (int, float)) and 0 <= time.time() - timestamp < options.ttl_hours * 3600:
+    if (
+        isinstance(timestamp, (int, float))
+        and not isinstance(timestamp, bool)
+        and math.isfinite(timestamp)
+        and 0 <= time.time() - timestamp < options.ttl_hours * 3600
+    ):
         return cached["data"] if isinstance(cached.get("data"), dict) else {}
     data = load()
     try:
@@ -231,6 +235,8 @@ def _local_catalogs(agents: list[str], options: argparse.Namespace) -> dict[str,
     command = os.environ.get("ORCA_CLI_COMMAND") or ("orca-ide" if sys.platform.startswith("linux") else "orca")
     executable = shutil.which(command)
     if executable:
+        from concurrent.futures import ThreadPoolExecutor
+
         with ThreadPoolExecutor(max_workers=min(len(agents), 8)) as pool:
             catalogs = pool.map(lambda agent: _cached_catalog(
                 f"local:v2:{executable}:{agent}", options, lambda: _probe(executable, agent)), agents)
@@ -281,19 +287,11 @@ def collect_updates(manifest: dict, options: argparse.Namespace) -> list[dict]:
 
 @contextmanager
 def _manifest_lock(path: Path):
+    from riglock.adapters import file_lock
+
     state = _state_dir()
-    state.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
-    with (state / f"{digest}.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with file_lock(state / f"{digest}.lock"):
         yield
 
 
@@ -314,19 +312,10 @@ def _apply(path: Path, updates: list[dict]) -> list[str]:
         return applied
 
 
-def _ttl_hours(value: str) -> float:
-    hours = float(value)
-    if not math.isfinite(hours) or hours < 0:
-        raise argparse.ArgumentTypeError("Expected a nonnegative finite number.")
-    return hours
-
-
 def add_catalog_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--offline", action="store_true", help="Use local files only, without invoking provider discovery")
-    parser.add_argument("--catalog", help="Local provider model catalog (JSON)")
-    parser.add_argument("--catalog-url", help="Optional public catalog URL")
-    parser.add_argument("--no-cache", action="store_true", help="Fetch fresh listings without using or writing cache")
-    parser.add_argument("--ttl-hours", type=_ttl_hours, default=DEFAULT_TTL_HOURS, help="Cache lifetime in hours (default: 24)")
+    from riglock.cli import add_catalog_arguments as _add_catalog_arguments
+
+    _add_catalog_arguments(parser)
 
 
 def _interactive(options: argparse.Namespace, stream) -> bool:

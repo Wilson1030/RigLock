@@ -82,12 +82,15 @@ def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> No
             raise DispatchError("UNSAFE_KEY_LOCATION", f"HMAC key must never live inside task evidence: {resolved_key}")
 
     if repo_root is not None:
+        raw_repo = Path(repo_root).expanduser().absolute()
         resolved_repo = Path(repo_root).expanduser().resolve()
-        if resolved_key == resolved_repo or resolved_key.is_relative_to(resolved_repo):
-            raise DispatchError(
-                "UNSAFE_KEY_LOCATION",
-                f"HMAC key must live outside repository working tree ({resolved_repo}): {resolved_key}",
-            )
+        for candidate in (raw_abs, resolved_key):
+            for repo_cand in (raw_repo, resolved_repo):
+                if candidate == repo_cand or candidate.is_relative_to(repo_cand):
+                    raise DispatchError(
+                        "UNSAFE_KEY_LOCATION",
+                        f"HMAC key must live outside repository working tree ({resolved_repo}): {resolved_key}",
+                    )
         if resolved_repo.exists():
             for git_arg in ("--git-dir", "--git-common-dir"):
                 proc = subprocess.run(
@@ -101,11 +104,12 @@ def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> No
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     gdir = Path(proc.stdout.strip()).resolve()
-                    if resolved_key == gdir or resolved_key.is_relative_to(gdir):
-                        raise DispatchError(
-                            "UNSAFE_KEY_LOCATION",
-                            f"HMAC key must live outside git directory ({gdir}): {resolved_key}",
-                        )
+                    for candidate in (raw_abs, resolved_key):
+                        if candidate == gdir or candidate.is_relative_to(gdir):
+                            raise DispatchError(
+                                "UNSAFE_KEY_LOCATION",
+                                f"HMAC key must live outside git directory ({gdir}): {resolved_key}",
+                            )
 
     enclosing = _is_inside_any_git_repo(resolved_key) or _is_inside_any_git_repo(raw_abs)
     if enclosing is not None:
@@ -306,15 +310,24 @@ def verify_authorization_binding(
     repo_root: Path | str | None = None,
 ) -> bool:
     """Verify both anti-self-approval and the Coordinator HMAC-SHA256 signature."""
-    author = str(binding.get("author_dispatch_id", "")).strip()
-    verifier = str(binding.get("verifier_dispatch_id", "")).strip()
-    if not author or not verifier or author == verifier:
+    if not isinstance(binding, dict):
+        return False
+    raw_author = binding.get("author_dispatch_id")
+    raw_verifier = binding.get("verifier_dispatch_id")
+    if not isinstance(raw_author, str) or not isinstance(raw_verifier, str):
+        return False
+    author = raw_author.strip()
+    verifier = raw_verifier.strip()
+    verdict = binding.get("verdict")
+    if not author or not verifier or author == verifier or verdict not in ("PASS", "FAIL"):
+        return False
+    if "approved" in binding and binding.get("approved") is not (verdict == "PASS"):
         return False
     payload = {
         "task_id": binding.get("task_id"),
         "author_dispatch_id": author,
         "verifier_dispatch_id": verifier,
         "commit_sha": binding.get("commit_sha"),
-        "verdict": binding.get("verdict"),
+        "verdict": verdict,
     }
     return verify_record(payload, str(binding.get("hmac", "")), key_file=key_file, repo_root=repo_root)

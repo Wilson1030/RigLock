@@ -393,7 +393,7 @@ def main() -> int:
 
     skipped_run = (exit_code == 0) and is_skip_output(lines)
     verdict_label = "SKIP" if skipped_run else ("PASS" if exit_code == 0 else "FAIL")
-    if ledger_path is not None and head_sha and not skipped_run:
+    if ledger_path is not None and head_sha:
         records = load_verify_ledger(ledger_path)
         records[assertion_id] = {
             "assertion_id": assertion_id,
@@ -403,19 +403,6 @@ def main() -> int:
             "result_sha": sha256_text(combined),
             "verdict": verdict_label,
             "skipped": skipped_run,
-            "duration_ms": duration_ms,
-        }
-        save_verify_ledger(ledger_path, records)
-    elif ledger_path is not None and head_sha and skipped_run:
-        records = load_verify_ledger(ledger_path)
-        records[assertion_id] = {
-            "assertion_id": assertion_id,
-            "cmd": cmd_label,
-            "head_sha": head_sha,
-            "input_digest": input_digest,
-            "result_sha": sha256_text(combined),
-            "verdict": "SKIP",
-            "skipped": True,
             "duration_ms": duration_ms,
         }
         save_verify_ledger(ledger_path, records)

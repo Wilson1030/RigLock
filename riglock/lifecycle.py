@@ -26,7 +26,6 @@ from riglock.adapters import (
 )
 from riglock.detect import detect_environment
 from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
-from riglock.harnesses import spine_adapter
 from riglock.solver import TIERS, solve_tiers
 
 
@@ -175,6 +174,8 @@ def run_doctor(
             None if git_ok else "Install Git and ensure `git` is on PATH.",
         )
     )
+
+    from riglock.harnesses import spine_adapter
 
     bitelock_bin = spine_adapter.detect_bitelock_binary()
     spine_backend = "python"  # CHANGED
@@ -361,50 +362,41 @@ def run_uninstall(
     if state and resolved_repo is not None and is_git_repo(root) and resolve_git_toplevel(root) == resolved_repo:  # CHANGED
         hook_result, exclude_result = uninstall_git_resources(resolved_repo)
 
+    def _unlink_owned(path: Path) -> None:
+        if path.is_file():
+            path.unlink()
+            removed_files.append(str(path))
+            _prune_empty_dirs(path.parent, root)
+
     if state:
         for raw in state.get("owned_files", []):
-            if not isinstance(raw, str):
-                continue
-            path = Path(raw)
-            if path.is_file():
-                path.unlink()
-                removed_files.append(str(path))
-                _prune_empty_dirs(path.parent, root)
+            if isinstance(raw, str):
+                _unlink_owned(Path(raw))
         for raw_p in state.get("preserved_user_files", []):
             if isinstance(raw_p, str) and Path(raw_p).exists():
                 preserved_files.append(raw_p)
-        if state_path and state_path.is_file():
-            state_path.unlink()
-            removed_files.append(str(state_path))
-            _prune_empty_dirs(state_path.parent, root)
+        if state_path:
+            _unlink_owned(state_path)
     elif resolved_host and (target_root is not None or state_path is not None or (effective_dept and effective_dept.is_dir())):
         skill_names = _riglock_skill_names()
-        candidates: list[Path] = []
         eff_dept = effective_dept or (root / "dept" if resolved_host == "orca" else root / ".riglock")
-        if resolved_host == "orca":
-            candidates.extend([root / "SOUL.md", eff_dept / "CHARTER.md"])
-            for s in skill_names:
-                candidates.append(eff_dept / "skills" / s / "SKILL.md")
-        elif resolved_host == "claude-code":
-            candidates.append(root / "CLAUDE.md")
-            for s in skill_names:
-                candidates.append(root / ".claude" / "skills" / s / "SKILL.md")
-        elif resolved_host == "codex":
-            candidates.append(root / "AGENTS.md")
-            for s in skill_names:
-                candidates.append(root / ".agents" / "skills" / s / "SKILL.md")
-        elif resolved_host == "cursor":
-            candidates.append(root / ".cursor" / "rules" / "riglock.mdc")
-        elif resolved_host == "generic":
-            candidates.append(root / "AGENTS.md")
+        host_files = {
+            "orca": ([root / "SOUL.md", eff_dept / "CHARTER.md"], eff_dept / "skills"),
+            "claude-code": ([root / "CLAUDE.md"], root / ".claude" / "skills"),
+            "codex": ([root / "AGENTS.md"], root / ".agents" / "skills"),
+            "cursor": ([root / ".cursor" / "rules" / "riglock.mdc"], None),
+            "generic": ([root / "AGENTS.md"], None),
+        }
+        base_files, skills_root = host_files.get(resolved_host, ([], None))
+        candidates = list(base_files)
+        if skills_root is not None:
+            candidates.extend(skills_root / s / "SKILL.md" for s in skill_names)
 
         for path in candidates:
             if not path.is_file():
                 continue
             if _looks_like_riglock_file(path):
-                path.unlink()
-                removed_files.append(str(path))
-                _prune_empty_dirs(path.parent, root)
+                _unlink_owned(path)
             else:
                 preserved_files.append(str(path))
 
@@ -464,16 +456,20 @@ def run_demo() -> dict[str, Any]:
             "RIGLOCK_WORKTREE_ROOT": str(Path(tmp) / "wt"),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        blocked = subprocess.run(
-            [sys.executable, "-B", str(gate_script), "pre-commit-check", "--repo", str(repo), "--format", "json"],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env_vars,
-            check=False,
-        )
+
+        def _run_pre_commit() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(gate_script), "pre-commit-check", "--repo", str(repo), "--format", "json"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env_vars,
+                check=False,
+            )
+
+        blocked = _run_pre_commit()
         steps.append({
             "step": "violating_gate_check",
             "exit_code": blocked.returncode,
@@ -489,16 +485,7 @@ def run_demo() -> dict[str, Any]:
         app_file.write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
         _git_cmd(repo, "add", "app.py")
 
-        passed = subprocess.run(
-            [sys.executable, "-B", str(gate_script), "pre-commit-check", "--repo", str(repo), "--format", "json"],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env_vars,
-            check=False,
-        )
+        passed = _run_pre_commit()
         steps.append({
             "step": "strike_1_fix_gate_check",
             "exit_code": passed.returncode,

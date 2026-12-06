@@ -7,7 +7,9 @@ import platform
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -105,9 +107,62 @@ def _candidate_cli_paths(name: str) -> list[Path]:
     return candidates
 
 
+_PATH_SCAN_CACHE: ContextVar[list[dict[str, str]] | None] = ContextVar("_PATH_SCAN_CACHE", default=None)
+
+
+def _scan_path_dirs() -> list[dict[str, str]]:
+    """Scan PATH directories once using os.scandir to avoid repeated stat() storms."""
+    indexed: list[dict[str, str]] = []
+    seen: set[str] = set()
+    is_win = sys.platform == "win32"
+    for raw_dir in filter(None, os.environ.get("PATH", "").split(os.pathsep)):
+        norm_dir = os.path.normcase(raw_dir) if is_win else raw_dir
+        if norm_dir in seen:
+            continue
+        seen.add(norm_dir)
+        entries: dict[str, str] = {}
+        try:
+            with os.scandir(raw_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file():
+                            entries.setdefault(entry.name.lower() if is_win else entry.name, entry.path)
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+        if entries:
+            indexed.append(entries)
+    return indexed
+
+
+@contextmanager
+def _path_scan_cache() -> Iterator[None]:
+    if _PATH_SCAN_CACHE.get() is not None:
+        yield
+        return
+    token = _PATH_SCAN_CACHE.set(_scan_path_dirs())
+    try:
+        yield
+    finally:
+        _PATH_SCAN_CACHE.reset(token)
+
+
+def _which_fast(name: str) -> str | None:
+    indexed = _PATH_SCAN_CACHE.get()
+    if indexed is None or os.sep in name or (os.altsep and os.altsep in name):
+        return shutil.which(name)
+    if sys.platform == "win32":
+        pathext = tuple(ext.lower() for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext)
+        low = name.lower()
+        cands = (low,) if os.path.splitext(low)[1] in pathext else tuple(f"{low}{e}" for e in pathext)
+        return next((hit for entries in indexed for c in cands if (hit := entries.get(c))), None)
+    return next((hit for entries in indexed if (hit := entries.get(name)) and os.access(hit, os.X_OK)), None)
+
+
 def _find_cli(name: str) -> str | None:
-    """Locate a CLI via shutil.which or safe fallback candidate paths."""
-    found = shutil.which(name)
+    """Locate a CLI via shutil.which (or scoped PATH index) and safe fallback candidate paths."""
+    found = _which_fast(name)
     if found:
         return str(Path(found))
     for candidate in _candidate_cli_paths(name):
@@ -140,9 +195,10 @@ def detect_api_keys(env: Mapping[str, str] | None = None) -> dict[str, bool]:
 def detect_clis() -> dict[str, dict[str, Any]]:
     """Detect supported host platforms and agent CLIs."""
     results: dict[str, dict[str, Any]] = {}
-    for name in AGENT_CLIS:
-        path = _find_cli(name)
-        results[name] = {"available": bool(path), "path": path}
+    with _path_scan_cache():
+        for name in AGENT_CLIS:
+            path = _find_cli(name)
+            results[name] = {"available": bool(path), "path": path}
     return results
 
 
@@ -167,13 +223,14 @@ def detect_environment(
 ) -> dict[str, Any]:
     """Return a structured, secret-free JSON snapshot of the local environment."""
     target_cwd = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-    bitelock_path = _find_cli("bitelock")  # CHANGED: Locate without running wrappers that can download a binary.
-    tools = {
-        "git": _probe_tool("git"),
-        "node": _probe_tool("node"),
-        "bitelock": {"available": bool(bitelock_path), "path": bitelock_path, "version": None},  # CHANGED
-    }
-    clis = detect_clis()
+    with _path_scan_cache():
+        bitelock_path = _find_cli("bitelock")  # CHANGED: Locate without running wrappers that can download a binary.
+        tools = {
+            "git": _probe_tool("git"),
+            "node": _probe_tool("node"),
+            "bitelock": {"available": bool(bitelock_path), "path": bitelock_path, "version": None},  # CHANGED
+        }
+        clis = detect_clis()
     api_keys = detect_api_keys(env=env)
     hosts = detect_hosts(clis, cwd=target_cwd)
     inferred_providers = [

@@ -1,40 +1,30 @@
 # RigLock Engineering Charter
 
-> **Version**: 0.1.0 | **Orchestrator**: `{{BOT_NAME}}` | **Governance Root**: `{{DEPT_DIR}}` | **Manifest**: `{{MANIFEST_FILE}}`
+> Version: 0.1.0 | Orchestrator: `{{BOT_NAME}}` | Governance: `{{DEPT_DIR}}` | Manifest: `{{MANIFEST_FILE}}`
 
-Single source of truth for RigLock engineering rules. Project-specific facts live exclusively in each repository's `.project/` directory.
+Single source of truth for RigLock rules. Repo-specific facts live exclusively in `.project/`.
 
----
+## 1. 3-Layer Architecture
+- **0-Token Spine**: Local harnesses (`git_gate.py`, `run_check.py`, `context_slice.py`, `static_quality_gate.py`, `mutation_probe.py`, `artifact_checks.py`, `spine_adapter.py`) + optional `bitelock`.
+- **Top Layer (`SOUL.md` / `AGENTS.md` / `CLAUDE.md`)**: Identity, language mandate, tier contract, Never rules (`<= 50` lines).
+- **Middle Layer (`CHARTER.md`, `harnesses/`)**: Operating procedures, gates, artifact contracts, pipeline rules.
+- **Skills (`skills/`)**: Zero-resident-tax; mount on demand only.
 
-## 1. Inverted Pyramid (3-Layer Architecture)
-- **0-Token Spine**: Deterministic local harnesses (`git_gate.py`, `run_check.py`, `context_slice.py`, `static_quality_gate.py`, `mutation_probe.py`, `artifact_checks.py`, `spine_adapter.py`) + optional native `bitelock` acceleration.
-- **Top Layer (`SOUL.md` / `AGENTS.md` / `CLAUDE.md`)**: Concise identity, language mandate, tier contract, and Never rules (`<= 50` lines).
-- **Middle Layer (`CHARTER.md`, `harnesses/`)**: Full operating procedures, deterministic gates, artifact contracts, and pipeline rules.
-- **Zero-Resident-Tax Skills (`skills/`)**: On-demand skills mounted only when needed for a task.
-
----
-
-## 2. Language Mandate & Execution Modes
-- **Internal artefacts**: Code, comments, templates, tests, specs, and `.project/` files MUST be **English**.
-- **User-facing replies**: Chat responses, alignment summaries, and delivery reports MUST be **{{USER_LANGUAGE}}** (unless overridden by the user).
-- **`DOER` (default) vs `COACH`**: In `DOER`, workers implement, test, and verify deliverables. In `COACH`, the user authors all final submitted code/prose; agents provide plans, explanations, and reviews only.
-
----
+## 2. Language & Execution Modes
+- **Internal artefacts**: Code, comments, templates, tests, specs, `.project/` MUST be **English**.
+- **User-facing replies**: Chat, alignment, delivery reports MUST be **{{USER_LANGUAGE}}** (unless user overrides).
+- **`DOER` vs `COACH`**: `DOER` (default) implements and verifies; `COACH` leaves all final code/prose authorship to the user.
 
 ## 3. Model Routing & Bounded Reuse
-- Run `riglock models check` before starting new multi-tier dispatches and get owner approval before upgrading any tier.
-- Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs in specs.
-- A single worker handles one coherent subtask in bounded steps and at most 1 Strike-1 self-heal round before escalating.
+- Run `riglock models check` before multi-tier dispatches; get owner approval before upgrading any tier.
+- Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs.
+- One worker handles one coherent subtask in bounded steps, with max 1 Strike-1 self-heal round before escalating.
 
----
+## 4. Surgical Context & Prompt Ordering
+- Validate `.project/FEATURE_MAP.json` via `context_slice.py --repo <dir> --validate-map`.
+- Order worker prompts strictly: (1) Static Rules, (2) Context Slice, (3) Dynamic Task, Boundary Contract & Violations.
 
-## 4. Surgical Context & Static-Prefix Ordering
-- Use `context_slice.py --repo <dir> --validate-map` to validate `.project/FEATURE_MAP.json`.
-- Order worker prompts strictly as: (1) Static Rules, (2) Context Slice, (3) Dynamic Task, Boundary Contract & Violations.
-
----
-
-## 5. 0-Token Gates & Anti-Self-Approval Merge
-- **No Paper-Repair**: On gate failure, if no real file/HEAD change occurs, emit `SELF_HEAL_STRIKE_1.json` and stop for repair.
-- **Anti-Self-Approval**: Any `PASS` verdict where `author_dispatch_id == verifier_dispatch_id` is rejected (`VERDICT_SELF_APPROVAL`).
-- **Coordinator HMAC Key**: Stored outside repositories under `~/.riglock_secrets/coordinator_hmac.key` (or `RIGLOCK_HMAC_KEY_FILE`).
+## 5. 0-Token Gates & Anti-Self-Approval
+- **No Paper-Repair**: On gate failure with no real file/HEAD change, emit `SELF_HEAL_STRIKE_1.json` and stop for repair.
+- **Anti-Self-Approval**: `PASS` with `author_dispatch_id == verifier_dispatch_id` is rejected (`VERDICT_SELF_APPROVAL`).
+- **Coordinator HMAC Key**: Stored outside repos at `~/.riglock_secrets/coordinator_hmac.key` (or `RIGLOCK_HMAC_KEY_FILE`).

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from datetime import datetime, timezone  # CHANGED: Compare parsed UTC timestamps.
 from pathlib import Path
 from typing import Any

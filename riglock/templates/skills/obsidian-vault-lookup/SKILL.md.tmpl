@@ -1,21 +1,19 @@
 ---
 name: obsidian-vault-lookup
-description: >-
-  Safely read or cite notes from local knowledge vaults listed in `VAULTS.md`.
-  Never modify primary source or personal note directories.
+description: Read or cite notes from vaults in `VAULTS.md` without modifying primary source or personal note directories.
 ---
 
 # Obsidian Vault Lookup
 
 ## Steps
-1. Read `{{DEPT_DIR}}/VAULTS.md` to locate the target vault path.
-2. Read the target vault's root `AGENTS.md` (if present) before touching any file inside.
-3. Follow the 3-layer authority priority:
+1. Read `{{DEPT_DIR}}/VAULTS.md` to locate the vault path.
+2. Read the vault's root `AGENTS.md` (if present) first.
+3. Follow the 3-layer authority order:
    - `00-Source/` (primary source, read-only)
    - `10-Wiki/` (verified concept notes)
-   - `20-Notes/` (personal notes; read only when relevant, never modify)
-4. Cite exact file path and heading/page marker when returning facts. If a topic is absent from the vault, state explicitly that the vault does not cover it.
+   - `20-Notes/` (personal notes; read only if relevant, never modify)
+4. Cite exact file path and heading/page marker; state explicitly if absent from vault.
 
 ## Gotchas
-- Never copy whole vault files into a worker prompt; extract only the exact relevant section or pass file paths for targeted reading.
-- Never silently mix general model knowledge with vault-sourced facts; label external knowledge explicitly.
+- Never paste whole vault files into worker prompts; extract only relevant sections or pass paths.
+- Label external model knowledge explicitly; never mix silently with vault facts.

@@ -1,25 +1,21 @@
 ---
 name: interrogate
-description: Adversarial review for high-risk code, designs, or plans. Tries to break the change; only findings proven by an actual command run survive. Report findings only—never apply fixes.
+description: Adversarial review for high-risk code, designs, or plans. Only run-proven findings survive; report only, never apply fixes.
 ---
 
 # Interrogate (Adversarial Run-Proven Review)
 
-Adversaries try to break a change or a design. A finding survives **only** when a real run proves it. Report the findings; do **not** apply fixes.
+Try to break the target against its stated intent; report findings only, never apply fixes.
 
 ## 1. Frame
-- Define the exact scope (user-specified target, Git branch diff from merge-base through working tree, or Changed Files list).
-- Restate the real intent in your own words from the PRD, prompt, commits, or spec.
+Define exact scope (target, branch diff from merge-base, or Changed Files) and restate intent from PRD, prompt, commits, or spec.
 
 ## 2. Adversarial Break
-- Try to break the change or design against its stated intent by running failing tests, edge-case repro scripts, or boundary probes against the real code.
-- Keep temporary repro scripts isolated (or clean them up after recording outputs) and never modify production files.
-- **Hard Filter**: Exclude style nits, naming opinions, or unproven claims.
-- For each candidate finding, record: Title, Exact command executed, Actual printed output, Expected output.
+- Run failing tests, edge-case repros, or boundary probes against the real code.
+- Keep repro scripts isolated (or clean them up); never modify production files.
+- **Hard Filter**: Drop style nits, naming opinions, and unproven claims.
+- Record per candidate: Title, Exact command, Actual output, Expected output.
 
-## 3. Verify & Deduplicate
-- Re-run each candidate finding's command to confirm reproducibility.
-- Keep a finding **only** when actual output demonstrates failure AND violates stated intent.
-
-## 4. Output Format
-Write the report using 3 sections: **Intent**, **Verified Findings** (or `No verified findings.`), and **Dropped**.
+## 3. Verify & Output
+Re-run each candidate command to confirm reproducibility; keep **only** findings whose actual output proves failure against stated intent.
+Format with 3 sections: **Intent**, **Verified Findings** (or `No verified findings.`), and **Dropped**.

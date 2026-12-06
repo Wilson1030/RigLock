@@ -102,17 +102,9 @@ def _add(recommendations: list, metric: str, observed: float, limit: float, skil
 
 
 def add_audit_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--repo", type=Path, default=Path("."), help="Target Git repository")
-    parser.add_argument("--json", action="store_true", help="Emit compact JSON when a threshold is crossed")
-    parser.add_argument("--baseline", type=Path, help="Local source LOC baseline JSON")
-    parser.add_argument("--write-baseline", type=Path, help="Save current source LOC as a baseline")
-    parser.add_argument("--telemetry", type=Path, help="Explicitly opt in to reading a local merge JSONL file")
-    parser.add_argument("--max-doc-bytes", type=int, default=45_000)
-    parser.add_argument("--max-single-doc-bytes", type=int, default=16_000)
-    parser.add_argument("--max-loc-growth", type=float, default=0.25, help="Allowed fractional LOC growth")
-    parser.add_argument("--max-strike-rate", type=float, default=0.35)
-    parser.add_argument("--max-latency-ms", type=float, default=60_000)
-    parser.add_argument("--max-tokens", type=int, default=50_000)
+    from riglock.cli import add_audit_arguments as _add_audit_arguments
+
+    _add_audit_arguments(parser)
 
 
 def run_audit(args: argparse.Namespace) -> int:
