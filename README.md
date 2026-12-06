@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh 
 On Windows (PowerShell 5.1+ or 7+):
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/riglock/main/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.ps1 | Out-String | iex"
 ```
 
 Run `riglock init --yes --dry-run` (or `python3 -B init.py --yes --dry-run`) to preview changes before writing any files. See [docs/INSTALL.md](docs/INSTALL.md) for Windows, macOS, Linux, Husky coexistence, and upgrade instructions.

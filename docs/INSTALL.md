@@ -7,7 +7,7 @@ RigLock requires **Python 3.10+** and **Git**. Node.js 18+ is optional: when pre
 Run the one-line installer in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/riglock/main/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.ps1 | Out-String | iex"
 ```
 
 What it does:

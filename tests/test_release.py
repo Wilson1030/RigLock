@@ -114,6 +114,26 @@ class TestReleaseBuilder(unittest.TestCase):
             subprocess.run([ps_bin, "-NoProfile", "-Command", install_owned], capture_output=True,
                            encoding="utf-8", errors="replace", check=True)
 
+    def test_install_ps1_pure_ascii_and_no_block_comment_header(self) -> None:
+        raw_bytes = (REPO_ROOT / "install.ps1").read_bytes()
+        text = raw_bytes.decode("ascii")
+        self.assertNotIn("<#", text, "install.ps1 should avoid <# ... #> block comments for PS 5.1 iex compatibility")
+        self.assertFalse(text.startswith("#!"), "install.ps1 should not start with a Unix shebang")
+        for ps_name in ("powershell", "pwsh"):
+            ps_bin = shutil.which(ps_name)
+            if not ps_bin:
+                continue
+            script_path = str((REPO_ROOT / "install.ps1").resolve()).replace("'", "''")
+            cmd = (
+                f"$s = Get-Content -Raw '{script_path}' | Out-String; "
+                "$err = $null; $tok = $null; "
+                "[void][System.Management.Automation.Language.Parser]::ParseInput($s, [ref]$tok, [ref]$err); "
+                "if ($err.Count -gt 0) { $err | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+            )
+            proc = subprocess.run([ps_bin, "-NoProfile", "-Command", cmd], capture_output=True,
+                                  encoding="utf-8", errors="replace", check=False)
+            self.assertEqual(proc.returncode, 0, f"{ps_name} parse failed: {proc.stderr}\n{proc.stdout}")
+
     def test_install_sh_safe_staging_refuses_non_riglock_destination(self) -> None:  # CHANGED
         sh_bin = shutil.which("sh")
         if not sh_bin and os.name == "nt":

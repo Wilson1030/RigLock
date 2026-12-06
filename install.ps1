@@ -1,13 +1,13 @@
-#!/usr/bin/env pwsh
-<#
-.SYNOPSIS
-  RigLock installer for Windows (PowerShell 5.1+ / PowerShell 7+).
-  Works both inside an extracted Release archive and as a one-line remote installer.
-#>
+# RigLock installer for Windows (PowerShell 5.1+ / PowerShell 7+).
+# Works both inside an extracted Release archive and as a one-line remote installer.
 $ErrorActionPreference = "Stop"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+}
 
 $RigLockVersion = if ($env:RIGLOCK_VERSION) { $env:RIGLOCK_VERSION } else { "v0.1.0" }
-$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { "https://github.com/Wilson1030/riglock" }
+$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { "https://github.com/Wilson1030/RigLock" }
 $InstallDir = if ($env:RIGLOCK_INSTALL_DIR) { $env:RIGLOCK_INSTALL_DIR } else { Join-Path $HOME ".riglock\app" }
 
 function Find-Python {
