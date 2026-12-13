@@ -233,9 +233,29 @@ class TestLifecycle(unittest.TestCase):
                     subprocess.run(["git", "add", "b.py"], cwd=str(wt2), check=True)
                     subprocess.run(["git", "commit", "-m", "feat: b"], cwd=str(wt2), check=True, capture_output=True)
                     _run_gate("gate", "--repo", str(repo), "--task", "t2", "--requested-mode", "fast", "--hmac-key-file", str(key_file))
-                    _run_gate("merge", "--repo", str(repo), "--task", "t2", "--hmac-key-file", str(key_file), "--telemetry", "--telemetry-file", str(telemetry_file))
-                    self.assertTrue(telemetry_file.is_file())
-                    self.assertEqual(len(telemetry_file.read_text(encoding="utf-8").splitlines()), 1)
+                    # // CHANGED: a clean branch at the same commit is still the wrong destination.
+                    merge_args = ("merge", "--repo", str(repo), "--task", "t2", "--hmac-key-file", str(key_file))
+                    subprocess.run(["git", "switch", "-qc", "other"], cwd=repo, check=True)
+                    with self.assertRaises(subprocess.CalledProcessError) as failed:
+                        _run_gate(*merge_args)
+                    self.assertIn("verified main branch", failed.exception.stdout + failed.exception.stderr)
+                    subprocess.run(["git", "switch", "-q", "main"], cwd=repo, check=True)
+                    log = base / "private-session.jsonl"
+                    log.write_text(json.dumps({"message": {"model": "demo", "usage": {
+                        "input": 7, "cacheRead": 2, "output": 3}}}), encoding="utf-8")
+                    with self.assertRaises(subprocess.CalledProcessError) as disabled:
+                        _run_gate(*merge_args, "--session-file", str(log))
+                    self.assertIn("--telemetry", disabled.exception.stdout + disabled.exception.stderr)
+                    self.assertFalse(telemetry_file.exists())
+                    _run_gate(*merge_args, "--telemetry", "--telemetry-file", str(telemetry_file),
+                              "--session-file", str(log), "--session-file", str(log))
+                    record = telemetry_file.read_text(encoding="utf-8")
+                    self.assertEqual(len(record.splitlines()), 1)
+                    self.assertNotIn(log.name, record)
+                    data = json.loads(record)
+                    self.assertTrue(data["per_model_complete"])
+                    self.assertEqual(data["per_model"]["demo"], {
+                        "uncached_input_tokens": 7, "cache_read_tokens": 2, "output_tokens": 3})
             finally:
                 git_gate.DEFAULT_TELEMETRY_FILE = old_default
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pluggable GateSpine adapter for PED v5.0 (PythonSpine / BiteLockSpine).
+"""Pluggable GateSpine adapter for PED v6.0 (PythonSpine / BiteLockSpine).
 
 Detects native Rust `bitelock` binary on PATH or at the default cargo
 install path (`~/.cargo/bin/bitelock`), supports
@@ -375,7 +375,7 @@ def benchmark_spines(repo: Path, bitelock_bin: str = "", iterations: int = 3) ->
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="PED v5.0 GateSpine adapter CLI.")
+    ap = argparse.ArgumentParser(description="PED v6.0 GateSpine adapter CLI.")
     ap.add_argument("--spine", choices=["auto", "python", "bitelock"], default="auto", help="Spine backend.")
     ap.add_argument("--bitelock-bin", default="", help="Optional override path to bitelock binary.")
     ap.add_argument("--cwd", default=".", help="Working directory.")

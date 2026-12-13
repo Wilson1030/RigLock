@@ -84,7 +84,26 @@ def _find_symbol_node(tree: ast.Module, symbol: str) -> ast.AST | None:
     return found
 
 
-def _validate_feature_entrypoints(repo: Path, fid: str, entries: object) -> list[dict]:
+# // CHANGED: Cache source lines and parse results only for the current validation/render call.
+def _parsed_python(path: Path, cache: dict) -> tuple[list[str], ast.Module | SyntaxError]:
+    key = path.resolve()
+    if key not in cache:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            tree = ast.parse(text, filename=str(path))
+        except SyntaxError as exc:
+            tree = exc
+        cache[key] = (text.splitlines(), tree)
+    return cache[key]
+
+
+# // CHANGED: Do not mistake an absolute Windows drive separator for a symbol separator.
+def _entrypoint_file(entry: str) -> str:
+    return entry if re.match(r"^[A-Za-z]:[/\\]", entry) else entry.split(":", 1)[0]
+
+
+def _validate_feature_entrypoints(repo: Path, fid: str, entries: object, cache: dict | None = None) -> list[dict]:  # // CHANGED
+    cache = {} if cache is None else cache  # // CHANGED
     if not isinstance(entries, list) or not all(isinstance(e, str) and e.strip() for e in entries):
         return [_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                            f"Feature '{fid}' 'entrypoints' must be a list of 'path:symbol' strings.",
@@ -92,8 +111,12 @@ def _validate_feature_entrypoints(repo: Path, fid: str, entries: object) -> list
     violations: list[dict] = []
     for entry in entries:
         file_part, symbol = (entry.split(":", 1) + [""])[:2]
-        norm = _norm(file_part)
-        fpath = repo / norm
+        norm = _norm(_entrypoint_file(entry))  # // CHANGED
+        try:  # // CHANGED
+            fpath = _project_file(repo, norm)
+        except ValueError as exc:
+            violations.append(_violation("FEATURE_MAP_SCHEMA", norm, 0, str(exc), "Use a project-relative file."))
+            continue
         if not fpath.exists():
             violations.append(_violation(
                 "FEATURE_MAP_STALE_ENTRYPOINT", norm, 0,
@@ -102,9 +125,12 @@ def _validate_feature_entrypoints(repo: Path, fid: str, entries: object) -> list
             ))
             continue
         if symbol.strip() and norm.endswith(".py"):
-            try:
-                tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"), filename=norm)
-            except SyntaxError:
+            # // CHANGED: Invalid mapped symbols must fail validation, including cached parse failures.
+            _, tree = _parsed_python(fpath, cache)
+            if isinstance(tree, SyntaxError):
+                violations.append(_violation("FEATURE_MAP_SYNTAX_ERROR", norm, tree.lineno or 0,
+                                             f"Cannot validate entrypoint '{entry}' in feature '{fid}': {tree.msg}.",
+                                             f"Fix Python syntax in '{norm}' and re-run --validate-map."))
                 continue
             if _find_symbol_node(tree, symbol.strip()) is None:
                 violations.append(_violation(
@@ -115,7 +141,7 @@ def _validate_feature_entrypoints(repo: Path, fid: str, entries: object) -> list
     return violations
 
 
-def _validate_feature_entry(repo: Path, fid: str, feat: object) -> list[dict]:
+def _validate_feature_entry(repo: Path, fid: str, feat: object, cache: dict | None = None) -> list[dict]:  # // CHANGED
     if not isinstance(feat, dict):
         return [_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                            f"Feature '{fid}' must be an object.", f"Define feature '{fid}' as a JSON object.")]
@@ -136,11 +162,16 @@ def _validate_feature_entry(repo: Path, fid: str, feat: object) -> list[dict]:
         owned = []
     for rel in owned:
         norm = _norm(rel)
-        if not (repo / norm).exists():
+        try:  # // CHANGED
+            path = _project_file(repo, norm)
+        except ValueError as exc:
+            violations.append(_violation("FEATURE_MAP_SCHEMA", norm, 0, str(exc), "Use a project-relative file."))
+            continue
+        if not path.exists():
             violations.append(_violation("FEATURE_MAP_STALE_FILE", norm, 0,
                                          f"Owned file '{norm}' in feature '{fid}' does not exist on disk.",
                                          f"Update owned_files in {FEATURE_MAP_REL} or restore '{norm}'."))
-    violations.extend(_validate_feature_entrypoints(repo, fid, feat.get("entrypoints", [])))
+    violations.extend(_validate_feature_entrypoints(repo, fid, feat.get("entrypoints", []), cache))  # // CHANGED
     for list_key in ("prerequisites", "invariants", "gotchas", "shared_locks"):
         if not isinstance(feat.get(list_key, []), list):
             violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
@@ -164,8 +195,9 @@ def validate_feature_map(repo: Path) -> list[dict]:
                                      "'features' must be a non-empty object.",
                                      "Add at least one feature entry under 'features'."))
         return violations
+    cache = {}  # // CHANGED: Reused files across features are parsed once per validation call.
     for fid, feat in features.items():
-        violations.extend(_validate_feature_entry(repo, fid, feat))
+        violations.extend(_validate_feature_entry(repo, fid, feat, cache))
     return violations
 
 
@@ -173,22 +205,20 @@ def _walk_python_files(repo: Path) -> list[tuple[str, Path]]:
     results: list[tuple[str, Path]] = []
     root_resolved = repo.resolve()
     for root, dirnames, filenames in os.walk(root_resolved):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not getattr(os.path, "isjunction", lambda _: False)(Path(root) / d))  # // CHANGED
         for fname in sorted(filenames):
-            if fname.endswith(".py"):
+            if fname.endswith(".py") and not (Path(root) / fname).is_symlink():  # // CHANGED
                 fpath = Path(root) / fname
                 results.append((fpath.relative_to(root_resolved).as_posix(), fpath))
     results.sort(key=lambda item: item[0])
     return results
 
 
-def _extract_symbol_source(file_path: Path, symbol: str) -> str:
+def _extract_symbol_source(file_path: Path, symbol: str, cache: dict | None = None) -> str:  # // CHANGED
     """Extract exact AST source lines for 'func' or 'Class.method' from a Python file."""
-    text = file_path.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
-    try:
-        tree = ast.parse(text, filename=str(file_path))
-    except SyntaxError:
+    # // CHANGED: Symbol extraction and reverse-caller collection share this call's parse.
+    lines, tree = _parsed_python(file_path, {} if cache is None else cache)
+    if isinstance(tree, SyntaxError):
         return "\n".join(lines[:30])
     found = _find_symbol_node(tree, symbol)
     if found is None:
@@ -198,23 +228,23 @@ def _extract_symbol_source(file_path: Path, symbol: str) -> str:
     return "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(start, min(end, len(lines)) + 1))
 
 
-def _collect_defined_symbols(repo: Path, owned_files: list[str]) -> tuple[set[str], set[str]]:
+def _collect_defined_symbols(repo: Path, owned_files: list[str], cache: dict | None = None) -> tuple[set[str], set[str]]:  # // CHANGED
     """Collect top-level Python symbol names and module stems defined in owned_files."""
     symbols: set[str] = set()
     mod_stems: set[str] = set()
+    cache = {} if cache is None else cache  # // CHANGED
     for rel in owned_files:
         norm = _norm(rel)
         if not norm.endswith(".py"):
             continue
-        p = repo / norm
+        p = _project_file(repo, norm)  # // CHANGED
         if not p.exists():
             continue
         mod_stems.add(p.stem)
         dotted = norm[:-3].replace("/", ".")
         mod_stems.add(dotted)
-        try:
-            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"), filename=norm)
-        except SyntaxError:
+        _, tree = _parsed_python(p, cache)  # // CHANGED
+        if isinstance(tree, SyntaxError):
             continue
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -226,19 +256,26 @@ def _collect_defined_symbols(repo: Path, owned_files: list[str]) -> tuple[set[st
     return symbols, mod_stems
 
 
-def find_reverse_callers(repo: Path, owned_files: list[str]) -> list[str]:
+def find_reverse_callers(repo: Path, owned_files: list[str], cache: dict | None = None) -> list[str]:  # // CHANGED
     """Scan repo .py files via AST for imports and call sites referencing owned_files symbols."""
     owned_set = {_norm(f) for f in owned_files}
-    symbols, mod_stems = _collect_defined_symbols(repo, owned_files)
+    cache = {} if cache is None else cache  # // CHANGED
+    symbols, mod_stems = _collect_defined_symbols(repo, owned_files, cache)
     if not symbols and not mod_stems:
         return []
     hits: list[str] = []
     for rel, fpath in _walk_python_files(repo):
         if rel in owned_set:
             continue
-        try:
-            tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"), filename=rel)
-        except SyntaxError:
+        # // CHANGED: each external file is visited once. Retain only reusable target ASTs.
+        if fpath in cache:
+            _, tree = cache[fpath]
+        else:
+            try:
+                tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"), filename=rel)
+            except SyntaxError:
+                continue
+        if isinstance(tree, SyntaxError):
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -305,34 +342,123 @@ def _render_bounded_slice(
     return "\n".join([*header, *kept_body, *kept_callers]) + "\n"
 
 
+def _truncate_slice_lines(lines: list[str], max_lines: int) -> str:
+    if max_lines <= 0:
+        raise ValueError(f"--max-lines must be a positive integer (got {max_lines}).")
+    flat = "\n".join(lines).splitlines()
+    if len(flat) > max_lines:
+        if max_lines == 1:
+            flat = flat[:1]
+        else:
+            flat = flat[:max_lines - 1] + [f"... [truncated to max_lines={max_lines}]"]
+    return "\n".join(flat) + "\n"
+
+
+# // CHANGED: one Git snapshot, including non-ASCII paths and rename destinations.
 def _git_changed_files(repo: Path) -> list[str]:
-    """Detect modified/untracked files via git for degrade-open fallback."""
-    found: list[str] = []
-    for args in (["diff", "--name-only", "HEAD"], ["status", "--porcelain"]):
-        try:
-            proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if proc.returncode != 0:
-            continue
-        for ln in proc.stdout.splitlines():
-            if not ln.strip():
-                continue
-            path = ln[3:].strip() if args[0] == "status" else ln.strip()
-            norm = _norm(path)
-            if norm and norm not in found:
-                found.append(norm)
+    try:
+        proc = subprocess.run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                              cwd=repo, capture_output=True)
+    except OSError:
+        return []
+    if proc.returncode:
+        return []
+    found = []
+    entries = iter(proc.stdout.split(b"\0")[:-1])
+    for entry in entries:
+        if b"R" in entry[:2] or b"C" in entry[:2]:
+            next(entries, None)
+        rel = os.fsdecode(entry[3:])
+        if rel and "03_EVIDENCE" not in Path(rel).parts:
+            found.append(rel)
     return found
 
 
-def _extract_python_skeleton(fpath: Path) -> list[str]:
-    """Extract top-level AST symbol signatures/bodies for degrade-open slicing."""
-    text = fpath.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
+# // CHANGED: confine file reads to project-relative paths, including symlink targets.
+def _project_file(repo: Path, rel: str) -> Path:
+    path = repo / rel
+    if not rel or re.match(r"^[A-Za-z]:", rel) or Path(rel).anchor or ".." in Path(rel).parts or not path.resolve().is_relative_to(repo.resolve()):
+        raise ValueError(f"Expected project-relative path: {rel!r}")
+    return path
+
+
+# // CHANGED: Preflight every path before bounded rendering can skip unread sections.
+def _checked_slice_paths(repo: Path, files: list[str]) -> dict[str, Path]:
+    return {rel: _project_file(repo, rel) for rel in dict.fromkeys(_norm(f) for f in files)}
+
+
+# // CHANGED: Reaching the limit guarantees truncation when more sections must follow.
+def _slice_full(lines: list[str], max_lines: int) -> bool:
+    return len("\n".join(lines).splitlines()) >= max_lines
+
+
+# // CHANGED: short, line-addressable dispatch context. No new cache or stale index.
+def _outline(path: Path, focus: tuple[str, ...] = ()) -> list[str]:  # // CHANGED
+    if not path.is_file():
+        return ["(new or missing file)"]
+    if path.suffix != ".py":
+        return [f"({path.stat().st_size} bytes, inspect the requested section locally)"]
     try:
-        tree = ast.parse(text, filename=str(fpath))
-    except SyntaxError:
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+    except SyntaxError as exc:
+        return [f"Syntax error at line {exc.lineno}. Inspect source."]
+    # // CHANGED: a mapped entry can fall beyond the first page of the module.
+    if focus:
+        selected = ["(mapped symbols only, inspect dependencies locally)"]
+        for name in focus:
+            node = _find_symbol_node(tree, name)
+            if node is None:
+                selected.append(f"{name} not found. Check the feature map and source.")
+            else:
+                start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+                selected.append(f"{start}-{node.end_lineno} {name}")
+        return selected
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    return [f"{min([n.lineno] + [d.lineno for d in n.decorator_list])}-{n.end_lineno} {n.name}"
+            for n in tree.body if isinstance(n, definitions)] or ["(module body only)"]
+
+
+def _dispatch_slice(repo: Path, files: list[str], feature_id: str, feat: dict, max_lines: int) -> str:
+    checked = _checked_slice_paths(repo, files)  # // CHANGED
+    paths = list(checked)
+    lines = [f"# {feature_id or 'files'} | {feat.get('risk_tier', 'unmapped')} | outline only, callers not scanned",
+             "Read relevant ranges and tests before editing. Expand with --files without --compact.",
+             "Targets: " + ", ".join(paths)]
+    for key in ("summary", "owned_files", "entrypoints", "shared_locks", "prerequisites", "invariants", "gotchas", "fast_test_cmd"):
+        if feat.get(key):
+            lines.append(f"{key}: {feat[key]}")
+    contract = "\n".join(lines)
+    if len(contract) > 4096 or len(contract.splitlines()) >= min(64, max_lines) - 1:
+        raise ValueError("Contract exceeds compact budget. Use the full slice.")
+    # // CHANGED: route named entrypoints before unrelated top-level definitions.
+    contract_size = len(contract) + 1
+    focus = {}
+    for entry in feat.get("entrypoints") or []:
+        if isinstance(entry, str):
+            name, _, symbol = entry.partition(":")
+            if symbol:
+                focus.setdefault(_norm(name), {})[symbol] = None
+    for rel in paths:
+        if _slice_full(lines, min(64, max_lines)):  # // CHANGED: Remaining target sections cannot be visible.
+            lines.append("...")
+            break
+        lines.append(f"## {rel}")
+        lines.extend(_outline(checked[rel], tuple(focus.get(rel, ()))))  # // CHANGED
+    rendered = _truncate_slice_lines(lines, min(64, max_lines))
+    if len(rendered) > 4096:
+        # // CHANGED: only trim the outline. The complete contract must fit unchanged.
+        note = "... [outline truncated, inspect the remaining targets locally]\n"
+        prefix = rendered[:4096 - len(note)].rsplit("\n", 1)[0] + "\n"
+        if len(prefix) < contract_size or len(prefix + note) > 4096:
+            raise ValueError("Outline exceeds compact budget. Narrow --files or use a full slice.")
+        return prefix + note
+    return rendered
+
+
+def _extract_python_skeleton(fpath: Path, cache: dict) -> list[str]:
+    """Extract top-level AST symbol signatures/bodies for degrade-open slicing."""
+    lines, tree = _parsed_python(fpath, cache)  # // CHANGED
+    if isinstance(tree, SyntaxError):
         return lines[:30]
     out: list[str] = []
     for node in tree.body:
@@ -351,27 +477,30 @@ def build_fallback_slice(repo: Path, target_files: list[str], feature_id: str = 
     files = [_norm(f) for f in target_files if _norm(f)] or _git_changed_files(repo)
     if not files:
         raise ValueError(f"{FEATURE_MAP_REL} does not exist and no --files or git changed files were found.")
+    checked = _checked_slice_paths(repo, files)  # // CHANGED
+    cache = {}
     title = feature_id or "degrade-open"
     header = [
         f"# Feature Slice: {title} (degrade-open fallback)",
         f"- **Target Files**: {', '.join(files)}",
     ]
     body: list[str] = []
-    for norm in files:
-        fpath = repo / norm
+    if _slice_full(header, max_lines):  # // CHANGED
+        return _render_bounded_slice(header, [], [], max_lines)
+    for norm, fpath in checked.items():
         body.append(f"### `{norm}`")
         if not fpath.is_file():
             body.append(f"(missing file: {norm})")
             continue
         if norm.endswith(".py"):
             body.append("```python")
-            body.extend(_extract_python_skeleton(fpath))
+            body.extend(_extract_python_skeleton(fpath, cache))
             body.append("```")
         else:
             body.append("```")
             body.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
             body.append("```")
-    callers = find_reverse_callers(repo, files)
+    callers = find_reverse_callers(repo, files, cache)
     return _render_bounded_slice(header, body, callers, max_lines)
 
 
@@ -380,22 +509,41 @@ def build_feature_slice(
     feature_id: str,
     max_lines: int = 200,
     files: list[str] | None = None,
-    auto_fallback: bool = True,
+    auto_fallback: bool = True, compact: bool = False,  # // CHANGED
 ) -> str:
     """Build a bounded Markdown surgical context slice for a feature (with degrade-open fallback)."""
     data, violations = load_feature_map(repo)
-    if data is None:
-        if files or (auto_fallback and _git_changed_files(repo)):
-            return build_fallback_slice(repo, files or [], feature_id=feature_id, max_lines=max_lines)
+    # // CHANGED: explicit targets take precedence over a starter map with no entries.
+    if data is None and violations[0]["rule_id"] != "FEATURE_MAP_MISSING":
         raise ValueError(violations[0]["reason"])
-    if not feature_id and files:
-        return build_fallback_slice(repo, files, feature_id="files", max_lines=max_lines)
-    feat = data.get("features", {}).get(feature_id)
+    features = (data or {}).get("features", {})
+    if not isinstance(features, dict):
+        raise ValueError("Invalid feature map. Run --validate-map.")
+    feat = features.get(feature_id)
+    if feature_id in features and not isinstance(feat, dict):
+        raise ValueError("Invalid mapped feature. Run --validate-map.")
+    if compact:  # // CHANGED: never silently switch a compact request to a full scan.
+        targets = files or (feat or {}).get("owned_files")
+        if not targets:
+            raise ValueError("Compact slicing needs --files or a mapped feature with owned files.")
+        return _dispatch_slice(repo, targets, feature_id, feat or {}, max_lines)
+    if data is None:
+        targets = files or (_git_changed_files(repo) if auto_fallback else [])
+        if targets:
+            return build_fallback_slice(repo, targets, feature_id=feature_id, max_lines=max_lines)
+        raise ValueError(violations[0]["reason"])
+    if files:  # // CHANGED: expanding an outline keeps the explicitly selected paths.
+        return build_fallback_slice(repo, files, feature_id=feature_id or "files", max_lines=max_lines)
     if not isinstance(feat, dict):
-        if files:
-            return build_fallback_slice(repo, files, feature_id=feature_id, max_lines=max_lines)
         raise ValueError(f"Feature '{feature_id}' not found in {FEATURE_MAP_REL}.")
+    return _render_feature(repo, feature_id, feat, max_lines)
 
+
+def _render_feature(repo: Path, feature_id: str, feat: dict, max_lines: int) -> str:  # // CHANGED
+    # // CHANGED: Validate even hidden owned files/entrypoints before truncation; cache is call-local.
+    checked = _checked_slice_paths(repo, feat.get("owned_files", [])
+                                   + [_entrypoint_file(e) for e in feat.get("entrypoints", [])])
+    cache = {}
     header: list[str] = [
         f"# Feature Slice: {feature_id}",
         f"- **Summary**: {feat.get('summary', '')}",
@@ -409,6 +557,8 @@ def build_feature_slice(
         if items:
             header.append(f"- **{label}**: " + "; ".join(str(x) for x in items))
 
+    if _slice_full(header, max_lines):  # // CHANGED
+        return _render_bounded_slice(header, [], [], max_lines)
     body: list[str] = ["", "## Target Entrypoints"]
     for entry in feat.get("entrypoints", []):
         if ":" in entry:
@@ -416,26 +566,26 @@ def build_feature_slice(
         else:
             raw_file, symbol = entry, ""
         norm = _norm(raw_file)
-        fpath = repo / norm
+        fpath = checked[norm]  # // CHANGED
         body.append(f"### `{entry}`")
         if not fpath.exists():
             body.append(f"(missing file: {norm})")
             continue
         if norm.endswith(".py") and symbol:
             body.append("```python")
-            body.extend(_extract_symbol_source(fpath, symbol).splitlines())
+            body.extend(_extract_symbol_source(fpath, symbol, cache).splitlines())
             body.append("```")
         else:
             body.append("```")
             body.extend(fpath.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
             body.append("```")
 
-    callers = find_reverse_callers(repo, feat.get("owned_files", []))
+    callers = find_reverse_callers(repo, feat.get("owned_files", []), cache)
     return _render_bounded_slice(header, body, callers, max_lines)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="PED v4.0 FEATURE_MAP validator and AST surgical slicer.")
+    ap = argparse.ArgumentParser(description="PED v6.0 FEATURE_MAP validator and AST surgical slicer.")
     ap.add_argument("--repo", required=True, help="Path to target repository.")
     ap.add_argument("--validate-map", action="store_true", help="Validate .project/FEATURE_MAP.json and file existence.")
     ap.add_argument("--feature", default="", help="Feature ID to slice.")
@@ -444,6 +594,7 @@ def main() -> int:
                     help="Enable degrade-open AST fallback when FEATURE_MAP.json is missing (default: enabled).")
     ap.add_argument("--no-auto-fallback", action="store_false", dest="auto_fallback",
                     help="Disable degrade-open fallback when FEATURE_MAP.json is missing.")
+    ap.add_argument("--compact", action="store_true", help="Index target symbols and line ranges without scanning callers.")  # // CHANGED
     ap.add_argument("--max-lines", type=int, default=200, help="Maximum Markdown lines in output slice (default: 200).")
     ap.add_argument("--output", default="", help="Optional output file path.")
     args = ap.parse_args()
@@ -465,7 +616,7 @@ def main() -> int:
             args.feature.strip(),
             max_lines=args.max_lines,
             files=file_list or None,
-            auto_fallback=args.auto_fallback,
+            auto_fallback=args.auto_fallback, compact=args.compact,  # // CHANGED
         )
     except ValueError as exc:
         print(json.dumps({"status": "fail", "error": str(exc)}, separators=(",", ":"), ensure_ascii=False),

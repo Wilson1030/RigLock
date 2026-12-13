@@ -1,6 +1,6 @@
 # RigLock Engineering Charter
 
-> Version: 0.1.0 | Orchestrator: `{{BOT_NAME}}` | Governance: `{{DEPT_DIR}}` | Manifest: `{{MANIFEST_FILE}}`
+> RigLock {{PACKAGE_VERSION}} | PED {{PED_VERSION}} | Orchestrator: `{{BOT_NAME}}` | Governance: `{{DEPT_DIR}}` | Manifest: `{{MANIFEST_FILE}}`
 
 Single source of truth for RigLock rules. Repo-specific facts live exclusively in `.project/`.
 
@@ -17,14 +17,20 @@ Single source of truth for RigLock rules. Repo-specific facts live exclusively i
 
 ## 3. Model Routing & Bounded Reuse
 - Run `riglock models check` before multi-tier dispatches; get owner approval before upgrading any tier.
-- Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs.
+- From the harness directory run python ped_dispatch.py --manifest "{{MANIFEST_FILE}}" --role BUILD for just the requested tier. Substitute its name. Never hardcode IDs.
+- Local Orca only: add --run ID and optionally --task ID. Wait for events, inspect previously dispatched tasks and confirm the scope is unowned before starting. This read-only snapshot does not reserve tasks.
+- Batch unresolved external questions. Reuse primary sources within the task while current.
 - One worker handles one coherent subtask in bounded steps, with max 1 Strike-1 self-heal round before escalating.
 
 ## 4. Surgical Context & Prompt Ordering
+- Start with context_slice.py --repo <dir> --feature <id> --compact or supply --files. Expand without --compact and check callers and tests before editing.
+- Use run_check.py for short diagnostics. Send the owner the failing location and a bounded excerpt. Keep full logs local.
+- For optional per-model usage, give token_accountant.py task-exclusive --session-file paths. Treat incomplete measurements as unknown.
 - Validate `.project/FEATURE_MAP.json` via `context_slice.py --repo <dir> --validate-map`.
 - Order worker prompts strictly: (1) Static Rules, (2) Context Slice, (3) Dynamic Task, Boundary Contract & Violations.
 
 ## 5. 0-Token Gates & Anti-Self-Approval
+- When present, start with AUDIT_INDEX.md. Review the full pinned change and required evidence and rerun checks before a verdict. A check passing does not prove coverage.
 - **No Paper-Repair**: On gate failure with no real file/HEAD change, emit `SELF_HEAL_STRIKE_1.json` and stop for repair.
 - **Anti-Self-Approval**: `PASS` with `author_dispatch_id == verifier_dispatch_id` is rejected (`VERDICT_SELF_APPROVAL`).
 - **Coordinator HMAC Key**: Stored outside repos at `~/.riglock_secrets/coordinator_hmac.key` (or `RIGLOCK_HMAC_KEY_FILE`).

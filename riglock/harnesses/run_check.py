@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor  # // CHANGED
 from datetime import datetime
 from pathlib import Path
 
@@ -47,46 +48,50 @@ def build_tail(lines: list[str]) -> str:
     text = "\n".join(tail)
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) > TAIL_MAX_BYTES:
-        text = "... [tail truncated to last 4 KB] ...\n" + encoded[-TAIL_MAX_BYTES:].decode(
-            "utf-8", errors="replace"
-        )
+        # // CHANGED: count the marker and drop any partial UTF-8 character.
+        marker = "... [tail truncated to last 4 KB] ...\n"
+        text = marker + encoded[-(TAIL_MAX_BYTES - len(marker)):].decode("utf-8", errors="ignore")
     return text
 
 
 def extract_bounded_snippet(lines: list[str], window: int) -> list[str]:
-    if len(lines) <= window:
-        return lines
-    hit_idx = None
-    for i, line in enumerate(lines):
-        if ERROR_PATTERNS.search(line):
-            hit_idx = i
-            break
-    if hit_idx is None:
-        return ["... [truncated, showing tail] ..."] + lines[-window:]
-    half = window // 2
-    start = max(0, hit_idx - max(3, half // 2))
+    # // CHANGED: bound even a single giant diagnostic. Keep the error and nearby text.
+    window = max(1, window)
+    hit = next((i for i, line in enumerate(lines) if ERROR_PATTERNS.search(line)), None)
+    if hit is None:
+        start = max(0, len(lines) - window)
+    else:
+        start = max(0, hit - min(window - 1, max(3, window // 4)))
     end = min(len(lines), start + window)
-    snippet = lines[start:end]
-    prefix = [f"... [truncated {start} leading lines] ..."] if start > 0 else []
-    suffix = [f"... [truncated {len(lines) - end} trailing lines] ..."] if end < len(lines) else []
-    return prefix + snippet + suffix
+    rows = [f"... [truncated {start} leading lines] ..."] if start else []
+    for line in lines[start:end]:
+        if len(line) > 512:
+            match = ERROR_PATTERNS.search(line)
+            offset = min(max(0, match.start() - 96), len(line) - 484) if match else 0
+            line = ("... " if offset else "") + line[offset:offset + 484] + " ... [truncated]"
+        rows.append(line)
+    if end < len(lines):
+        rows.append(f"... [truncated {len(lines) - end} trailing lines] ...")
+    return rows
 
 
 def git_probe(cwd: Path) -> tuple[str | None, bool]:
     """Return (HEAD sha, dirty) for the git repo containing cwd; (None, False) if none."""
-    def run(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace"
-        )
-
+    # // CHANGED: one snapshot, including detached HEAD. Probe failures never grant cache hits.
     try:
-        head = run("rev-parse", "HEAD")
-        if head.returncode != 0:
-            return None, False
-        status = run("status", "--porcelain")
-        return head.stdout.strip(), bool(status.stdout.strip())
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z"],
+            cwd=cwd, capture_output=True,
+        )
     except OSError:
         return None, False
+    if status.returncode:
+        return None, False
+    rows = status.stdout.split(b"\0")
+    oid = next((row[13:] for row in rows if row.startswith(b"# branch.oid ")), b"")
+    if not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid):
+        return None, False
+    return oid.decode("ascii"), any(row and not row.startswith(b"# ") for row in rows)
 
 
 def kill_tree(pid: int) -> None:
@@ -143,8 +148,12 @@ def compute_input_digest(cwd: Path, cmd_label: str, input_files: list[str] | Non
         if fpath.is_file():
             h.update(fpath.read_bytes())
     try:
-        st = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain", "-z",
-                             "--untracked-files=all"], cwd=str(cwd), capture_output=True)
+        # // CHANGED: independent reads, with identical status, file and patch digest order.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            patch = pool.submit(subprocess.run, ["git", "diff", "--no-color", "--binary", "HEAD"],
+                                cwd=str(cwd), capture_output=True)
+            st = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain", "-z",
+                                 "--untracked-files=all"], cwd=str(cwd), capture_output=True)
         if st.returncode == 0:
             h.update(st.stdout)
             paths = iter(st.stdout.split(b"\0")[:-1])
@@ -160,8 +169,7 @@ def compute_input_digest(cwd: Path, cmd_label: str, input_files: list[str] | Non
                     h.update(len(raw_path).to_bytes(8, "big"))
                     h.update(raw_path)
                     h.update(hashlib.sha256(path.read_bytes()).digest())
-        df = subprocess.run(["git", "diff", "--no-color", "--binary", "HEAD"], cwd=str(cwd),
-                            capture_output=True)
+        df = patch.result()
         if df.returncode == 0:
             h.update(df.stdout)
     except OSError:
@@ -314,8 +322,19 @@ def main() -> int:
     ledger_path: Path | None = None
     assertion_id = args.assertion_id or sha256_text(cmd_label)[:12]
     input_files = [f.strip() for f in args.input_files.split(",") if f.strip()]
-    input_digest = args.input_digest or compute_input_digest(target_dir, cmd_label, input_files=input_files)
-    head_sha, dirty = git_probe(target_dir)
+    # // CHANGED: only a ledger or evidence uses an input digest.
+    input_digest = args.input_digest
+    if args.ledger and args.no_cache and not input_digest:
+        # // CHANGED: no cache can be accepted here. Both inputs precede execution.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            probe = pool.submit(git_probe, target_dir)
+            input_digest = compute_input_digest(target_dir, cmd_label, input_files=input_files)
+            head_sha, dirty = probe.result()
+    else:
+        if args.ledger or args.evidence:
+            input_digest = input_digest or compute_input_digest(target_dir, cmd_label, input_files=input_files)
+        if args.ledger:
+            head_sha, dirty = git_probe(target_dir)
     if args.ledger:
         ledger_path = Path(args.ledger)
         if not ledger_path.is_absolute():
@@ -393,7 +412,7 @@ def main() -> int:
 
     skipped_run = (exit_code == 0) and is_skip_output(lines)
     verdict_label = "SKIP" if skipped_run else ("PASS" if exit_code == 0 else "FAIL")
-    if ledger_path is not None and head_sha:
+    if ledger_path is not None and head_sha:  # // CHANGED: one path for PASS, FAIL and SKIP.
         records = load_verify_ledger(ledger_path)
         records[assertion_id] = {
             "assertion_id": assertion_id,
@@ -406,7 +425,6 @@ def main() -> int:
             "duration_ms": duration_ms,
         }
         save_verify_ledger(ledger_path, records)
-
     evidence_path: Path | None = None
     if args.evidence:
         target_dir = Path(args.cwd)
@@ -452,7 +470,7 @@ def main() -> int:
         return exit_code
 
     if exit_code == 0:
-        tail = lines[-3:] if lines else ["(no output)"]
+        tail = extract_bounded_snippet(lines[-3:], 3) if lines else ["(no output)"]  # // CHANGED
         print(f"[{verdict_label}] exit_code=0 | duration_ms={duration_ms} | cmd={cmd_label}")
         for ln in tail:
             print(f"  {ln}")

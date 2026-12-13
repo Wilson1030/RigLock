@@ -13,7 +13,7 @@ from contextlib import contextmanager  # CHANGED
 from pathlib import Path
 from typing import Any, Iterator
 
-from riglock import __version__
+from riglock import PED_VERSION, __version__  # // CHANGED
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -91,18 +91,6 @@ def resolve_git_exclude_path(repo_root: Path | str) -> Path:
     return resolve_git_path(repo_root, "info/exclude")
 
 
-def _format_tier_summary(solved: dict[str, Any]) -> str:
-    lines: list[str] = []
-    for tier_name, spec in solved.get("tiers", {}).items():
-        if not spec.get("enabled"):
-            lines.append(f"- `{tier_name}`: disabled (0-token gate only)")
-        else:
-            lines.append(
-                f"- `{tier_name}`: `{spec.get('agent')}` ({spec.get('effort')}); Read the Model ID From the Manifest."  # CHANGED
-            )
-    return "\n".join(lines)
-
-
 def build_template_variables(
     solved: dict[str, Any],
     *,
@@ -134,7 +122,8 @@ def build_template_variables(
         "SOLVER_MODE": str(solved.get("mode", "gate-only")),
         "COST_PROFILE": str(solved.get("cost_profile", "balanced")),
         "MODEL_TIERS_JSON": json.dumps(solved.get("tiers", {}), indent=2, ensure_ascii=False),
-        "TIER_SUMMARY": _format_tier_summary(solved),
+        "PED_VERSION": PED_VERSION,  # // CHANGED
+        "PACKAGE_VERSION": __version__,
     }
 
 
@@ -151,6 +140,7 @@ def build_manifest_payload(
     """Build a valid JSON-serializable manifest dictionary."""
     return {
         "version": __version__,
+        "ped_version": PED_VERSION,  # // CHANGED
         "schema": "riglock-manifest-v1",
         "host": host,
         "bot_name": bot_name,

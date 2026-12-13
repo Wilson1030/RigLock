@@ -358,7 +358,7 @@ def check_ui_tokens(files: list[Path], policy_path: Path) -> dict:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="PED v4.0 0-token artifact contract checker.")
+    ap = argparse.ArgumentParser(description="PED v6.0 0-token artifact contract checker.")
     sub = ap.add_subparsers(dest="subcmd", required=True)
 
     p_docx = sub.add_parser("docx", help="Check .docx document contracts.")

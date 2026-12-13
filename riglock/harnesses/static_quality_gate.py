@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PED v5.1 Static Type & Architecture Boundary Gate (0-Token, pure Python).
+"""PED v6.0 Static Type & Architecture Boundary Gate (0-Token, pure Python).
 
 Provides:
 1. AST Circular Import & Layer Boundary Checker (zero external dependencies):
@@ -391,7 +391,7 @@ def evaluate_repo(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="PED v5.1 Static Type & Architecture Boundary Gate (0-Token)."
+        description="PED v6.0 Static Type & Architecture Boundary Gate (0-Token)."
     )
     ap.add_argument("--repo", default=".", help="Target repository path (default: .)")
     ap.add_argument("--policy", default=None, help="Optional policy JSON path")

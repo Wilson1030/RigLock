@@ -17,15 +17,15 @@ TIERS: tuple[str, ...] = (
     "TIER_RESEARCH_EXTERNAL",
 )
 
-TIER_ROLES: dict[str, str] = {
-    "TIER_ORCHESTRATE": "Front-brain alignment, contract, final delivery",
-    "TIER_RECON": "Read-only recon for unmapped repos and vault lookup",
-    "TIER_BUILD_LIGHT": "Docs, config, JSON/YAML, formatting, and Strike-1 local hunk repair",
-    "TIER_BUILD": "Surgical core implementation after 0-token context slicing",
-    "TIER_CORE": "Shared schema, public API, or complex core logic (serial)",
-    "TIER_VERIFY": "Merge-ready cold-start independent verification with AUDIT_BRIEF.md",
-    "TIER_AUDIT": "High-risk red-test lock, adversarial interrogation, Strike-2 rescue",
-    "TIER_RESEARCH_EXTERNAL": "On-demand external research only (0 engineering pipeline usage)",
+TIER_ROLES: dict[str, str] = {  # // CHANGED: sent only for the selected role.
+    "TIER_ORCHESTRATE": "Check ownership once per wave. Dispatch disjoint ready scopes and deliver verified results.",
+    "TIER_RECON": "Resolve unmapped questions with paths, line ranges, tests and remaining gaps.",
+    "TIER_BUILD_LIGHT": "Own bounded docs, config or formatting edits through validation and one repair.",
+    "TIER_BUILD": "Read mapped ranges, callers and tests. Own one change through validation and one repair.",
+    "TIER_CORE": "Implement shared schemas, APIs and complex core changes serially. Verify affected callers.",
+    "TIER_VERIFY": "Start from AUDIT_INDEX.md when present. Independently validate the pinned diff and evidence.",
+    "TIER_AUDIT": "Lock high-risk red tests. Investigate failed claims and rescue Strike-2. Require fresh review.",
+    "TIER_RESEARCH_EXTERNAL": "Batch unresolved external questions. Reuse current primary sources in this task and cite gaps.",
 }
 
 PROVIDER_ALIASES: dict[str, str] = {

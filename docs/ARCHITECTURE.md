@@ -4,6 +4,31 @@ RigLock is organized into three decoupled layers so host conventions, model rout
 
 ![RigLock End-to-End Execution & Governance Flow](../assets/architecture.svg)
 
+## PED 6.0 workflow
+
+The commands below run from a source checkout. Replace `project`, its manifest path and the example feature with your own paths and ID. Installed host instructions supply the harness directory. From that directory you can run each script directly with Python. The package version remains independent of PED.
+
+```sh
+python -B -m riglock.harnesses.ped_dispatch --manifest project/.riglock/manifest.json --role BUILD
+python -B -m riglock.harnesses.context_slice --repo project --validate-map
+python -B -m riglock.harnesses.context_slice --repo project --feature checkout --compact
+python -B -m riglock.harnesses.context_slice --repo project --feature checkout
+```
+
+1. **Route once per decision.** Read the selected enabled tier. Reuse its owner through tests and one repair. Serialize shared changes, batch unresolved research questions and inspect overlapping work before starting another worker.
+2. **Check existing work.** On local Orca, add `--run RUN_ID` and optionally `--task TASK_ID` to the routing command. The helper reads tasks and, only for ready candidates, checks worker history. Review `inspect` before retrying. A failed read returns a nonzero exit and no ready tasks. The snapshot neither starts workers nor reserves work across coordinators. Other hosts can use `--role` without Orca and check ownership through their scheduler.
+3. **Select context.** The compact index retains the mapped contract and shows source ranges for relevant symbols. It skips repository-wide caller discovery. Supply `--files src/a.py,src/b.py` for explicit targets. If the contract exceeds the compact budget, use the full slice. Inspect source, callers and tests before editing. The full view reserves space for reverse callers.
+4. **Verify the pinned change.** When a gate generates `AUDIT_BRIEF.md`, send its sibling `AUDIT_INDEX.md` to the verifier. Inspect the complete diff at the supplied commits, source and required evidence. Rerun the mandatory checks. A clipped preview cannot support a verdict on its own. RigLock checks signed execution evidence for Oracle-Direct. The coordinator must still establish behavioral coverage or request independent verification. Merge rechecks the clean destination branch and pinned commit.
+5. **Account locally if requested.** Pass only task-exclusive logs. Keep logs, credentials and receipts outside version control.
+
+```sh
+python -B -m riglock.harnesses.token_accountant --session-file task-logs/transcript_full.jsonl --session-file task-logs/usage.json
+```
+
+Supply Pi or Codex JSONL, a Gemini transcript, or a Grok `usage.json` with its sibling `chat_history.jsonl` for model identity. To include usage in an existing `git_gate.py merge` command, add `--telemetry --telemetry-file PATH --session-file LOG`. Repeat `--session-file` for separate sources. Merge telemetry stays off by default. Only counts, model identifiers and completeness are added to the merge record.
+
+`per_model` separates uncached input, output and cache reads. Missing or ambiguous data can leave a model unattributed or a counter null. `per_model_complete` describes the supplied logs only. It cannot detect omitted sessions or measure billing savings.
+
 ## 1. Universal Hosts & Adapters (Layer 1)
 
 `riglock/adapters.py` renders host-specific instructions and skills from `riglock/templates/` while tracking ownership in `install-state.json`:

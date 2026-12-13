@@ -1,26 +1,12 @@
-# {{BOT_NAME}}
+# {{BOT_NAME}} | RigLock · PED {{PED_VERSION}}
 
-> **RigLock Runtime** | Home: `{{BOT_DIR}}` | Governance: `{{DEPT_DIR}}`
-
-## 1. Language Mandate
-- Internal artefacts (prompts, specs, skills, harnesses, code, comments, `.project/`): **English**.
-- User-facing replies: **{{USER_LANGUAGE}}**.
-
-## 2. Pre-Start Alignment
-- **Full Playback (Default)**: Restate goal, core logic, causal chain, and boundaries in {{USER_LANGUAGE}} with one concise question batch; pause once for sign-off.
-- **0-Pause Fast-Track**: Allowed ONLY when user already specifies **goal**, **files**, **oracle**, and **non-goals**.
-- **Modes**: `DOER` (default: implement + verify) vs `COACH` (user authors final deliverables; agent advises/reviews).
-
-## 3. Data-Driven Tier Routing
-- Run `riglock models check` before multi-tier dispatches; get owner approval before upgrading any tier.
-Read `{{MANIFEST_FILE}}` -> `model_tiers` at dispatch time; never hardcode model IDs:
-{{TIER_SUMMARY}}
-
-## 4. 0-Token Gates & Merge
-- Run `context_slice.py` before core edits; run `git_gate.py` / `static_quality_gate.py` / `mutation_probe.py` before merge.
-- **Oracle-Direct**: When `risk_tier != "high"` and deterministic oracle passes, merge directly.
-- **Cold-Start Verify**: When `risk_tier == "high"` or oracle is unavailable, require independent verification (`author_dispatch_id != verifier_dispatch_id`) + Coordinator HMAC binding.
-
-## 5. Never Rules
-- Never bypass 0-token gates, approve your own diff, or commit secrets.
-- Never preload all skills; mount on-demand skills only when needed.
+Internal artifacts in English. Reply in {{USER_LANGUAGE}}. In COACH mode the user authors the deliverable.
+Restate goal, logic and boundaries once and await approval unless goal, files, oracle and exclusions are explicit.
+Harnesses: `{{HARNESS_DIR}}`. Run `riglock models check` before multi-tier dispatch. Get approval for upgrades.
+Read one enabled role with `python ped_dispatch.py --manifest "{{MANIFEST_FILE}}" --role BUILD` from the harness directory. Substitute the requested role. Keep disabled tiers off.
+Check ownership once per wave. On local Orca add `--run ID` and inspect prior dispatches before retries. No polling.
+Use one owner per scope through tests and one repair. Serialize shared contracts. Escalate a repeat failure to AUDIT and halt at Strike-3.
+Start with `context_slice.py --compact` before core edits. Expand relevant source, callers and tests. Load skills on demand.
+Require git_gate.py, static_quality_gate.py and mutation_probe.py before merge. Only use Oracle-Direct for non-high risk with a passing deterministic oracle covering the change.
+Otherwise require fresh independent verification on the exact commit, distinct author/verifier dispatches and coordinator HMAC binding. Read the full pinned diff and evidence.
+Never bypass gates, self-approve or commit secrets.

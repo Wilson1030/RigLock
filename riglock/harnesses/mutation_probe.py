@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PED v5.1 Diff-Scoped 0-Token Mutation Probe (pure Python).
+"""PED v6.0 Diff-Scoped 0-Token Mutation Probe (pure Python).
 
 Features:
 - Diff-scoped targeting via `git diff <base>..HEAD` (or explicit --files / --lines),
@@ -547,7 +547,7 @@ def run_mutation_probe(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="PED v5.1 Diff-Scoped 0-Token Mutation Probe."
+        description="PED v6.0 Diff-Scoped 0-Token Mutation Probe."
     )
     ap.add_argument("--repo", default=".", help="Target repository path (default: .)")
     ap.add_argument("--base", default=None, help="Git base ref for diff (default: HEAD~1)")
