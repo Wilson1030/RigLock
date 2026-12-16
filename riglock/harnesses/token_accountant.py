@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timezone  # CHANGED: Compare parsed UTC timestamps.
+from datetime import datetime, timezone  # Compare parsed UTC timestamps.
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ def default_log_dirs() -> list[Path]:
     return [p for p in candidates if p.exists()]
 
 
-def _iter_jsonl_files(log_dirs: list[Path], session_files: list[Path], include_usage: bool = False) -> list[Path]:  # // CHANGED
+def _iter_jsonl_files(log_dirs: list[Path], session_files: list[Path], include_usage: bool = False) -> list[Path]:
     seen: set[Path] = set()
     files: list[Path] = []
     for sf in session_files:
@@ -45,11 +45,11 @@ def _iter_jsonl_files(log_dirs: list[Path], session_files: list[Path], include_u
                 seen.add(resolved)
                 files.append(resolved)
             continue
-        # // CHANGED: Dedicated Grok session totals are JSON; history supplies identity only.
+        # Dedicated Grok session totals are JSON; history supplies identity only.
         for p in sorted([*d.rglob("*.jsonl"), *(d.rglob("usage.json") if include_usage else [])]):
             if not p.is_file() or p.name == "ledger.jsonl":
                 continue
-            if include_usage and p.name == "chat_history.jsonl" and p.with_name("usage.json").is_file():  # // CHANGED
+            if include_usage and p.name == "chat_history.jsonl" and p.with_name("usage.json").is_file():
                 continue
             resolved = p.resolve()
             if resolved not in seen:
@@ -58,7 +58,7 @@ def _iter_jsonl_files(log_dirs: list[Path], session_files: list[Path], include_u
     return files
 
 
-# CHANGED: Normalize offset timestamps and interpret offset-free values as UTC.
+# Normalize offset timestamps and interpret offset-free values as UTC.
 def _parse_utc_timestamp(value: str) -> datetime:
     if value.endswith("Z"):
         value = value[:-1] + "+00:00"
@@ -68,15 +68,15 @@ def _parse_utc_timestamp(value: str) -> datetime:
     return stamp.astimezone(timezone.utc)
 
 
-# // CHANGED: Completeness distinguishes observed subtotals from complete usage.
+# Completeness distinguishes observed subtotals from complete usage.
 def _usage_completeness(usage: dict) -> dict[str, bool]:
     fields = {"tokens_in": ("input", "input_tokens"), "tokens_out": ("output", "output_tokens"),
               "cache_read_tokens": ("cacheRead", "cached_input_tokens", "cache_read_input_tokens")}
-    return {key: any(type(usage.get(alias)) is int and usage[alias] >= 0 for alias in aliases)  # // CHANGED
+    return {key: any(type(usage.get(alias)) is int and usage[alias] >= 0 for alias in aliases)
             for key, aliases in fields.items()}
 
 
-# // CHANGED: Stream explicit session records without loading entire transcripts.
+# Stream explicit session records without loading entire transcripts.
 def _session_records(path: Path):
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -89,7 +89,7 @@ def _session_records(path: Path):
             yield row if isinstance(row, dict) else None
 
 
-# // CHANGED: Missing, negative, boolean and malformed counts remain unknown.
+# Missing, negative, boolean and malformed counts remain unknown.
 def _model_tokens(usage: dict) -> dict:
     aliases = {"uncached_input_tokens": ("input", "input_tokens", "inputTokens"),
                "output_tokens": ("output", "output_tokens", "outputTokens"),
@@ -98,7 +98,7 @@ def _model_tokens(usage: dict) -> dict:
     return {key: value if type(value) is int and value >= 0 else None for key, value in values.items()}
 
 
-# // CHANGED: Merge measured fields conservatively; an unknown term cannot become zero.
+# Merge measured fields conservatively; an unknown term cannot become zero.
 def _merge_model_usage(target: dict, source: dict) -> None:
     for model, values in source.items():
         if model not in target:
@@ -109,7 +109,7 @@ def _merge_model_usage(target: dict, source: dict) -> None:
             target[model][key] = previous + value if previous is not None and value is not None else None
 
 
-# // CHANGED: Input/cache conventions are explicit for each supported provider.
+# Input/cache conventions are explicit for each supported provider.
 def _attribute_model(target: dict, model: Any, usage: dict, inclusive: bool = False) -> bool:
     if not isinstance(model, str) or not model.strip():
         return False
@@ -123,7 +123,7 @@ def _attribute_model(target: dict, model: Any, usage: dict, inclusive: bool = Fa
     return all(value is not None for value in values.values())
 
 
-# // CHANGED: New providers retain legacy aggregate fields and explicit completeness.
+# New providers retain legacy aggregate fields and explicit completeness.
 def _provider_record(provider: str, usage: dict, model: Any, inclusive: bool, turns: Any) -> dict:
     values = _model_tokens(usage)
     mapping = {"tokens_in": "uncached_input_tokens", "tokens_out": "output_tokens", "cache_read_tokens": "cache_read_tokens"}
@@ -136,17 +136,17 @@ def _provider_record(provider: str, usage: dict, model: Any, inclusive: bool, tu
     return result
 
 
-# // CHANGED: Grok identity comes only from its task-local sibling history.
+# Grok identity comes only from its task-local sibling history.
 def _grok_model(path: Path) -> str | None:
     history = path.with_name("chat_history.jsonl")
     if not history.is_file():
         return None
     models = set()
     for row in _session_records(history):
-        if row is None or row.get("shared") is True:  # // CHANGED
+        if row is None or row.get("shared") is True:
             return None
         model = row.get("model_id")
-        if "model_id" in row and (not isinstance(model, str) or not model.strip()):  # // CHANGED
+        if "model_id" in row and (not isinstance(model, str) or not model.strip()):
             return None
         if isinstance(model, str) and model.strip():
             models.add(model)
@@ -155,20 +155,20 @@ def _grok_model(path: Path) -> str | None:
     return next(iter(models)) if models else None
 
 
-# // CHANGED: Never attribute Grok's global or multi-model aggregate to a task model.
+# Never attribute Grok's global or multi-model aggregate to a task model.
 def _parse_grok_usage(path: Path, since: str | None) -> dict:
     payload = json.loads(path.read_text(encoding="utf-8"))
     session = payload.get("session") if isinstance(payload, dict) else None
     if not isinstance(session, dict) or since:
         return _provider_record("grok", {}, None, True, None)
-    try:  # // CHANGED: Unreadable model metadata cannot erase measured session totals.
+    try:  # Unreadable model metadata cannot erase measured session totals.
         model = None if session.get("shared") is True or payload.get("shared") is True else _grok_model(path)
     except OSError:
         model = None
     return _provider_record("grok", session, model, True, session.get("turnCount"))
 
 
-# // CHANGED: Antigravity event input excludes cache; each event supplies its model.
+# Antigravity event input excludes cache; each event supplies its model.
 def _parse_antigravity(path: Path, since: str | None) -> dict:
     result = _provider_record("antigravity", {}, None, False, 0)
     result["completeness"] = dict.fromkeys(result["completeness"], True)
@@ -181,19 +181,19 @@ def _parse_antigravity(path: Path, since: str | None) -> dict:
             continue
         if cutoff:
             try:
-                stamp_value = row.get("created_at")  # // CHANGED
+                stamp_value = row.get("created_at")
                 if not isinstance(stamp_value, str):
                     raise ValueError("missing event timestamp")
                 stamp = _parse_utc_timestamp(stamp_value)
             except (KeyError, TypeError, ValueError):
                 if any(k in row for k in ("input_tokens", "output_tokens", "cache_read_tokens")):
                     result["per_model_complete"] = False
-                    result["completeness"] = dict.fromkeys(result["completeness"], False)  # // CHANGED
+                    result["completeness"] = dict.fromkeys(result["completeness"], False)
                 continue
             if stamp < cutoff:
                 continue
         if not any(value is not None for value in _model_tokens(row).values()):
-            # // CHANGED: Malformed usage is not a harmless transcript message.
+            # Malformed usage is not a harmless transcript message.
             if any(key in row for key in ("input_tokens", "output_tokens", "cache_read_tokens")):
                 result["per_model_complete"] = False
                 result["completeness"] = dict.fromkeys(result["completeness"], False)
@@ -212,12 +212,12 @@ def _parse_antigravity(path: Path, since: str | None) -> dict:
 
 
 def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
-    # // CHANGED: Task-explicit provider formats use their actual on-disk schema.
+    # Task-explicit provider formats use their actual on-disk schema.
     if path.name == "usage.json":
         return _parse_grok_usage(path, since)
     if path.name == "transcript_full.jsonl":
         return _parse_antigravity(path, since)
-    cutoff = _parse_utc_timestamp(since) if since else None  # CHANGED
+    cutoff = _parse_utc_timestamp(since) if since else None
     tokens_in = 0
     tokens_out = 0
     cache_read = 0
@@ -225,11 +225,11 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
     cost_total = 0.0
     has_cost = False
     providers: set[str] = set()
-    complete = dict.fromkeys(("tokens_in", "tokens_out", "cache_read_tokens", "estimated_cost"), True)  # // CHANGED
-    codex_complete = complete.copy()  # // CHANGED
+    complete = dict.fromkeys(("tokens_in", "tokens_out", "cache_read_tokens", "estimated_cost"), True)
+    codex_complete = complete.copy()
 
     codex_assistant_turns = 0
-    codex_turn_ids: set[str] = set()  # CHANGED: Deduplicate explicit turn markers.
+    codex_turn_ids: set[str] = set()  # Deduplicate explicit turn markers.
     codex_task_starts = 0
     codex_turn_contexts = 0
     codex_unique_tc_turns = 0
@@ -240,26 +240,26 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
     codex_last_out = 0
     codex_last_cache = 0
     codex_has_in_window = False
-    # // CHANGED: Token-count usage is authoritative when messages repeat it.
+    # Token-count usage is authoritative when messages repeat it.
     codex_cost_total = 0.0
     codex_has_cost = False
     is_codex = path.name.startswith("rollout-")
-    # // CHANGED: Aggregate model attribution only when its ownership is explicit.
+    # Aggregate model attribution only when its ownership is explicit.
     per_model: dict = {}
     per_model_complete = True
     codex_models: set[str] = set()
     current_model = None
     codex_model_missing = False
 
-    for obj in _session_records(path):  # // CHANGED
+    for obj in _session_records(path):
         if obj is None:
-            per_model_complete = False  # // CHANGED
+            per_model_complete = False
             continue
 
         ev_type = obj.get("type")
         if ev_type in {"session_meta", "turn_context", "response_item", "event_msg"}:
             is_codex = True
-        # // CHANGED: Keep model context across --since boundaries, without splitting ambiguous totals.
+        # Keep model context across --since boundaries, without splitting ambiguous totals.
         if ev_type == "turn_context":
             context = obj.get("payload")
             current_model = context.get("model") if isinstance(context, dict) else None
@@ -274,7 +274,7 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 record_time = _parse_utc_timestamp(ts) if isinstance(ts, str) and ts else None
             except ValueError:
                 record_time = None
-            # // CHANGED: Unplaced usage cannot establish a model's --since window.
+            # Unplaced usage cannot establish a model's --since window.
             if record_time is None and ev_type == "event_msg" and isinstance(obj.get("payload"), dict):
                 if obj["payload"].get("type") == "token_count":
                     codex_model_missing = True
@@ -289,7 +289,7 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 continue
 
         # 1. Codex turn markers & token_count events
-        # CHANGED: Turn IDs can appear on the record or its payload.
+        # Turn IDs can appear on the record or its payload.
         if is_codex:
             turn_id = obj.get("turn_id")
             turn_payload = obj.get("payload")
@@ -311,14 +311,14 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
                 total_u = info.get("total_token_usage")
                 last_u = info.get("last_token_usage")
-                # // CHANGED: Empty metadata is not evidence of measured zero usage.
+                # Empty metadata is not evidence of measured zero usage.
                 total_u = total_u if isinstance(total_u, dict) and any(_usage_completeness(total_u).values()) else None
                 last_u = last_u if isinstance(last_u, dict) and any(_usage_completeness(last_u).values()) else None
                 if total_u is None and last_u is None:
                     continue
-                if not current_model:  # // CHANGED
+                if not current_model:
                     codex_model_missing = True
-                if obj.get("shared") is True or payload.get("shared") is True:  # // CHANGED
+                if obj.get("shared") is True or payload.get("shared") is True:
                     codex_model_missing = True
                 providers.add("codex")
                 codex_has_in_window = True
@@ -329,32 +329,32 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                         int(total_u.get("output_tokens", 0) or 0),
                         int(total_u.get("cached_input_tokens", total_u.get("cache_read_input_tokens", 0)) or 0),
                     )
-                    fresh_usage = sig not in codex_seen_totals  # // CHANGED
+                    fresh_usage = sig not in codex_seen_totals
                     if fresh_usage:
                         codex_seen_totals.add(sig)
                         codex_unique_tc_turns += 1
                 else:
-                    fresh_usage = True  # // CHANGED
+                    fresh_usage = True
                     codex_unique_tc_turns += 1
                 if isinstance(last_u, dict):
-                    for key, known in _usage_completeness(last_u).items():  # // CHANGED
-                        codex_complete[key] &= known  # // CHANGED
+                    for key, known in _usage_completeness(last_u).items():
+                        codex_complete[key] &= known
                     codex_last_in += int(last_u.get("input_tokens", 0) or 0)
                     codex_last_out += int(last_u.get("output_tokens", 0) or 0)
                     codex_last_cache += int(
                         last_u.get("cached_input_tokens", last_u.get("cache_read_input_tokens", 0)) or 0
                     )
-                # // CHANGED: Alternate cost fields and repeated snapshots are not additive.
-                event_has_cost = False  # // CHANGED
+                # Alternate cost fields and repeated snapshots are not additive.
+                event_has_cost = False
                 for c_key in ("estimated_cost", "cost") if fresh_usage else ():
                     c_val = payload.get(c_key, info.get(c_key))
                     if isinstance(c_val, (int, float)):
-                        codex_cost_total += float(c_val)  # // CHANGED
-                        codex_has_cost = True  # // CHANGED
-                        event_has_cost = True  # // CHANGED
-                        break  # // CHANGED
-                if fresh_usage:  # // CHANGED
-                    codex_complete["estimated_cost"] &= event_has_cost  # // CHANGED
+                        codex_cost_total += float(c_val)
+                        codex_has_cost = True
+                        event_has_cost = True
+                        break
+                if fresh_usage:
+                    codex_complete["estimated_cost"] &= event_has_cost
                 continue
 
         # 2. Pi (or generic assistant message) usage objects
@@ -365,13 +365,13 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
         ):
             prov = msg.get("provider") or obj.get("provider") or ("codex" if is_codex else "pi")
             providers.add(str(prov))
-            if not is_codex:  # // CHANGED: Pi attributes per-message usage; Codex totals have one authority.
+            if not is_codex:  # Pi attributes per-message usage; Codex totals have one authority.
                 model = None if obj.get("shared") is True or msg.get("shared") is True else msg.get("model")
-                if cutoff is not None and record_time is None:  # // CHANGED
+                if cutoff is not None and record_time is None:
                     model = None
                 per_model_complete &= _attribute_model(per_model, model, usage)
-            for key, known in _usage_completeness(usage).items():  # // CHANGED
-                complete[key] &= known  # // CHANGED
+            for key, known in _usage_completeness(usage).items():
+                complete[key] &= known
             tokens_in += int(usage.get("input", usage.get("input_tokens", 0)) or 0)
             tokens_out += int(usage.get("output", usage.get("output_tokens", 0)) or 0)
             cache_read += int(
@@ -379,8 +379,8 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
             )
             turns += 1
             cost_obj = usage.get("cost")
-            complete["estimated_cost"] &= isinstance(cost_obj, (int, float)) or (  # // CHANGED
-                isinstance(cost_obj, dict) and isinstance(cost_obj.get("total"), (int, float)))  # // CHANGED
+            complete["estimated_cost"] &= isinstance(cost_obj, (int, float)) or (
+                isinstance(cost_obj, dict) and isinstance(cost_obj.get("total"), (int, float)))
             if isinstance(cost_obj, dict) and cost_obj.get("total") is not None:
                 cost_total += float(cost_obj["total"])
                 has_cost = True
@@ -390,10 +390,10 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
 
     if codex_has_in_window:
         if codex_latest_total is not None:
-            # // CHANGED: A cumulative snapshot can restore previously absent fields.
+            # A cumulative snapshot can restore previously absent fields.
             for key, known in _usage_completeness(codex_latest_total).items():
                 codex_complete[key] = known and (codex_pre_since_total is None or _usage_completeness(codex_pre_since_total)[key])
-            # // CHANGED: A reset cumulative counter is an unknown window, not measured zero.
+            # A reset cumulative counter is an unknown window, not measured zero.
             if codex_pre_since_total is not None:
                 latest_fields = _model_tokens(codex_latest_total)
                 baseline_fields = _model_tokens(codex_pre_since_total)
@@ -413,7 +413,7 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 if codex_pre_since_total
                 else 0
             )
-            # // CHANGED: Do not add duplicate generic-message usage to Codex totals.
+            # Do not add duplicate generic-message usage to Codex totals.
             tokens_in = max(0, int(codex_latest_total.get("input_tokens", 0) or 0) - base_in)
             tokens_out = max(0, int(codex_latest_total.get("output_tokens", 0) or 0) - base_out)
             cache_read = max(
@@ -427,19 +427,19 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 - base_cache,
             )
         else:
-            tokens_in = codex_last_in  # // CHANGED
-            tokens_out = codex_last_out  # // CHANGED
-            cache_read = codex_last_cache  # // CHANGED
-        # CHANGED: Prefer explicit markers when commentary adds assistant messages.
-        turns = (  # // CHANGED: Same authority rule for duplicate message turn counts.
+            tokens_in = codex_last_in
+            tokens_out = codex_last_out
+            cache_read = codex_last_cache
+        # Prefer explicit markers when commentary adds assistant messages.
+        turns = (  # Same authority rule for duplicate message turn counts.
             len(codex_turn_ids)
             or codex_task_starts
             or codex_turn_contexts
             or codex_assistant_turns
             or codex_unique_tc_turns
         )
-        complete = codex_complete  # // CHANGED
-        # // CHANGED: Multi-model cumulative totals cannot be divided reliably.
+        complete = codex_complete
+        # Multi-model cumulative totals cannot be divided reliably.
         per_model = {}
         model = next(iter(codex_models)) if len(codex_models) == 1 and not codex_model_missing else None
         measured = {"input_tokens": tokens_in if complete["tokens_in"] else None,
@@ -453,11 +453,11 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
         "cache_read_tokens": cache_read,
         "turns": turns,
         "providers": providers,
-        "estimated_cost": codex_cost_total if codex_has_cost else (cost_total if has_cost else None),  # // CHANGED
+        "estimated_cost": codex_cost_total if codex_has_cost else (cost_total if has_cost else None),
         "counted": turns > 0,
-        "completeness": complete,  # // CHANGED: Existing numeric values remain observed subtotals.
-        "per_model": per_model,  # // CHANGED
-        "per_model_complete": bool(per_model and per_model_complete and turns > 0),  # // CHANGED
+        "completeness": complete,  # Existing numeric values remain observed subtotals.
+        "per_model": per_model,
+        "per_model_complete": bool(per_model and per_model_complete and turns > 0),
     }
 
 
@@ -469,7 +469,7 @@ def account_session_logs(
 ) -> dict[str, Any]:
     """Aggregate real token and cache usage across Pi and Codex JSONL session logs."""
     dirs = list(log_dirs) if log_dirs is not None else ([] if session_files else default_log_dirs())
-    files = _iter_jsonl_files(dirs, list(session_files or []), include_usage=log_dirs is not None)  # // CHANGED
+    files = _iter_jsonl_files(dirs, list(session_files or []), include_usage=log_dirs is not None)
 
     total_in = 0
     total_out = 0
@@ -479,33 +479,33 @@ def account_session_logs(
     has_cost = False
     providers_seen: set[str] = set()
     scanned = 0
-    # // CHANGED: Missing sources and unmeasured fields invalidate only full-total claims.
+    # Missing sources and unmeasured fields invalidate only full-total claims.
     complete = dict.fromkeys(("tokens_in", "tokens_out", "cache_read_tokens", "estimated_cost"), True)
     missing = [str(path) for path in dirs if not path.exists()]
-    missing.extend(str(path) for path in session_files or [] if not path.is_file())  # // CHANGED
+    missing.extend(str(path) for path in session_files or [] if not path.is_file())
     if missing:
         complete = dict.fromkeys(complete, False)
-    # // CHANGED: Model attribution is available only for caller-declared task sources.
+    # Model attribution is available only for caller-declared task sources.
     per_model: dict = {}
     per_model_complete = (log_dirs is not None or bool(session_files)) and not missing
 
     want_prov = provider.strip().lower()
     for fpath in files:
         scanned += 1
-        try:  # // CHANGED: Preserve observed files if another requested source is unreadable.
+        try:  # Preserve observed files if another requested source is unreadable.
             rec = _parse_session_file(fpath, since=since)
         except (OSError, ValueError) as exc:
-            missing.append(f"{fpath}: {type(exc).__name__}")  # // CHANGED: Never echo raw log values.
+            missing.append(f"{fpath}: {type(exc).__name__}")  # Never echo raw log values.
             complete = dict.fromkeys(complete, False)
-            per_model_complete = False  # // CHANGED
+            per_model_complete = False
             continue
         if not rec["counted"]:
-            complete = dict.fromkeys(complete, False)  # // CHANGED
-            per_model_complete = False  # // CHANGED
+            complete = dict.fromkeys(complete, False)
+            per_model_complete = False
             continue
         file_provs = {p.lower() for p in rec["providers"]}
         if want_prov != "all":
-            if want_prov == "pi" and file_provs <= {"antigravity", "grok"}:  # // CHANGED
+            if want_prov == "pi" and file_provs <= {"antigravity", "grok"}:
                 continue
             if want_prov == "pi" and "codex" in file_provs and len(file_provs) == 1:
                 continue
@@ -513,9 +513,9 @@ def account_session_logs(
                 continue
             if want_prov not in {"pi", "codex"} and want_prov not in file_provs:
                 continue
-        for key in complete:  # // CHANGED
-            complete[key] &= rec["completeness"][key]  # // CHANGED
-        if log_dirs is not None or session_files:  # // CHANGED
+        for key in complete:
+            complete[key] &= rec["completeness"][key]
+        if log_dirs is not None or session_files:
             _merge_model_usage(per_model, rec["per_model"])
             per_model_complete &= rec["per_model_complete"]
         total_in += rec["tokens_in"]
@@ -544,10 +544,10 @@ def account_session_logs(
         "providers": sorted(providers_seen),
         "estimated_cost": round(total_cost, 6) if has_cost else None,
         "source_files_scanned": scanned,
-        "completeness": {key: known and bool(providers_seen) for key, known in complete.items()},  # // CHANGED
-        "source_errors": missing,  # // CHANGED
-        "per_model": dict(sorted(per_model.items())),  # // CHANGED
-        "per_model_complete": bool(per_model_complete and per_model),  # // CHANGED
+        "completeness": {key: known and bool(providers_seen) for key, known in complete.items()},
+        "source_errors": missing,
+        "per_model": dict(sorted(per_model.items())),
+        "per_model_complete": bool(per_model_complete and per_model),
     }
 
 

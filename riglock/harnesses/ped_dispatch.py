@@ -1,4 +1,4 @@
-"""Read-only PED routing and dispatch preflight. Never starts or messages a worker. // CHANGED"""
+"""Read-only PED routing and dispatch preflight. Never starts or messages a worker."""
 from __future__ import annotations
 
 import argparse
@@ -57,7 +57,7 @@ def _history(run: str, pending: set[str]) -> dict:
             raise ValueError("Worker history changed during preflight.")
         for worker in data["workers"]:
             if (worker["runId"] != run or not all(isinstance(worker[k], str) and worker[k].strip()
-                                                  for k in ("taskId", "dispatchId"))):  # // CHANGED
+                                                  for k in ("taskId", "dispatchId"))):
                 raise ValueError("Worker history is inconsistent.")
             if worker["taskId"] in pending:
                 found.setdefault(worker["taskId"], worker["dispatchId"])
@@ -78,7 +78,7 @@ def _history(run: str, pending: set[str]) -> dict:
 def preflight(run: str, task: str = "") -> dict:
     """Return only exceptions and ready IDs. Omit titles, specs, mail, results and terminal data."""
     data = _read_orca("task-list", run)
-    page = data.get("page", {})  # // CHANGED: an incomplete snapshot cannot authorize a dispatch.
+    page = data.get("page", {})  # an incomplete snapshot cannot authorize a dispatch.
     if (data["runId"] != run or data.get("warnings") or not isinstance(data["tasks"], list)
             or not isinstance(page, dict) or data.get("hasMore") or data.get("nextCursor")
             or page.get("hasMore") or page.get("nextCursor")

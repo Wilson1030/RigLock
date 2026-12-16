@@ -141,7 +141,7 @@ def _parse_git_diff_lines(repo: Path, base: str | None) -> dict[str, set[int]]:
 
     changed: dict[str, set[int]] = {}
     current_file: str | None = None
-    # CHANGED: Git uses LF separators and can quote paths even with core.quotePath=false.
+    # Git uses LF separators and can quote paths even with core.quotePath=false.
     for raw_line in out.split("\n"):
         if raw_line.startswith(("+++ b/", '+++ "b/')):
             path = raw_line[4:].removesuffix("\t")
@@ -377,7 +377,7 @@ def _build_isolated_workspace(
         for fix in fixtures or []:
             _copy_fixture_path(repo, ws, fix)
     else:
-        # CHANGED: A subdirectory can share a Git index with an ancestor.
+        # A subdirectory can share a Git index with an ancestor.
         if any((parent / ".git").exists() for parent in (repo, *repo.parents)):
             err_tail = proc.stderr.decode("utf-8", errors="replace").strip()[-500:]
             raise WorkspaceIsolationError(
@@ -574,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.timeout,
         fixtures=args.fixture,
     )
-    # CHANGED: Preserve non-ASCII paths in JSON on legacy stdout encodings.
+    # Preserve non-ASCII paths in JSON on legacy stdout encodings.
     print(json.dumps(report, indent=2))
     ok = (
         report["baseline_passed"]

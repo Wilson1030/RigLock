@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor  # // CHANGED
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -48,14 +48,14 @@ def build_tail(lines: list[str]) -> str:
     text = "\n".join(tail)
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) > TAIL_MAX_BYTES:
-        # // CHANGED: count the marker and drop any partial UTF-8 character.
+        # count the marker and drop any partial UTF-8 character.
         marker = "... [tail truncated to last 4 KB] ...\n"
         text = marker + encoded[-(TAIL_MAX_BYTES - len(marker)):].decode("utf-8", errors="ignore")
     return text
 
 
 def extract_bounded_snippet(lines: list[str], window: int) -> list[str]:
-    # // CHANGED: bound even a single giant diagnostic. Keep the error and nearby text.
+    # bound even a single giant diagnostic. Keep the error and nearby text.
     window = max(1, window)
     hit = next((i for i, line in enumerate(lines) if ERROR_PATTERNS.search(line)), None)
     if hit is None:
@@ -77,7 +77,7 @@ def extract_bounded_snippet(lines: list[str], window: int) -> list[str]:
 
 def git_probe(cwd: Path) -> tuple[str | None, bool]:
     """Return (HEAD sha, dirty) for the git repo containing cwd; (None, False) if none."""
-    # // CHANGED: one snapshot, including detached HEAD. Probe failures never grant cache hits.
+    # one snapshot, including detached HEAD. Probe failures never grant cache hits.
     try:
         status = subprocess.run(
             ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z"],
@@ -148,7 +148,7 @@ def compute_input_digest(cwd: Path, cmd_label: str, input_files: list[str] | Non
         if fpath.is_file():
             h.update(fpath.read_bytes())
     try:
-        # // CHANGED: independent reads, with identical status, file and patch digest order.
+        # independent reads, with identical status, file and patch digest order.
         with ThreadPoolExecutor(max_workers=1) as pool:
             patch = pool.submit(subprocess.run, ["git", "diff", "--no-color", "--binary", "HEAD"],
                                 cwd=str(cwd), capture_output=True)
@@ -322,10 +322,10 @@ def main() -> int:
     ledger_path: Path | None = None
     assertion_id = args.assertion_id or sha256_text(cmd_label)[:12]
     input_files = [f.strip() for f in args.input_files.split(",") if f.strip()]
-    # // CHANGED: only a ledger or evidence uses an input digest.
+    # only a ledger or evidence uses an input digest.
     input_digest = args.input_digest
     if args.ledger and args.no_cache and not input_digest:
-        # // CHANGED: no cache can be accepted here. Both inputs precede execution.
+        # no cache can be accepted here. Both inputs precede execution.
         with ThreadPoolExecutor(max_workers=1) as pool:
             probe = pool.submit(git_probe, target_dir)
             input_digest = compute_input_digest(target_dir, cmd_label, input_files=input_files)
@@ -412,7 +412,7 @@ def main() -> int:
 
     skipped_run = (exit_code == 0) and is_skip_output(lines)
     verdict_label = "SKIP" if skipped_run else ("PASS" if exit_code == 0 else "FAIL")
-    if ledger_path is not None and head_sha:  # // CHANGED: one path for PASS, FAIL and SKIP.
+    if ledger_path is not None and head_sha:  # one path for PASS, FAIL and SKIP.
         records = load_verify_ledger(ledger_path)
         records[assertion_id] = {
             "assertion_id": assertion_id,
@@ -470,7 +470,7 @@ def main() -> int:
         return exit_code
 
     if exit_code == 0:
-        tail = extract_bounded_snippet(lines[-3:], 3) if lines else ["(no output)"]  # // CHANGED
+        tail = extract_bounded_snippet(lines[-3:], 3) if lines else ["(no output)"]
         print(f"[{verdict_label}] exit_code=0 | duration_ms={duration_ms} | cmd={cmd_label}")
         for ln in tail:
             print(f"  {ln}")
