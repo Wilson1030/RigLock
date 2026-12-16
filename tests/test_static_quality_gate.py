@@ -411,7 +411,7 @@ class StaticQualityGateTests(unittest.TestCase):
 
             def tracking_walk(top, *args, **kwargs):
                 for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
-                    visited_dirs.append(Path(dirpath).relative_to(root).as_posix())
+                    visited_dirs.append(Path(dirpath).resolve().relative_to(root.resolve()).as_posix())
                     yield dirpath, dirnames, filenames
 
             with patch.object(gate.os, "walk", side_effect=tracking_walk):
