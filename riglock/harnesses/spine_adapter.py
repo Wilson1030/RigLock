@@ -291,7 +291,7 @@ def resolve_spine(mode: str = "auto", subcmd: str = "gate", bitelock_bin: str = 
 
 def run_with_spine(mode: str, subcmd: str, args: list[str], cwd: Path, bitelock_bin: str = "") -> dict:
     """Run the staged guard before accepting an optional native result in auto mode."""
-    if mode == "auto" and subcmd == "pre-commit-check":  # CHANGED
+    if mode == "auto" and subcmd == "pre-commit-check":
         result = PythonSpine().run(subcmd, args, cwd)
         result["fallback_used"] = True
         translated = _native_command(subcmd, args, cwd)
@@ -335,21 +335,21 @@ def benchmark_spines(repo: Path, bitelock_bin: str = "", iterations: int = 3) ->
 
     py_times: list[float] = []
     bl_times: list[float] = []
-    python_exits: list[int | None] = []  # CHANGED
-    bitelock_exits: list[int | None] = []  # CHANGED
+    python_exits: list[int | None] = []
+    bitelock_exits: list[int | None] = []
 
     for _ in range(max(1, iterations)):
         py_result = py_spine.run("pre-commit-check", args, resolved_repo)
         py_times.append(float(py_result["elapsed_ms"]))
-        python_exits.append(py_result.get("exit_code"))  # CHANGED
+        python_exits.append(py_result.get("exit_code"))
         if bl_available and bl_spine is not None:
             bl_result = bl_spine.run("pre-commit-check", args, resolved_repo)
             bl_times.append(float(bl_result["elapsed_ms"]))
-            bitelock_exits.append(bl_result.get("exit_code"))  # CHANGED
+            bitelock_exits.append(bl_result.get("exit_code"))
 
     python_ms = round(sum(py_times) / len(py_times), 2)
     bitelock_ms = round(sum(bl_times) / len(bl_times), 2) if bl_times else None
-    comparable = (  # CHANGED
+    comparable = (
         bl_available
         and bitelock_exits == python_exits
         and all(rc == 0 for rc in bitelock_exits)
@@ -369,8 +369,8 @@ def benchmark_spines(repo: Path, bitelock_bin: str = "", iterations: int = 3) ->
         "comparable": comparable,
         "speedup": speedup,
         "speedup_ratio": speedup,
-        "bitelock_exit_code": bitelock_exits[-1] if bitelock_exits else None,  # CHANGED
-        "python_exit_code": python_exits[-1],  # CHANGED
+        "bitelock_exit_code": bitelock_exits[-1] if bitelock_exits else None,
+        "python_exit_code": python_exits[-1],
     }
 
 

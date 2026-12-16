@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
-if __package__ in (None, ""):  # CHANGED
+if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
@@ -274,8 +274,8 @@ def banned_tracked(repo: Path) -> list[str]:
     return [f for f in out(repo, "ls-files").splitlines() if any(re.fullmatch(p, f) for p in BANNED)]
 
 
-def main_json(repo: Path, rel: str, revision: str = "main") -> dict:  # // CHANGED
-    proc = git(repo, "show", f"{revision}:{rel}", check=False)  # // CHANGED
+def main_json(repo: Path, rel: str, revision: str = "main") -> dict:
+    proc = git(repo, "show", f"{revision}:{rel}", check=False)
     if proc.returncode != 0:
         msg = f"{rel} not found on main (policy must live on main)"
         raise GateError(msg, [make_violation("POLICY_MISSING_ON_MAIN", rel, 0, msg,
@@ -594,12 +594,12 @@ def check_policy_self_protection(changed_files: list[str]) -> list[dict]:
     return violations
 
 
-def resolve_allowed_paths(repo: Path, policy: dict, allowed_paths_csv: str = "", feature_id: str = "", revision: str = "main") -> list[str] | None:  # // CHANGED
+def resolve_allowed_paths(repo: Path, policy: dict, allowed_paths_csv: str = "", feature_id: str = "", revision: str = "main") -> list[str] | None:
     """Resolve allowed_paths from CLI flag, FEATURE_MAP.json (--feature), or RISK_POLICY.json."""
     if allowed_paths_csv.strip():
         return [normalize_posix_path(p) for p in allowed_paths_csv.split(",") if p.strip()]
     if feature_id.strip():
-        proc = git(repo, "show", f"{revision}:{FEATURE_MAP}", check=False)  # // CHANGED
+        proc = git(repo, "show", f"{revision}:{FEATURE_MAP}", check=False)
         if proc.returncode == 0:
             raw_text = proc.stdout
         elif (repo / FEATURE_MAP).exists():
@@ -920,7 +920,7 @@ def filter_noise_diff(diff_text: str) -> tuple[str, list[str]]:
     return "\n".join(kept).strip(), sorted(set(excluded))
 
 
-# // CHANGED: Review immutable commits even if main or the task branch moves after gate.
+# Review immutable commits even if main or the task branch moves after gate.
 def _audit_range(worktree: Path, summary: dict) -> str:
     pins = [str(summary.get(key, "")) for key in ("main_sha", "head_sha")]
     valid = [bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", pin)) for pin in pins]
@@ -931,7 +931,7 @@ def _audit_range(worktree: Path, summary: dict) -> str:
     return "..".join(pins)
 
 
-# // CHANGED: Bound extreme source/contract lines and total included text without hiding omissions.
+# Bound extreme source/contract lines and total included text without hiding omissions.
 def _bounded_audit_text(text: str, max_lines: int, max_chars: int = 24576, label: str = "diff") -> tuple[str, dict]:
     lines = text.splitlines()
     selected = lines[:max_lines] if max_lines > 0 else lines
@@ -953,12 +953,12 @@ def _bounded_audit_text(text: str, max_lines: int, max_chars: int = 24576, label
                       "preview_chars": len(rendered), "char_limit": max_chars, "line_char_limit": 512}
 
 
-# // CHANGED: Preserve existing semantic fields while separating bounded previews from complete evidence.
+# Preserve existing semantic fields while separating bounded previews from complete evidence.
 def _audit_brief_summary(task: str, worktree: Path, summary_payload: dict, violations: list,
                          patch_info: dict, excluded_noise: list[str], revision: str) -> dict:
     return {
         "task": task,
-        "head_sha": revision.split("..", 1)[1],  # // CHANGED
+        "head_sha": revision.split("..", 1)[1],
         "main_sha": revision.split("..", 1)[0], "diff_range": revision,
         "computed_mode": summary_payload.get("computed_mode", ""),
         "risk_tier": summary_payload.get("risk_tier", ""),
@@ -978,7 +978,7 @@ def _audit_brief_summary(task: str, worktree: Path, summary_payload: dict, viola
     }
 
 
-# // CHANGED: Deterministic first-context navigation; full evidence and independent review remain mandatory.
+# Deterministic first-context navigation; full evidence and independent review remain mandatory.
 def _write_audit_index(active: Path, task: str, summary: dict) -> None:
     revision = summary["diff_range"]
     text = (
@@ -1003,7 +1003,7 @@ def write_audit_brief(
     violations: list[dict] | None = None, max_diff_lines: int = 400,
 ) -> Path:
     """Write the compatible human brief and a compact, pinned AUDIT_INDEX.md handoff."""
-    # // CHANGED: One ordinary-context pinned diff supplies both artifacts; zero-context gate checks stay unchanged.
+    # One ordinary-context pinned diff supplies both artifacts; zero-context gate checks stay unchanged.
     p = task_paths(repo, task)
     p["active"].mkdir(parents=True, exist_ok=True)
     revision = _audit_range(worktree, summary_payload)
@@ -1019,7 +1019,7 @@ def write_audit_brief(
     ]
     verify_spec = repo / ".project" / "01_VERIFY_SPEC.md"
     if verify_spec.exists():
-        # // CHANGED: Huge contract lines also require an explicit expansion rather than unbounded ingestion.
+        # Huge contract lines also require an explicit expansion rather than unbounded ingestion.
         contract, _ = _bounded_audit_text(verify_spec.read_text(encoding="utf-8", errors="replace"), 60, 8192, "contract")
         sections.append("## Task Boundary Contract (.project/01_VERIFY_SPEC.md)\n" + contract + "\n")
     sections.append(
@@ -1029,13 +1029,13 @@ def write_audit_brief(
     )
     brief_path = p["active"] / "AUDIT_BRIEF.md"
     sections.append(f"## Complete Pinned Review\nRead AUDIT_INDEX.md. Full range: `{revision}`. "
-                    "Expand all omitted paths and lines before issuing a verdict.\n")  # // CHANGED
+                    "Expand all omitted paths and lines before issuing a verdict.\n")
     brief_path.write_text("\n".join(sections), encoding="utf-8")
-    _write_audit_index(p["active"], task, brief_summary)  # // CHANGED
+    _write_audit_index(p["active"], task, brief_summary)
     return brief_path
 
 
-def _task_usage(a) -> dict:  # // CHANGED: parse only explicit task files, never global history.
+def _task_usage(a) -> dict:  # parse only explicit task files, never global history.
     paths = getattr(a, "session_file", None)
     if not paths:
         return {}
@@ -1059,7 +1059,7 @@ def append_telemetry(
     summary: dict,
     loc_added: int,
     loc_deleted: int,
-    usage: dict | None = None,  # // CHANGED
+    usage: dict | None = None,
 ) -> None:
     """Append 1 compact JSON telemetry record on successful merge."""
     gate_attempts = int(meta.get("gate_attempts", 1))
@@ -1091,7 +1091,7 @@ def append_telemetry(
         val = meta.get(opt_key) if meta.get(opt_key) is not None else summary.get(opt_key)
         if val is not None and val != "":
             record[opt_key] = val
-    if usage:  # // CHANGED: keep session paths and raw logs out of the receipt.
+    if usage:  # keep session paths and raw logs out of the receipt.
         record.update(usage)
     telemetry_path.parent.mkdir(parents=True, exist_ok=True)
     with telemetry_path.open("a", encoding="utf-8") as fh:
@@ -1154,7 +1154,7 @@ def _create_coordinator_key(path: Path) -> None:
 
 
 def coordinator_hmac_key(repo: Path, override: str = "", *, create: bool = False) -> bytes:
-    location = resolve_hmac_key_file(override or None)  # CHANGED
+    location = resolve_hmac_key_file(override or None)
     try:
         encoded_key = validate_hmac_key(location, repo)
         if create and encoded_key is None:
@@ -1270,9 +1270,9 @@ def verify_receipt_state(target: Path, receipt_path: Path, expected_receipt_sha2
     return fp, receipt
 
 
-def classify(worktree: Path, policy: dict, totals: tuple[int, int] | None = None, revision: str = "main..HEAD") -> dict:  # // CHANGED
+def classify(worktree: Path, policy: dict, totals: tuple[int, int] | None = None, revision: str = "main..HEAD") -> dict:
     """Mechanical decision from name-status: M/D/R/C of tests escalates, pure A does not."""
-    rows = [ln.split("\t") for ln in out(worktree, "diff", "--name-status", revision).splitlines() if ln]  # // CHANGED
+    rows = [ln.split("\t") for ln in out(worktree, "diff", "--name-status", revision).splitlines() if ln]
     statuses: dict[str, set[str]] = {}
     for row in rows:
         st = row[0][0]
@@ -1280,7 +1280,7 @@ def classify(worktree: Path, policy: dict, totals: tuple[int, int] | None = None
         for path in paths:
             statuses.setdefault(normalize_posix_path(path), set()).add(st)
     files = list(statuses)
-    lines = sum(totals if totals is not None else _numstat_totals(worktree, revision))  # // CHANGED
+    lines = sum(totals if totals is not None else _numstat_totals(worktree, revision))
     test_pats = [normalize_posix_path(p) for p in policy.get("test_paths", TESTS)]
     prot_pats = [normalize_posix_path(p) for p in policy.get("protected_paths", [])]
     tests = lambda f: any(fnmatch.fnmatch(f, pat) for pat in test_pats)
@@ -1494,7 +1494,7 @@ def _find_python_test_command(policy: dict, commands: list[dict]) -> str | None:
     return None
 
 
-# // CHANGED: Keep unchanged failure details while keeping command-snapshot orchestration small.
+# Keep unchanged failure details while keeping command-snapshot orchestration small.
 def _mutation_violations(mut_rep: dict) -> list[dict]:
     violations: list[dict] = []
     for surv in mut_rep.get("survivors", []):
@@ -1521,7 +1521,7 @@ def _mutation_violations(mut_rep: dict) -> list[dict]:
 def _run_mutation_gate(
     a, repo: Path, worktree: Path, p: dict, head: str, main_sha: str, mode: str,
     decision: dict, evidence: list, skipped: list[str], policy: dict, risk_tier: str,
-    static_quality: dict, commands: list[dict] | None = None,  # // CHANGED
+    static_quality: dict, commands: list[dict] | None = None,
 ) -> dict:
     """Run diff-scoped mutation_probe on standard/high Python changes, or return explicit SKIP."""
     if risk_tier not in {"standard", "high"}:
@@ -1529,7 +1529,7 @@ def _run_mutation_gate(
     changed_py = [normalize_posix_path(f) for f in decision["changed_files"] if f.endswith(".py") and (worktree / f).is_file()]
     if not changed_py:
         return {"status": "SKIP", "reason": "no Python files changed"}
-    if commands is None:  # // CHANGED: Reuse the same pinned command definitions as ordinary verification.
+    if commands is None:  # Reuse the same pinned command definitions as ordinary verification.
         commands = main_json(repo, VERIFY, main_sha).get("commands", [])
     py_test_cmd = _find_python_test_command(policy, commands)
     if not py_test_cmd:
@@ -1556,7 +1556,7 @@ def _run_mutation_gate(
             "killed": mut_rep.get("killed", 0),
             "survived": mut_rep.get("survived", 0),
         }
-    violations = _mutation_violations(mut_rep)  # // CHANGED
+    violations = _mutation_violations(mut_rep)
     mut_status = {"status": mut_rep.get("status", "FAIL"), "mutants_tested": mut_rep.get("mutants_tested", 0)}
     sp = write_summary(p, a.task, head, main_sha, mode, decision, evidence, False, skipped,
                        risk_tier=risk_tier, static_quality=static_quality, mutation_status=mut_status)
@@ -1567,14 +1567,14 @@ def _run_mutation_gate(
 
 def _run_static_gate_checks(
     a, repo: Path, worktree: Path, p: dict, head: str, main_sha: str, policy: dict, decision: dict,
-    totals: tuple[int, int] | None = None, diff_text: str | None = None,  # // CHANGED
+    totals: tuple[int, int] | None = None, diff_text: str | None = None,
 ) -> tuple[str, list[dict], dict, dict]:
     """Run scope, policy, anti-gaming, simplicity, custom diff, and static quality rules before verify commands."""
-    if diff_text is None:  # // CHANGED: Only the same pinned zero-context snapshot is reused.
+    if diff_text is None:  # Only the same pinned zero-context snapshot is reused.
         diff_text = git(worktree, "diff", "--unified=0", "--no-color", f"{main_sha}..{head}").stdout
     added_lines = collect_added_lines(worktree, diff_text=diff_text)
-    loc_added, loc_deleted = totals if totals is not None else _numstat_totals(worktree, f"{main_sha}..{head}")  # // CHANGED
-    allowed_paths = resolve_allowed_paths(repo, policy, getattr(a, "allowed_paths", ""), getattr(a, "feature", ""), main_sha)  # // CHANGED
+    loc_added, loc_deleted = totals if totals is not None else _numstat_totals(worktree, f"{main_sha}..{head}")
+    allowed_paths = resolve_allowed_paths(repo, policy, getattr(a, "allowed_paths", ""), getattr(a, "feature", ""), main_sha)
     warnings: list[dict] = []
     groups = (
         ("allowed_paths", check_allowed_paths(decision["changed_files"], allowed_paths)),
@@ -1611,7 +1611,7 @@ def _run_static_gate_checks(
 
 def _run_verify_commands(
     a, repo: Path, worktree: Path, p: dict, head: str, main_sha: str, mode: str, decision: dict,
-    prior_passes: dict, commands: list[dict] | None = None,  # // CHANGED
+    prior_passes: dict, commands: list[dict] | None = None,
 ) -> tuple[list, list[str], str]:
     """Execute VERIFY_COMMANDS.json checks via run_check.py and record evidence."""
     evidence: list = []
@@ -1621,7 +1621,7 @@ def _run_verify_commands(
     ledger_path = p["active"] / "verify_ledger.json"
     env = {"PED_TEST_DB_DIR": tempfile.mkdtemp(prefix=f"ped_{a.task}_", dir=str(p["active"])),
            "PED_REPO_ROOT": str(worktree)}
-    if commands is None:  # // CHANGED
+    if commands is None:
         commands = main_json(repo, VERIFY, main_sha).get("commands", [])
     names = [item.get("name", "check") for item in commands]
     filenames = [f"gate_{re.sub(r'[^A-Za-z0-9_.-]+', '-', name)}.json" for name in names]
@@ -1703,10 +1703,10 @@ def _require_stable_gate_tree(worktree: Path, fp: dict[str, str], head: str) -> 
 RISK_RANK = {"fast": 0, "standard": 1, "high": 2}
 
 
-def _main_feature_risk(repo: Path, feature_id: str, revision: str = "main") -> str:  # // CHANGED
+def _main_feature_risk(repo: Path, feature_id: str, revision: str = "main") -> str:
     if not feature_id:
         return ""
-    proc = git(repo, "show", f"{revision}:{FEATURE_MAP}", check=False)  # // CHANGED
+    proc = git(repo, "show", f"{revision}:{FEATURE_MAP}", check=False)
     if proc.returncode != 0:
         return ""
     try:
@@ -1716,13 +1716,13 @@ def _main_feature_risk(repo: Path, feature_id: str, revision: str = "main") -> s
         return ""
 
 
-def _resolve_risk_tier(repo: Path, a, meta: dict, policy: dict, mode: str, feature_id: str = "", revision: str = "main") -> str:  # // CHANGED
+def _resolve_risk_tier(repo: Path, a, meta: dict, policy: dict, mode: str, feature_id: str = "", revision: str = "main") -> str:
     """Derive maximal risk_tier from pinned main policy/FEATURE_MAP/classify; CLI cannot downgrade."""
     feat = feature_id or getattr(a, "feature", "") or meta.get("feature", "")
     candidates = [
         str(mode or "standard").lower(),
         str(policy.get("risk_tier", "")).lower(),
-        _main_feature_risk(repo, str(feat), revision),  # // CHANGED
+        _main_feature_risk(repo, str(feat), revision),
         str(meta.get("risk_tier", "")).lower(),
         str(getattr(a, "risk_tier", "") or "").lower(),
     ]
@@ -1730,7 +1730,7 @@ def _resolve_risk_tier(repo: Path, a, meta: dict, policy: dict, mode: str, featu
     return max(valid, key=lambda c: RISK_RANK[c]) if valid else "standard"
 
 
-# // CHANGED: A call-local snapshot eliminates duplicate reads without caching mutable worktrees or executions.
+# A call-local snapshot eliminates duplicate reads without caching mutable worktrees or executions.
 def _gate_read_inputs(repo: Path, worktree: Path, main_sha: str, head: str) -> tuple:
     revision = f"{main_sha}..{head}"
     policy = main_json(repo, POLICY, main_sha)
@@ -1757,17 +1757,17 @@ def cmd_gate(a) -> int:
         repo, worktree, p["receipt"], task, main_sha, spawn, key)
     seal.unlink(missing_ok=True)
     p["receipt"].unlink(missing_ok=True)
-    policy, commands, totals, diff_text, decision = _gate_read_inputs(repo, worktree, main_sha, head)  # // CHANGED
+    policy, commands, totals, diff_text, decision = _gate_read_inputs(repo, worktree, main_sha, head)
     mode, warnings, simplicity_stats, static_quality = _run_static_gate_checks(
-        a, repo, worktree, p, head, main_sha, policy, decision, totals, diff_text  # // CHANGED
+        a, repo, worktree, p, head, main_sha, policy, decision, totals, diff_text
     )
     fp = compute_tree_fingerprint(worktree)
-    evidence, skipped, mode = _run_verify_commands(a, repo, worktree, p, head, main_sha, mode, decision, prior_passes, commands)  # // CHANGED
+    evidence, skipped, mode = _run_verify_commands(a, repo, worktree, p, head, main_sha, mode, decision, prior_passes, commands)
     _require_stable_gate_tree(worktree, fp, head)
     oracle_passed = (not skipped) and (len(evidence) >= 1)
-    risk_tier = _resolve_risk_tier(repo, a, meta, policy, mode, revision=main_sha)  # // CHANGED
+    risk_tier = _resolve_risk_tier(repo, a, meta, policy, mode, revision=main_sha)
     mutation_status = _run_mutation_gate(
-        a, repo, worktree, p, head, main_sha, mode, decision, evidence, skipped, policy, risk_tier, static_quality, commands  # // CHANGED
+        a, repo, worktree, p, head, main_sha, mode, decision, evidence, skipped, policy, risk_tier, static_quality, commands
     )
     receipt_payload = {
         "task": task, "head": fp["head"], "tree_sha": out(worktree, "rev-parse", "HEAD^{tree}"),
@@ -1944,7 +1944,7 @@ def _reset_warm_lane(worktree: Path, task: str) -> None:
     """Reset a reusable --warm-lane worktree onto updated main without tearing it down."""
     git(worktree, "checkout", "-B", f"task/{task}", "main")
     git(worktree, "clean", "-fd")
-def _require_destination(repo: Path, expected: str) -> None:  # // CHANGED
+def _require_destination(repo: Path, expected: str) -> None:
     """Revalidate the pinned tip, checkout and worktree immediately before merge."""
     rows = out(repo, "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
                "--untracked-files=normal", "-z").split("\0")
@@ -2050,7 +2050,7 @@ def cmd_merge(a) -> int:
     needs_verdict = (risk_tier == "high") or (not oracle_passed)
     binding = _verify_merge_binding(a, repo, p, spawn, receipt, key, needs_verdict)
     a.merge_audit["hmac_verified"] = True
-    usage = _task_usage(a)  # // CHANGED
+    usage = _task_usage(a)
     loc_added, loc_deleted = _numstat_totals(worktree, f"{receipt['main_sha']}..{receipt['head']}")
     _require_destination(repo, receipt["main_sha"])
     merged = git(repo, "merge", "--no-ff", receipt["head"], "-m",
@@ -2076,7 +2076,7 @@ def cmd_merge(a) -> int:
     clear_gate_metadata(repo, task)
     if getattr(a, "telemetry", False) or os.environ.get("RIGLOCK_TELEMETRY") == "1":
         telemetry_path = Path(a.telemetry_file).resolve() if getattr(a, "telemetry_file", "") else DEFAULT_TELEMETRY_FILE
-        append_telemetry(telemetry_path, repo, task, meta, s, loc_added, loc_deleted, usage)  # // CHANGED
+        append_telemetry(telemetry_path, repo, task, meta, s, loc_added, loc_deleted, usage)
     emit("ok", task, merged_sha, s["computed_mode"], s["diff_stat"], str(archive), fmt=fmt, audit=a.merge_audit)
     return 0
 
@@ -2357,7 +2357,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--feature", default="", help="Feature ID in .project/FEATURE_MAP.json for owned_files scope.")
         if "telemetry" in extra:
             p.add_argument("--telemetry", action="store_true", help="Opt in to writing local merge telemetry.")
-            p.add_argument("--session-file", action="append", type=Path, help="Task-only usage log for opt-in telemetry (repeatable).")  # // CHANGED
+            p.add_argument("--session-file", action="append", type=Path, help="Task-only usage log for opt-in telemetry (repeatable).")
             p.add_argument("--telemetry-file", default="", help="Override telemetry.jsonl path.")
         p.set_defaults(func=func)
     args = ap.parse_args(argv)
