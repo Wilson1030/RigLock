@@ -380,11 +380,15 @@ def run_uninstall(
     elif resolved_host and (target_root is not None or state_path is not None or (effective_dept and effective_dept.is_dir())):
         skill_names = _riglock_skill_names()
         eff_dept = effective_dept or (root / "dept" if resolved_host == "orca" else root / ".riglock")
+        agents_layout = ([root / "AGENTS.md"], root / ".agents" / "skills")
         host_files = {
             "orca": ([root / "SOUL.md", eff_dept / "CHARTER.md"], eff_dept / "skills"),
             "claude-code": ([root / "CLAUDE.md"], root / ".claude" / "skills"),
-            "codex": ([root / "AGENTS.md"], root / ".agents" / "skills"),
+            "codex": agents_layout,
             "cursor": ([root / ".cursor" / "rules" / "riglock.mdc"], None),
+            "grok": agents_layout,
+            "gemini": agents_layout,
+            "deepseek": agents_layout,
             "generic": ([root / "AGENTS.md"], None),
         }
         base_files, skills_root = host_files.get(resolved_host, ([], None))

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { findPython, PACKAGE_ROOT, runRiglockInTerminal, runRiglockJson } from "./python.js"; // CHANGED
 import { Palette, ThemeName, createPalette } from "./theme.js";
 
-export type HostName = "orca" | "claude-code" | "codex" | "cursor" | "generic";
+export type HostName = "orca" | "claude-code" | "codex" | "cursor" | "grok" | "gemini" | "deepseek" | "generic";
 export type PresetName = "auto" | "dual" | "single" | "gate-only";
 export type CostProfile = "lean" | "balanced" | "full";
 
@@ -103,6 +103,9 @@ const HOST_LABELS: Record<HostName, string> = {
   "claude-code": "Claude Code (CLAUDE.md + .claude/skills)",
   codex: "Codex CLI (AGENTS.md + .agents/skills)",
   cursor: "Cursor (.cursor/rules/riglock.mdc)",
+  grok: "xAI Grok (AGENTS.md + .agents/skills)",
+  gemini: "Gemini / Antigravity (AGENTS.md + .agents/skills)",
+  deepseek: "DeepSeek / Pi (AGENTS.md + .agents/skills)",
   generic: "Generic (AGENTS.md)",
 };
 

@@ -417,6 +417,21 @@ class TestAdapters(unittest.TestCase):
             self.assertEqual(res["action"], "deleted_empty_hook")
             self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
 
+    def test_grok_gemini_deepseek_install_agents_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for host in ("grok", "gemini", "deepseek"):
+                with self.subTest(host=host):
+                    proj = base / f"{host}_proj"
+                    res = install_host_adapter(host, proj, self.solved)
+                    self.assertEqual(res["host"], host)
+                    self.assertTrue((proj / "AGENTS.md").is_file())
+                    manifest_path = proj / ".riglock" / "manifest.json"
+                    self.assertTrue(manifest_path.is_file())
+                    self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["host"], host)
+                    self.assertTrue((proj / ".riglock" / "install-state.json").is_file())
+                    self.assertTrue((proj / ".agents" / "skills" / "laziness-refactor" / "SKILL.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

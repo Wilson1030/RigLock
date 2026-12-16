@@ -14,7 +14,7 @@ from unittest.mock import patch
 from riglock.adapters import chain_pre_commit_hook, install_host_adapter
 from riglock.dispatch import ensure_hmac_key
 from riglock.harnesses import git_gate, spine_adapter
-from riglock.lifecycle import run_demo, run_doctor, run_upgrade
+from riglock.lifecycle import run_demo, run_doctor, run_uninstall, run_upgrade
 from riglock.solver import solve_tiers
 
 
@@ -285,6 +285,46 @@ class TestLifecycle(unittest.TestCase):
         )
         d2 = json.loads(p2.stdout)
         self.assertEqual(d2["mode"], "dual-vendor")
+
+    def test_grok_gemini_deepseek_cli_dry_run_upgrade_and_uninstall(self) -> None:
+        solved = solve_tiers(["anthropic", "openai"])
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        for host in ("grok", "gemini", "deepseek"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = base / "proj"
+                repo.mkdir()
+                env = {
+                    **os.environ,
+                    "RIGLOCK_HMAC_KEY_FILE": str(base / "secrets" / "hmac.key"),
+                    "PYTHONPATH": repo_root,
+                }
+                proc = subprocess.run(
+                    [
+                        sys.executable, "-B", "-m", "riglock",
+                        "init", "--host", host, "--yes", "--dry-run", "--preset", "gate-only", "--json",
+                    ],
+                    cwd=str(repo),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                init_data = json.loads(proc.stdout)
+                self.assertEqual(init_data["host"], host)
+                self.assertTrue(init_data["dry_run"])
+
+                install_host_adapter(host, repo, solved)
+                up = run_upgrade(host, repo)
+                self.assertEqual(up["status"], "upgraded")
+                self.assertEqual(up["host"], host)
+                self.assertTrue(up["manifest_preserved"])
+
+                un = run_uninstall(repo_root=repo, host=host, target_root=repo)
+                self.assertEqual(un["status"], "uninstalled")
+                self.assertEqual(un["host"], host)
+                self.assertFalse((repo / "AGENTS.md").exists())
+                self.assertFalse((repo / ".agents" / "skills" / "laziness-refactor" / "SKILL.md").exists())
 
 
 if __name__ == "__main__":

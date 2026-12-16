@@ -5,7 +5,7 @@ import { ThemeName } from "./theme.js";
 const VALID_THEMES: readonly ThemeName[] = ["blue", "purple"];
 const VALID_PRESETS: readonly PresetName[] = ["auto", "dual", "single", "gate-only"];
 const VALID_COST_PROFILES: readonly CostProfile[] = ["lean", "balanced", "full"];
-const VALID_HOSTS: readonly HostName[] = ["orca", "claude-code", "codex", "cursor", "generic"];
+const VALID_HOSTS: readonly HostName[] = ["orca", "claude-code", "codex", "cursor", "grok", "gemini", "deepseek", "generic"];
 
 function printHelp(): void {
   console.log(`RigLock v0.1.0 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
@@ -33,7 +33,7 @@ Options:
   --preset <auto|dual|single|gate-only>
   --dry-run                     Preview without modifying files
   --target-dir <path>           Target workspace directory
-  --host <orca|claude-code|codex|cursor|generic>
+  --host <orca|claude-code|codex|cursor|grok|gemini|deepseek|generic>
   --user-language <lang>        English | Chinese (zh-CN) | Follow user
   --cost-profile <lean|balanced|full>
   --force                       Overwrite existing user-owned host files
