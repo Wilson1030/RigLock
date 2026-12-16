@@ -166,6 +166,185 @@ class StaticQualityGateTests(unittest.TestCase):
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["cycles"], [])
         self.assertEqual(report["violations"], [])
+        py_count = len(gate.discover_python_files(REPO_ROOT))
+        ts_count = len(gate.discover_ts_js_files(REPO_ROOT))
+        self.assertGreater(ts_count, 0)
+        self.assertEqual(report["files_scanned"], py_count + ts_count)
+
+    def test_ts_js_circular_imports_esm_extensionless_and_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    "src/a.ts": "import { b } from './b.js';\nexport const a = b;\n",
+                    "src/b.ts": "import { c } from './sub';\nexport const b = c;\n",
+                    "src/sub/index.ts": "import { a } from '../a';\nexport const c = a;\n",
+                    "src/types.d.ts": "import './a';\n",
+                    "dist/a.js": "import './b.js';\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["files_scanned"], 3)
+            self.assertEqual(report["cycles"], ["src/a.ts -> src/b.ts -> src/sub/index.ts -> src/a.ts"])
+            self.assertEqual(report["violations"][0]["rule_id"], "CIRCULAR_IMPORT")
+            self.assertEqual(report["violations"][0]["file"], "src/a.ts")
+            self.assertEqual(report["violations"][0]["line"], 1)
+
+    def test_ts_js_type_only_imports_do_not_trigger_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    "src/a.ts": (
+                        "import { b } from './b';\n"
+                        "import { c } from './c';\n"
+                        "import { d } from './d';\n"
+                        "export interface AType { id: string }\n"
+                    ),
+                    "src/b.ts": "import type { AType } from './a';\nexport const b = 1;\n",
+                    "src/c.ts": "export type { AType } from './a';\nexport const c = 2;\n",
+                    "src/d.ts": "import { type AType } from './a';\nexport const d = 3;\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["cycles"], [])
+            self.assertEqual(report["violations"], [])
+
+    def test_ts_js_ignores_comments_and_template_literals_with_exact_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    ".project/RISK_POLICY.json": json.dumps(
+                        {
+                            "architecture_boundaries": [
+                                {
+                                    "rule_id": "NO_REACT_IN_ENGINE",
+                                    "from_glob": "src/engine/*.ts",
+                                    "forbid_import": "react",
+                                }
+                            ]
+                        }
+                    ),
+                    "src/engine/worker.ts": (
+                        "// import { x } from '../ui/panel';\n"
+                        "/*\n"
+                        "  import { y } from 'react';\n"
+                        "*/\n"
+                        "const snippet = `\n"
+                        "  import React from 'react';\n"
+                        "  const url = 'http://example.com';\n"
+                        "`;\n"
+                        "const note = 'http://example.com // not a comment';\n"
+                        "import { useState } from 'react';\n"
+                    ),
+                    "src/ui/panel.ts": "import '../engine/worker';\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["cycles"], [])
+            self.assertEqual(len(report["violations"]), 1)
+            self.assertEqual(report["violations"][0]["rule_id"], "NO_REACT_IN_ENGINE")
+            self.assertEqual(report["violations"][0]["line"], 10)
+
+    def test_ts_js_architecture_boundaries_internal_external_and_type_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    ".project/RISK_POLICY.json": json.dumps(
+                        {
+                            "architecture_boundaries": [
+                                {
+                                    "rule_id": "NO_UI_OR_REACT_IN_DOMAIN",
+                                    "from_glob": "src/domain/**/*.ts",
+                                    "forbid_imports": ["src/ui/**", "react"],
+                                }
+                            ]
+                        }
+                    ),
+                    "src/ui/Button.ts": "export type ButtonProps = { label: string };\n",
+                    "src/domain/service.ts": (
+                        "import type { ButtonProps } from '../ui/Button.js';\n"
+                        "import { useEffect } from 'react';\n"
+                        "export type ServiceProps = ButtonProps;\n"
+                    ),
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["cycles"], [])
+            self.assertEqual(len(report["violations"]), 2)
+            self.assertEqual([v["line"] for v in report["violations"]], [1, 2])
+            self.assertTrue(all(v["rule_id"] == "NO_UI_OR_REACT_IN_DOMAIN" for v in report["violations"]))
+
+    def test_ts_js_tsconfig_jsonc_paths_and_baseurl_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    "tsconfig.json": (
+                        "{\n"
+                        "  // JSONC comment with trailing commas\n"
+                        "  \"compilerOptions\": {\n"
+                        "    \"baseUrl\": \".\",\n"
+                        "    \"paths\": {\n"
+                        "      \"@/*\": [\"src/*\"],\n"
+                        "    },\n"
+                        "  },\n"
+                        "}\n"
+                    ),
+                    ".project/RISK_POLICY.json": json.dumps(
+                        {
+                            "architecture_boundaries": [
+                                {
+                                    "rule_id": "NO_UI_IN_CORE",
+                                    "from_glob": "src/core/*.ts",
+                                    "forbid_import": "src/ui/*",
+                                }
+                            ]
+                        }
+                    ),
+                    "src/core/a.ts": "import { b } from '@/core/b';\nimport { btn } from '@/ui/btn';\nexport const a = b + btn;\n",
+                    "src/core/b.ts": "import { a } from '@/core/a';\nexport const b = a;\n",
+                    "src/ui/btn.ts": "export const btn = 1;\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["cycles"], ["src/core/a.ts -> src/core/b.ts -> src/core/a.ts"])
+            rule_ids = {v["rule_id"] for v in report["violations"]}
+            self.assertEqual(rule_ids, {"NO_UI_IN_CORE", "CIRCULAR_IMPORT"})
+
+    def test_mixed_python_and_ts_repo_and_pure_ts_skips_python_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mixed_root = _write_files(
+                Path(tmp) / "mixed",
+                {
+                    "app.py": "import os\n",
+                    "web/index.ts": "import { helper } from './helper';\nexport const x = helper;\n",
+                    "web/helper.ts": "export const helper = 1;\n",
+                },
+            )
+            mixed_report = gate.evaluate_repo(mixed_root)
+            self.assertTrue(mixed_report["passed"], mixed_report)
+            self.assertEqual(mixed_report["files_scanned"], 3)
+
+            ts_only_root = _write_files(
+                Path(tmp) / "ts_only",
+                {
+                    "tsconfig.json": "{}",
+                    "src/index.ts": "export const ok = true;\n",
+                },
+            )
+            with patch.object(gate.shutil, "which", return_value=None):
+                ts_report = gate.evaluate_repo(ts_only_root, typecheck=True)
+            self.assertTrue(ts_report["passed"], ts_report)
+            self.assertEqual(ts_report["files_scanned"], 1)
+            self.assertEqual([tc["tool"] for tc in ts_report["tool_checks"]], ["tsc"])
 
 
 if __name__ == "__main__":
