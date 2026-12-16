@@ -39,11 +39,16 @@ IGNORED_DIRS = {
     ".mypy_cache",
     ".ruff_cache",
     ".pytest_cache",
+    "dist",
+    "build",
+    ".next",
+    "out",
+    "coverage",
 }
 
 TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 TS_JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
-TS_JS_IGNORED_DIRS = IGNORED_DIRS | {"dist", "build", ".next", "out", "coverage"}
+TS_JS_IGNORED_DIRS = IGNORED_DIRS
 
 _TS_JS_ESM_EXT_MAP: dict[str, tuple[str, ...]] = {
     ".js": (".ts", ".tsx", ".js", ".jsx"),
@@ -53,9 +58,13 @@ _TS_JS_ESM_EXT_MAP: dict[str, tuple[str, ...]] = {
 }
 
 _TS_JS_TOKEN_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\""
+    r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\""
 )
-_TS_STRING_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
+_TS_JS_ATOM_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\"|[`{}]"
+)
+_TS_JS_TMPL_STOP_RE = re.compile(r"\\[\s\S]|`|\$\{")
+_TS_STRING_RE = re.compile(r"'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\"")
 _TS_IMPORT_FROM_RE = re.compile(
     r"(?:^|[;}\n])\s*(import)\s+(type\s+)?([^;{}'\"]*?(?:\{[^;{}'\"]*\}[^;{}'\"]*?)?)\s+from\s+(['\"])([^'\"\n]+)\4"
 )
@@ -89,8 +98,6 @@ def _walk_repo_files(
     """Walk repo once with in-place directory pruning and return sorted (py_files, ts_js_files)."""
     py_files: list[Path] = []
     ts_js_files: list[Path] = []
-    prune_dirs = IGNORED_DIRS if include_py else TS_JS_IGNORED_DIRS
-    ts_extra_ignored = TS_JS_IGNORED_DIRS - IGNORED_DIRS
 
     for dirpath, dirnames, filenames in os.walk(repo):
         rel_dir = Path(dirpath).relative_to(repo)
@@ -98,19 +105,20 @@ def _walk_repo_files(
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in prune_dirs and not (rel_parts == (".project",) and d == "03_EVIDENCE")
+            if d not in IGNORED_DIRS and not (rel_parts == (".project",) and d == "03_EVIDENCE")
         )
-        in_ts_ignored = any(part in ts_extra_ignored for part in rel_parts)
         for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if not path.is_file():
+                continue
             if include_py and name.endswith(".py"):
-                py_files.append(Path(dirpath) / name)
+                py_files.append(path)
             elif (
                 include_ts_js
-                and not in_ts_ignored
                 and name.endswith(TS_JS_EXTENSIONS)
                 and not name.endswith(TS_JS_DECLARATION_SUFFIXES)
             ):
-                ts_js_files.append(Path(dirpath) / name)
+                ts_js_files.append(path)
 
     py_files.sort()
     ts_js_files.sort()
@@ -295,16 +303,66 @@ def _mask_non_newlines(text: str) -> str:
 
 
 def _strip_ts_js_comments(source: str) -> str:
-    """Strip TS/JS comments and mask template literal interiors while preserving newlines."""
-    def _replace(match: re.Match[str]) -> str:
-        tok = match.group(0)
-        if tok.startswith(("'", '"')):
-            return tok
-        if tok.startswith("`"):
-            return f"`{_mask_non_newlines(tok[1:-1])}`"
-        return _mask_non_newlines(tok)
+    """Strip TS/JS comments and mask template text while preserving ${...} code and newlines."""
+    if "`" not in source:
+        return _TS_JS_TOKEN_RE.sub(
+            lambda m: m.group(0) if m.group(0).startswith(("'", '"')) else _mask_non_newlines(m.group(0)),
+            source,
+        )
 
-    return _TS_JS_TOKEN_RE.sub(_replace, source)
+    out: list[str] = []
+    mode_stack: list[str | int] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        if mode_stack and mode_stack[-1] == "tmpl":
+            m = _TS_JS_TMPL_STOP_RE.search(source, i)
+            stop = m.start() if m else n
+            out.append(_mask_non_newlines(source[i:stop]))
+            if not m:
+                break
+            tok = m.group(0)
+            if tok.startswith("\\"):
+                out.append(_mask_non_newlines(tok))
+            elif tok == "`":
+                out.append("`")
+                mode_stack.pop()
+            else:
+                out.append("  ")
+                mode_stack.append(1)
+            i = m.end()
+            continue
+
+        m = _TS_JS_ATOM_RE.search(source, i)
+        stop = m.start() if m else n
+        out.append(source[i:stop])
+        if not m:
+            break
+        tok = m.group(0)
+        if tok.startswith(("'", '"')):
+            out.append(tok)
+        elif tok.startswith("/"):
+            out.append(_mask_non_newlines(tok))
+        elif tok == "`":
+            out.append("`")
+            mode_stack.append("tmpl")
+        elif tok == "{":
+            out.append("{")
+            if mode_stack:
+                mode_stack[-1] = int(mode_stack[-1]) + 1
+        elif mode_stack:
+            depth = int(mode_stack[-1]) - 1
+            if depth == 0:
+                mode_stack.pop()
+                out.append(" ")
+            else:
+                mode_stack[-1] = depth
+                out.append("}")
+        else:
+            out.append("}")
+        i = m.end()
+
+    return "".join(out)
 
 
 def _is_all_inline_type_clause(clause: str) -> bool:

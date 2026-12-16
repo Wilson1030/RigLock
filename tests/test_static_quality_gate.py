@@ -419,7 +419,39 @@ class StaticQualityGateTests(unittest.TestCase):
 
             self.assertTrue(report["passed"], report)
             self.assertEqual(report["files_scanned"], 1)
-            self.assertFalse(any("node_modules" in d or ".git" in d or "03_EVIDENCE" in d for d in visited_dirs))
+            self.assertFalse(
+                any("node_modules" in d or ".git" in d or "dist" in d or "03_EVIDENCE" in d for d in visited_dirs)
+            )
+
+    def test_ts_js_escaped_newline_string_and_nested_template_literals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    ".project/RISK_POLICY.json": json.dumps(
+                        {
+                            "architecture_boundaries": [
+                                {
+                                    "rule_id": "NO_REACT",
+                                    "from_glob": "src/*.ts",
+                                    "forbid_import": "react",
+                                }
+                            ]
+                        }
+                    ),
+                    "src/a.ts": (
+                        "const s1 = \"foo\\\nimport { x } from 'react'\";\n"
+                        "const s2 = `a ${`import x from 'react'`} b`;\n"
+                        "const s3 = `${require('./b')}`;\n"
+                        "export const ok = s1 + s2 + s3;\n"
+                    ),
+                    "src/b.ts": "import './a';\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["cycles"], ["src/a.ts -> src/b.ts -> src/a.ts"])
+            self.assertEqual([v["rule_id"] for v in report["violations"]], ["CIRCULAR_IMPORT"])
 
 
 if __name__ == "__main__":
