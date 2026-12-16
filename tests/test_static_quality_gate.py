@@ -346,6 +346,81 @@ class StaticQualityGateTests(unittest.TestCase):
             self.assertEqual(ts_report["files_scanned"], 1)
             self.assertEqual([tc["tool"] for tc in ts_report["tool_checks"]], ["tsc"])
 
+    def test_ts_js_ignores_imports_and_requires_inside_quoted_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    ".project/RISK_POLICY.json": json.dumps(
+                        {
+                            "architecture_boundaries": [
+                                {
+                                    "rule_id": "NO_REACT_OR_B",
+                                    "from_glob": "src/*.ts",
+                                    "forbid_imports": ["react", "src/b"],
+                                }
+                            ]
+                        }
+                    ),
+                    "src/a.ts": (
+                        "const example = \"import { x } from 'react'\";\n"
+                        "const s = 'export { a } from \"./b\"';\n"
+                        "const r = \"require('./b')\";\n"
+                        "export const ok = example + s + r;\n"
+                    ),
+                    "src/b.ts": "import './a';\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["cycles"], [])
+            self.assertEqual(report["violations"], [])
+
+    def test_ts_js_mts_and_cts_supported_while_declarations_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    "src/a.mts": "import { b } from './b.mjs';\nexport const a = b;\n",
+                    "src/b.mts": "import { c } from './c.cjs';\nexport const b = c;\n",
+                    "src/c.cts": "const a = require('./a.mjs');\nmodule.exports = { c: a };\n",
+                    "src/types.d.mts": "import './a.mjs';\n",
+                    "src/types.d.cts": "import './b.mjs';\n",
+                },
+            )
+            report = gate.evaluate_repo(root)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["files_scanned"], 3)
+            self.assertEqual(report["cycles"], ["src/a.mts -> src/b.mts -> src/c.cts -> src/a.mts"])
+
+    def test_walk_prunes_ignored_dirs_before_descending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_files(
+                Path(tmp),
+                {
+                    "src/index.ts": "export const ok = 1;\n",
+                    "node_modules/pkg/index.ts": "import './index';\n",
+                    "node_modules/pkg/mod.py": "import mod\n",
+                    ".git/hooks/pre_commit.py": "import sys\n",
+                    "dist/bundle.js": "import './bundle';\n",
+                    ".project/03_EVIDENCE/sample.ts": "import './sample';\n",
+                },
+            )
+            visited_dirs: list[str] = []
+            real_walk = os.walk
+
+            def tracking_walk(top, *args, **kwargs):
+                for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+                    visited_dirs.append(Path(dirpath).relative_to(root).as_posix())
+                    yield dirpath, dirnames, filenames
+
+            with patch.object(gate.os, "walk", side_effect=tracking_walk):
+                report = gate.evaluate_repo(root)
+
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["files_scanned"], 1)
+            self.assertFalse(any("node_modules" in d or ".git" in d or "03_EVIDENCE" in d for d in visited_dirs))
+
 
 if __name__ == "__main__":
     unittest.main()

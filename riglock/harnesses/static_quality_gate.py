@@ -41,7 +41,7 @@ IGNORED_DIRS = {
     ".pytest_cache",
 }
 
-TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 TS_JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
 TS_JS_IGNORED_DIRS = IGNORED_DIRS | {"dist", "build", ".next", "out", "coverage"}
 
@@ -52,18 +52,24 @@ _TS_JS_ESM_EXT_MAP: dict[str, tuple[str, ...]] = {
     ".cjs": (".cts", ".cjs"),
 }
 
+_TS_JS_TOKEN_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\""
+)
+_TS_STRING_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
 _TS_IMPORT_FROM_RE = re.compile(
-    r"(?<![.\w$])import\s+(type\s+)?([^;{}'\"]*?(?:\{[^;{}'\"]*\}[^;{}'\"]*?)?)\s+from\s+(['\"])([^'\"\n]+)\3"
+    r"(?:^|[;}\n])\s*(import)\s+(type\s+)?([^;{}'\"]*?(?:\{[^;{}'\"]*\}[^;{}'\"]*?)?)\s+from\s+(['\"])([^'\"\n]+)\4"
 )
 _TS_SIDE_EFFECT_IMPORT_RE = re.compile(
-    r"(?<![.\w$])import\s+(['\"])([^'\"\n]+)\1"
+    r"(?:^|[;}\n])\s*(import)\s+(['\"])([^'\"\n]+)\2"
 )
 _TS_EXPORT_FROM_RE = re.compile(
-    r"(?<![.\w$])export\s+(type\s+)?(\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^;{}'\"]*\})\s+from\s+(['\"])([^'\"\n]+)\3"
+    r"(?:^|[;}\n])\s*(export)\s+(type\s+)?(\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^;{}'\"]*\})\s+from\s+(['\"])([^'\"\n]+)\4"
 )
 _TS_REQUIRE_RE = re.compile(
     r"(?<![.\w$])require\s*\(\s*(['\"])([^'\"\n]+)\1\s*\)"
 )
+_JSONC_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
+_JSONC_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*"|,(\s*[}\]])')
 
 TOOL_DEFS: dict[str, dict[str, Any]] = {
     "ruff": {"cmd": ["ruff", "check", "."], "kind": "python"},
@@ -74,41 +80,51 @@ TOOL_DEFS: dict[str, dict[str, Any]] = {
 }
 
 
-def _is_ignored(rel_parts: tuple[str, ...], ignored_dirs: set[str] = IGNORED_DIRS) -> bool:
-    if any(part in ignored_dirs for part in rel_parts):
-        return True
-    if len(rel_parts) >= 2 and rel_parts[0] == ".project" and rel_parts[1] == "03_EVIDENCE":
-        return True
-    return False
+def _walk_repo_files(
+    repo: Path,
+    *,
+    include_py: bool = True,
+    include_ts_js: bool = True,
+) -> tuple[list[Path], list[Path]]:
+    """Walk repo once with in-place directory pruning and return sorted (py_files, ts_js_files)."""
+    py_files: list[Path] = []
+    ts_js_files: list[Path] = []
+    prune_dirs = IGNORED_DIRS if include_py else TS_JS_IGNORED_DIRS
+    ts_extra_ignored = TS_JS_IGNORED_DIRS - IGNORED_DIRS
+
+    for dirpath, dirnames, filenames in os.walk(repo):
+        rel_dir = Path(dirpath).relative_to(repo)
+        rel_parts = () if rel_dir == Path(".") else rel_dir.parts
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in prune_dirs and not (rel_parts == (".project",) and d == "03_EVIDENCE")
+        )
+        in_ts_ignored = any(part in ts_extra_ignored for part in rel_parts)
+        for name in sorted(filenames):
+            if include_py and name.endswith(".py"):
+                py_files.append(Path(dirpath) / name)
+            elif (
+                include_ts_js
+                and not in_ts_ignored
+                and name.endswith(TS_JS_EXTENSIONS)
+                and not name.endswith(TS_JS_DECLARATION_SUFFIXES)
+            ):
+                ts_js_files.append(Path(dirpath) / name)
+
+    py_files.sort()
+    ts_js_files.sort()
+    return py_files, ts_js_files
 
 
 def discover_python_files(repo: Path) -> list[Path]:
     """Return sorted Python files under repo excluding ignored directories."""
-    files: list[Path] = []
-    for path in sorted(repo.rglob("*.py")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(repo).parts
-        if _is_ignored(rel_parts):
-            continue
-        files.append(path)
-    return files
+    return _walk_repo_files(repo, include_py=True, include_ts_js=False)[0]
 
 
 def discover_ts_js_files(repo: Path) -> list[Path]:
     """Return sorted TS/JS source files under repo excluding declarations and ignored dirs."""
-    files: list[Path] = []
-    for path in sorted(repo.rglob("*")):
-        if not path.is_file():
-            continue
-        name = path.name
-        if not name.endswith(TS_JS_EXTENSIONS) or name.endswith(TS_JS_DECLARATION_SUFFIXES):
-            continue
-        rel_parts = path.relative_to(repo).parts
-        if _is_ignored(rel_parts, TS_JS_IGNORED_DIRS):
-            continue
-        files.append(path)
-    return files
+    return _walk_repo_files(repo, include_py=False, include_ts_js=True)[1]
 
 
 def _module_names_for_file(rel_posix: str, has_src_pkg: bool) -> tuple[str, list[str]]:
@@ -274,108 +290,21 @@ def _collect_imports(
     return entries
 
 
+def _mask_non_newlines(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
 def _strip_ts_js_comments(source: str) -> str:
     """Strip TS/JS comments and mask template literal interiors while preserving newlines."""
-    out: list[str] = []
-    n = len(source)
-    i = 0
-    # Stack entries: "tmpl" for template literal text, or int brace depth inside ${...}.
-    mode_stack: list[str | int] = []
+    def _replace(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok.startswith(("'", '"')):
+            return tok
+        if tok.startswith("`"):
+            return f"`{_mask_non_newlines(tok[1:-1])}`"
+        return _mask_non_newlines(tok)
 
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-
-        if mode_stack and mode_stack[-1] == "tmpl":
-            if ch == "\\":
-                out.append(" ")
-                if i + 1 < n:
-                    out.append("\n" if source[i + 1] == "\n" else " ")
-                    i += 2
-                else:
-                    i += 1
-                continue
-            if ch == "`":
-                out.append("`")
-                mode_stack.pop()
-                i += 1
-                continue
-            if ch == "$" and nxt == "{":
-                out.append("  ")
-                mode_stack.append(1)
-                i += 2
-                continue
-            out.append("\n" if ch == "\n" else " ")
-            i += 1
-            continue
-
-        if ch == "/" and nxt == "/":
-            out.append("  ")
-            i += 2
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-
-        if ch == "/" and nxt == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            continue
-
-        if ch in ("'", '"'):
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n:
-                c = source[i]
-                if c == "\\":
-                    out.append(c)
-                    if i + 1 < n:
-                        out.append(source[i + 1])
-                        i += 2
-                    else:
-                        i += 1
-                    continue
-                if c == quote:
-                    out.append(c)
-                    i += 1
-                    break
-                if c == "\n":
-                    out.append("\n")
-                    i += 1
-                    break
-                out.append(c)
-                i += 1
-            continue
-
-        if ch == "`":
-            out.append("`")
-            mode_stack.append("tmpl")
-            i += 1
-            continue
-
-        if mode_stack and isinstance(mode_stack[-1], int):
-            if ch == "{":
-                mode_stack[-1] += 1
-            elif ch == "}":
-                mode_stack[-1] -= 1
-                if mode_stack[-1] == 0:
-                    mode_stack.pop()
-                    out.append(" ")
-                    i += 1
-                    continue
-
-        out.append(ch)
-        i += 1
-
-    return "".join(out)
+    return _TS_JS_TOKEN_RE.sub(_replace, source)
 
 
 def _is_all_inline_type_clause(clause: str) -> bool:
@@ -390,32 +319,49 @@ def _is_all_inline_type_clause(clause: str) -> bool:
     return bool(items) and all(re.match(r"^type\s+", item) is not None for item in items)
 
 
+def _in_string_span(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
 def _extract_ts_js_imports(source: str) -> list[tuple[str, int, bool]]:
     """Extract deterministic static TS/JS imports as (specifier, lineno, is_type_only)."""
     cleaned = _strip_ts_js_comments(source)
+    string_spans = [m.span() for m in _TS_STRING_RE.finditer(cleaned)]
     matches: list[tuple[int, str, int, bool]] = []
 
     for match in _TS_IMPORT_FROM_RE.finditer(cleaned):
-        is_type = bool(match.group(1)) or _is_all_inline_type_clause(match.group(2))
-        spec = match.group(4)
-        lineno = cleaned.count("\n", 0, match.start()) + 1
-        matches.append((match.start(), spec, lineno, is_type))
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        is_type = bool(match.group(2)) or _is_all_inline_type_clause(match.group(3))
+        spec = match.group(5)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, is_type))
 
     for match in _TS_SIDE_EFFECT_IMPORT_RE.finditer(cleaned):
-        spec = match.group(2)
-        lineno = cleaned.count("\n", 0, match.start()) + 1
-        matches.append((match.start(), spec, lineno, False))
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        spec = match.group(3)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, False))
 
     for match in _TS_EXPORT_FROM_RE.finditer(cleaned):
-        is_type = bool(match.group(1)) or _is_all_inline_type_clause(match.group(2))
-        spec = match.group(4)
-        lineno = cleaned.count("\n", 0, match.start()) + 1
-        matches.append((match.start(), spec, lineno, is_type))
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        is_type = bool(match.group(2)) or _is_all_inline_type_clause(match.group(3))
+        spec = match.group(5)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, is_type))
 
     for match in _TS_REQUIRE_RE.finditer(cleaned):
+        pos = match.start()
+        if _in_string_span(pos, string_spans):
+            continue
         spec = match.group(2)
-        lineno = cleaned.count("\n", 0, match.start()) + 1
-        matches.append((match.start(), spec, lineno, False))
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, False))
 
     matches.sort(key=lambda item: (item[2], item[0]))
     return [(spec, lineno, is_type) for _, spec, lineno, is_type in matches]
@@ -423,77 +369,14 @@ def _extract_ts_js_imports(source: str) -> list[tuple[str, int, bool]]:
 
 def _strip_jsonc(text: str) -> str:
     """Strip JSONC comments and trailing commas outside string literals."""
-    no_comments: list[str] = []
-    n = len(text)
-    i = 0
-    in_str = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if in_str:
-            no_comments.append(ch)
-            if ch == "\\" and i + 1 < n:
-                no_comments.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            no_comments.append(ch)
-            i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    i += 2
-                    break
-                i += 1
-            continue
-        no_comments.append(ch)
-        i += 1
-
-    # Remove trailing commas before } or ] outside strings.
-    raw = "".join(no_comments)
-    out: list[str] = []
-    in_str = False
-    m = len(raw)
-    j = 0
-    while j < m:
-        ch = raw[j]
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and j + 1 < m:
-                out.append(raw[j + 1])
-                j += 2
-                continue
-            if ch == '"':
-                in_str = False
-            j += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            j += 1
-            continue
-        if ch == ",":
-            k = j + 1
-            while k < m and raw[k] in " \t\r\n":
-                k += 1
-            if k < m and raw[k] in ("}", "]"):
-                j += 1
-                continue
-        out.append(ch)
-        j += 1
-    return "".join(out)
+    no_comments = _JSONC_COMMENT_RE.sub(
+        lambda m: m.group(0) if m.group(0).startswith('"') else "",
+        text,
+    )
+    return _JSONC_COMMA_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else m.group(0),
+        no_comments,
+    )
 
 
 def _load_tsconfig_paths(repo: Path) -> tuple[str | None, dict[str, list[str]]]:
@@ -527,31 +410,26 @@ def _load_tsconfig_paths(repo: Path) -> tuple[str | None, dict[str, list[str]]]:
 def _probe_ts_js_candidates(base_posix: str, ts_js_set: set[str]) -> str | None:
     """Resolve a normalized repo-relative POSIX path to an existing discovered TS/JS file."""
     cleaned = base_posix.strip("/")
-    if cleaned in ("", "."):
+    if cleaned not in ("", "."):
+        if cleaned in ts_js_set:
+            return cleaned
+
+        for esm_ext, target_exts in _TS_JS_ESM_EXT_MAP.items():
+            if cleaned.endswith(esm_ext):
+                stem = cleaned[: -len(esm_ext)]
+                for target_ext in target_exts:
+                    candidate = f"{stem}{target_ext}"
+                    if candidate in ts_js_set:
+                        return candidate
+
         for ext in TS_JS_EXTENSIONS:
-            idx_candidate = f"index{ext}"
-            if idx_candidate in ts_js_set:
-                return idx_candidate
-        return None
+            candidate = f"{cleaned}{ext}"
+            if candidate in ts_js_set:
+                return candidate
 
-    if cleaned in ts_js_set:
-        return cleaned
-
-    for esm_ext, target_exts in _TS_JS_ESM_EXT_MAP.items():
-        if cleaned.endswith(esm_ext):
-            stem = cleaned[: -len(esm_ext)]
-            for target_ext in target_exts:
-                candidate = f"{stem}{target_ext}"
-                if candidate in ts_js_set:
-                    return candidate
-
+    prefix = "" if cleaned in ("", ".") else f"{cleaned}/"
     for ext in TS_JS_EXTENSIONS:
-        candidate = f"{cleaned}{ext}"
-        if candidate in ts_js_set:
-            return candidate
-
-    for ext in TS_JS_EXTENSIONS:
-        idx_candidate = f"{cleaned}/index{ext}"
+        idx_candidate = f"{prefix}index{ext}"
         if idx_candidate in ts_js_set:
             return idx_candidate
 
@@ -589,6 +467,7 @@ def _resolve_ts_js_specifier(
     if base_dir == ".":
         base_dir = ""
 
+    matched_candidates: list[str] = []
     for pattern, targets in paths.items():
         if "*" in pattern:
             prefix, suffix = pattern.split("*", 1)
@@ -598,20 +477,16 @@ def _resolve_ts_js_specifier(
                 and len(specifier) >= len(prefix) + len(suffix)
             ):
                 matched = specifier[len(prefix) : len(specifier) - len(suffix) if suffix else None]
-                for target_pat in targets:
-                    candidate = target_pat.replace("*", matched)
-                    norm = _normalize_repo_path(base_dir, candidate)
-                    if norm is not None:
-                        resolved = _probe_ts_js_candidates(norm, ts_js_set)
-                        if resolved is not None:
-                            return resolved
+                matched_candidates.extend(target_pat.replace("*", matched) for target_pat in targets)
         elif specifier == pattern:
-            for target_pat in targets:
-                norm = _normalize_repo_path(base_dir, target_pat)
-                if norm is not None:
-                    resolved = _probe_ts_js_candidates(norm, ts_js_set)
-                    if resolved is not None:
-                        return resolved
+            matched_candidates.extend(targets)
+
+    for candidate in matched_candidates:
+        norm = _normalize_repo_path(base_dir, candidate)
+        if norm is not None:
+            resolved = _probe_ts_js_candidates(norm, ts_js_set)
+            if resolved is not None:
+                return resolved
 
     if base_url is not None:
         norm = _normalize_repo_path(base_dir, specifier)
@@ -619,13 +494,6 @@ def _resolve_ts_js_specifier(
             return _probe_ts_js_candidates(norm, ts_js_set)
 
     return None
-
-
-def _strip_ts_js_extension(rel_posix: str) -> str:
-    for ext in TS_JS_EXTENSIONS:
-        if rel_posix.endswith(ext):
-            return rel_posix[: -len(ext)]
-    return rel_posix
 
 
 def _check_boundary_rules(
@@ -670,8 +538,7 @@ def check_ast_and_boundaries(
     rules: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Scan Python and TS/JS files, detect circular imports, and enforce boundary rules."""
-    py_files = discover_python_files(repo)
-    ts_js_files = discover_ts_js_files(repo)
+    py_files, ts_js_files = _walk_repo_files(repo, include_py=True, include_ts_js=True)
     has_src_pkg = (repo / "src").is_dir() and not (repo / "src" / "__init__.py").exists()
 
     alias_to_canonical: dict[str, str] = {}
@@ -747,7 +614,7 @@ def check_ast_and_boundaries(
                 candidates = [spec]
                 if resolved is not None:
                     candidates.append(resolved)
-                    no_ext = _strip_ts_js_extension(resolved)
+                    no_ext = os.path.splitext(resolved)[0]
                     if no_ext != resolved:
                         candidates.append(no_ext)
                 _check_boundary_rules(rel_posix, spec, candidates, lineno, rules, violations)
