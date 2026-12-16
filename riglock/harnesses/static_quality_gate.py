@@ -22,6 +22,8 @@ import ast
 import fnmatch
 import json
 import os
+import posixpath
+import re
 import shutil
 import subprocess
 import time
@@ -37,7 +39,46 @@ IGNORED_DIRS = {
     ".mypy_cache",
     ".ruff_cache",
     ".pytest_cache",
+    "dist",
+    "build",
+    ".next",
+    "out",
+    "coverage",
 }
+
+TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+TS_JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+TS_JS_IGNORED_DIRS = IGNORED_DIRS
+
+_TS_JS_ESM_EXT_MAP: dict[str, tuple[str, ...]] = {
+    ".js": (".ts", ".tsx", ".js", ".jsx"),
+    ".jsx": (".tsx", ".ts", ".jsx", ".js"),
+    ".mjs": (".mts", ".mjs"),
+    ".cjs": (".cts", ".cjs"),
+}
+
+_TS_JS_TOKEN_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\""
+)
+_TS_JS_ATOM_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\"|[`{}]"
+)
+_TS_JS_TMPL_STOP_RE = re.compile(r"\\[\s\S]|`|\$\{")
+_TS_STRING_RE = re.compile(r"'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\"")
+_TS_IMPORT_FROM_RE = re.compile(
+    r"(?:^|[;}\n])\s*(import)\s+(type\s+)?([^;{}'\"]*?(?:\{[^;{}'\"]*\}[^;{}'\"]*?)?)\s+from\s+(['\"])([^'\"\n]+)\4"
+)
+_TS_SIDE_EFFECT_IMPORT_RE = re.compile(
+    r"(?:^|[;}\n])\s*(import)\s+(['\"])([^'\"\n]+)\2"
+)
+_TS_EXPORT_FROM_RE = re.compile(
+    r"(?:^|[;}\n])\s*(export)\s+(type\s+)?(\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^;{}'\"]*\})\s+from\s+(['\"])([^'\"\n]+)\4"
+)
+_TS_REQUIRE_RE = re.compile(
+    r"(?<![.\w$])require\s*\(\s*(['\"])([^'\"\n]+)\1\s*\)"
+)
+_JSONC_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
+_JSONC_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*"|,(\s*[}\]])')
 
 TOOL_DEFS: dict[str, dict[str, Any]] = {
     "ruff": {"cmd": ["ruff", "check", "."], "kind": "python"},
@@ -48,25 +89,50 @@ TOOL_DEFS: dict[str, dict[str, Any]] = {
 }
 
 
-def _is_ignored(rel_parts: tuple[str, ...]) -> bool:
-    if any(part in IGNORED_DIRS for part in rel_parts):
-        return True
-    if len(rel_parts) >= 2 and rel_parts[0] == ".project" and rel_parts[1] == "03_EVIDENCE":
-        return True
-    return False
+def _walk_repo_files(
+    repo: Path,
+    *,
+    include_py: bool = True,
+    include_ts_js: bool = True,
+) -> tuple[list[Path], list[Path]]:
+    """Walk repo once with in-place directory pruning and return sorted (py_files, ts_js_files)."""
+    py_files: list[Path] = []
+    ts_js_files: list[Path] = []
+
+    for dirpath, dirnames, filenames in os.walk(repo):
+        rel_dir = Path(dirpath).relative_to(repo)
+        rel_parts = () if rel_dir == Path(".") else rel_dir.parts
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in IGNORED_DIRS and not (rel_parts == (".project",) and d == "03_EVIDENCE")
+        )
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if not path.is_file():
+                continue
+            if include_py and name.endswith(".py"):
+                py_files.append(path)
+            elif (
+                include_ts_js
+                and name.endswith(TS_JS_EXTENSIONS)
+                and not name.endswith(TS_JS_DECLARATION_SUFFIXES)
+            ):
+                ts_js_files.append(path)
+
+    py_files.sort()
+    ts_js_files.sort()
+    return py_files, ts_js_files
 
 
 def discover_python_files(repo: Path) -> list[Path]:
     """Return sorted Python files under repo excluding ignored directories."""
-    files: list[Path] = []
-    for path in sorted(repo.rglob("*.py")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(repo).parts
-        if _is_ignored(rel_parts):
-            continue
-        files.append(path)
-    return files
+    return _walk_repo_files(repo, include_py=True, include_ts_js=False)[0]
+
+
+def discover_ts_js_files(repo: Path) -> list[Path]:
+    """Return sorted TS/JS source files under repo excluding declarations and ignored dirs."""
+    return _walk_repo_files(repo, include_py=False, include_ts_js=True)[1]
 
 
 def _module_names_for_file(rel_posix: str, has_src_pkg: bool) -> tuple[str, list[str]]:
@@ -112,7 +178,7 @@ def _match_forbidden(imported: str, forbid: str) -> bool:
         return False
     if "*" in forbid or "?" in forbid:
         return fnmatch.fnmatch(imported, forbid)
-    return imported == forbid or imported.startswith(forbid + ".")
+    return imported == forbid or imported.startswith(forbid + ".") or imported.startswith(forbid + "/")
 
 
 def _canonicalize_cycle(cycle: list[str]) -> list[str]:
@@ -232,12 +298,305 @@ def _collect_imports(
     return entries
 
 
+def _mask_non_newlines(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def _strip_ts_js_comments(source: str) -> str:
+    """Strip TS/JS comments and mask template text while preserving ${...} code and newlines."""
+    if "`" not in source:
+        return _TS_JS_TOKEN_RE.sub(
+            lambda m: m.group(0) if m.group(0).startswith(("'", '"')) else _mask_non_newlines(m.group(0)),
+            source,
+        )
+
+    out: list[str] = []
+    mode_stack: list[str | int] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        if mode_stack and mode_stack[-1] == "tmpl":
+            m = _TS_JS_TMPL_STOP_RE.search(source, i)
+            stop = m.start() if m else n
+            out.append(_mask_non_newlines(source[i:stop]))
+            if not m:
+                break
+            tok = m.group(0)
+            if tok.startswith("\\"):
+                out.append(_mask_non_newlines(tok))
+            elif tok == "`":
+                out.append("`")
+                mode_stack.pop()
+            else:
+                out.append("  ")
+                mode_stack.append(1)
+            i = m.end()
+            continue
+
+        m = _TS_JS_ATOM_RE.search(source, i)
+        stop = m.start() if m else n
+        out.append(source[i:stop])
+        if not m:
+            break
+        tok = m.group(0)
+        if tok.startswith(("'", '"')):
+            out.append(tok)
+        elif tok.startswith("/"):
+            out.append(_mask_non_newlines(tok))
+        elif tok == "`":
+            out.append("`")
+            mode_stack.append("tmpl")
+        elif tok == "{":
+            out.append("{")
+            if mode_stack:
+                mode_stack[-1] = int(mode_stack[-1]) + 1
+        elif mode_stack:
+            depth = int(mode_stack[-1]) - 1
+            if depth == 0:
+                mode_stack.pop()
+                out.append(" ")
+            else:
+                mode_stack[-1] = depth
+                out.append("}")
+        else:
+            out.append("}")
+        i = m.end()
+
+    return "".join(out)
+
+
+def _is_all_inline_type_clause(clause: str) -> bool:
+    """Return True if a `{ type A, type B }` import/export clause only imports types."""
+    stripped = clause.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return False
+    inner = stripped[1:-1].strip()
+    if not inner:
+        return False
+    items = [item.strip() for item in inner.split(",") if item.strip()]
+    return bool(items) and all(re.match(r"^type\s+", item) is not None for item in items)
+
+
+def _in_string_span(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _extract_ts_js_imports(source: str) -> list[tuple[str, int, bool]]:
+    """Extract deterministic static TS/JS imports as (specifier, lineno, is_type_only)."""
+    cleaned = _strip_ts_js_comments(source)
+    string_spans = [m.span() for m in _TS_STRING_RE.finditer(cleaned)]
+    matches: list[tuple[int, str, int, bool]] = []
+
+    for match in _TS_IMPORT_FROM_RE.finditer(cleaned):
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        is_type = bool(match.group(2)) or _is_all_inline_type_clause(match.group(3))
+        spec = match.group(5)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, is_type))
+
+    for match in _TS_SIDE_EFFECT_IMPORT_RE.finditer(cleaned):
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        spec = match.group(3)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, False))
+
+    for match in _TS_EXPORT_FROM_RE.finditer(cleaned):
+        pos = match.start(1)
+        if _in_string_span(pos, string_spans):
+            continue
+        is_type = bool(match.group(2)) or _is_all_inline_type_clause(match.group(3))
+        spec = match.group(5)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, is_type))
+
+    for match in _TS_REQUIRE_RE.finditer(cleaned):
+        pos = match.start()
+        if _in_string_span(pos, string_spans):
+            continue
+        spec = match.group(2)
+        lineno = cleaned.count("\n", 0, pos) + 1
+        matches.append((pos, spec, lineno, False))
+
+    matches.sort(key=lambda item: (item[2], item[0]))
+    return [(spec, lineno, is_type) for _, spec, lineno, is_type in matches]
+
+
+def _strip_jsonc(text: str) -> str:
+    """Strip JSONC comments and trailing commas outside string literals."""
+    no_comments = _JSONC_COMMENT_RE.sub(
+        lambda m: m.group(0) if m.group(0).startswith('"') else "",
+        text,
+    )
+    return _JSONC_COMMA_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else m.group(0),
+        no_comments,
+    )
+
+
+def _load_tsconfig_paths(repo: Path) -> tuple[str | None, dict[str, list[str]]]:
+    """Read compilerOptions.baseUrl and compilerOptions.paths from tsconfig/jsconfig."""
+    for name in ("tsconfig.json", "jsconfig.json"):
+        cfg_path = repo / name
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(_strip_jsonc(cfg_path.read_text(encoding="utf-8", errors="replace")))
+        except (OSError, json.JSONDecodeError):
+            return None, {}
+        if not isinstance(data, dict):
+            return None, {}
+        opts = data.get("compilerOptions")
+        if not isinstance(opts, dict):
+            return None, {}
+        base_url = opts.get("baseUrl") if isinstance(opts.get("baseUrl"), str) else None
+        raw_paths = opts.get("paths")
+        paths: dict[str, list[str]] = {}
+        if isinstance(raw_paths, dict):
+            for pat, targets in raw_paths.items():
+                if isinstance(pat, str) and isinstance(targets, list):
+                    clean_targets = [t for t in targets if isinstance(t, str)]
+                    if clean_targets:
+                        paths[pat] = clean_targets
+        return base_url, paths
+    return None, {}
+
+
+def _probe_ts_js_candidates(base_posix: str, ts_js_set: set[str]) -> str | None:
+    """Resolve a normalized repo-relative POSIX path to an existing discovered TS/JS file."""
+    cleaned = base_posix.strip("/")
+    if cleaned not in ("", "."):
+        if cleaned in ts_js_set:
+            return cleaned
+
+        for esm_ext, target_exts in _TS_JS_ESM_EXT_MAP.items():
+            if cleaned.endswith(esm_ext):
+                stem = cleaned[: -len(esm_ext)]
+                for target_ext in target_exts:
+                    candidate = f"{stem}{target_ext}"
+                    if candidate in ts_js_set:
+                        return candidate
+
+        for ext in TS_JS_EXTENSIONS:
+            candidate = f"{cleaned}{ext}"
+            if candidate in ts_js_set:
+                return candidate
+
+    prefix = "" if cleaned in ("", ".") else f"{cleaned}/"
+    for ext in TS_JS_EXTENSIONS:
+        idx_candidate = f"{prefix}index{ext}"
+        if idx_candidate in ts_js_set:
+            return idx_candidate
+
+    return None
+
+
+def _normalize_repo_path(base_dir: str, target: str) -> str | None:
+    """Normalize a POSIX path relative to base_dir; return None if it escapes repo root."""
+    joined = f"{base_dir}/{target}" if base_dir and base_dir != "." else target
+    norm = posixpath.normpath(joined)
+    if norm == ".." or norm.startswith("../") or norm.startswith("/"):
+        return None
+    return norm
+
+
+def _resolve_ts_js_specifier(
+    specifier: str,
+    importer_rel_posix: str,
+    ts_js_set: set[str],
+    base_url: str | None,
+    paths: dict[str, list[str]],
+) -> str | None:
+    """Resolve a TS/JS import specifier to a discovered repo-relative POSIX path, or None."""
+    if not specifier:
+        return None
+
+    if specifier.startswith("./") or specifier.startswith("../") or specifier in (".", ".."):
+        importer_dir = PurePosixPath(importer_rel_posix).parent.as_posix()
+        norm = _normalize_repo_path(importer_dir, specifier)
+        if norm is None:
+            return None
+        return _probe_ts_js_candidates(norm, ts_js_set)
+
+    base_dir = base_url.strip("/") if base_url else ""
+    if base_dir == ".":
+        base_dir = ""
+
+    matched_candidates: list[str] = []
+    for pattern, targets in paths.items():
+        if "*" in pattern:
+            prefix, suffix = pattern.split("*", 1)
+            if (
+                specifier.startswith(prefix)
+                and specifier.endswith(suffix)
+                and len(specifier) >= len(prefix) + len(suffix)
+            ):
+                matched = specifier[len(prefix) : len(specifier) - len(suffix) if suffix else None]
+                matched_candidates.extend(target_pat.replace("*", matched) for target_pat in targets)
+        elif specifier == pattern:
+            matched_candidates.extend(targets)
+
+    for candidate in matched_candidates:
+        norm = _normalize_repo_path(base_dir, candidate)
+        if norm is not None:
+            resolved = _probe_ts_js_candidates(norm, ts_js_set)
+            if resolved is not None:
+                return resolved
+
+    if base_url is not None:
+        norm = _normalize_repo_path(base_dir, specifier)
+        if norm is not None:
+            return _probe_ts_js_candidates(norm, ts_js_set)
+
+    return None
+
+
+def _check_boundary_rules(
+    rel_posix: str,
+    raw_import: str,
+    match_candidates: list[str],
+    lineno: int,
+    rules: list[dict[str, Any]],
+    violations: list[dict[str, Any]],
+) -> None:
+    """Append architecture boundary violations for a single import entry."""
+    for rule in rules:
+        from_glob = str(rule.get("from_glob", ""))
+        if not from_glob or not _match_glob(rel_posix, from_glob):
+            continue
+        forbid_list: list[str] = []
+        if "forbid_import" in rule and rule["forbid_import"]:
+            forbid_list.append(str(rule["forbid_import"]))
+        if isinstance(rule.get("forbid_imports"), list):
+            forbid_list.extend(str(x) for x in rule["forbid_imports"] if x)
+        for forbid in forbid_list:
+            if any(_match_forbidden(cand, forbid) for cand in match_candidates):
+                violations.append(
+                    {
+                        "rule_id": str(rule.get("rule_id") or "ARCHITECTURE_BOUNDARY"),
+                        "file": rel_posix,
+                        "line": lineno,
+                        "detail": (
+                            f"Forbidden import {raw_import!r} in {rel_posix} "
+                            f"(from_glob={from_glob!r}, forbid_import={forbid!r})"
+                        ),
+                        "fix_hint": (
+                            f"Remove dependency on {forbid!r} from {rel_posix}; "
+                            "extract a shared interface or move logic to an allowed layer."
+                        ),
+                    }
+                )
+
+
 def check_ast_and_boundaries(
     repo: Path,
     rules: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Scan Python files, detect circular imports, and enforce boundary rules."""
-    py_files = discover_python_files(repo)
+    """Scan Python and TS/JS files, detect circular imports, and enforce boundary rules."""
+    py_files, ts_js_files = _walk_repo_files(repo, include_py=True, include_ts_js=True)
     has_src_pkg = (repo / "src").is_dir() and not (repo / "src" / "__init__.py").exists()
 
     alias_to_canonical: dict[str, str] = {}
@@ -253,7 +612,17 @@ def check_ast_and_boundaries(
             alias_to_canonical[alias] = canonical
         file_records.append((path, rel_posix, canonical, is_init))
 
+    ts_js_records: list[tuple[Path, str]] = []
+    ts_js_set: set[str] = set()
+    for path in ts_js_files:
+        rel_posix = path.relative_to(repo).as_posix()
+        ts_js_set.add(rel_posix)
+        canonical_to_rel[rel_posix] = rel_posix
+        ts_js_records.append((path, rel_posix))
+
     graph: dict[str, list[tuple[str, int]]] = {canon: [] for _, _, canon, _ in file_records}
+    for _, rel_posix in ts_js_records:
+        graph[rel_posix] = []
     violations: list[dict[str, Any]] = []
 
     for path, rel_posix, canonical, is_init in file_records:
@@ -281,35 +650,32 @@ def check_ast_and_boundaries(
                 seen_edges.add((target, lineno))
                 graph[canonical].append((target, lineno))
 
-            # Check layer boundary rules against both raw and resolved module names.
-            for rule in rules:
-                from_glob = str(rule.get("from_glob", ""))
-                if not from_glob or not _match_glob(rel_posix, from_glob):
-                    continue
-                forbid_list: list[str] = []
-                if "forbid_import" in rule and rule["forbid_import"]:
-                    forbid_list.append(str(rule["forbid_import"]))
-                if isinstance(rule.get("forbid_imports"), list):
-                    forbid_list.extend(str(x) for x in rule["forbid_imports"] if x)
-                for forbid in forbid_list:
-                    if _match_forbidden(mod_name, forbid) or (
-                        target is not None and _match_forbidden(target, forbid)
-                    ):
-                        violations.append(
-                            {
-                                "rule_id": str(rule.get("rule_id") or "ARCHITECTURE_BOUNDARY"),
-                                "file": rel_posix,
-                                "line": lineno,
-                                "detail": (
-                                    f"Forbidden import {mod_name!r} in {rel_posix} "
-                                    f"(from_glob={from_glob!r}, forbid_import={forbid!r})"
-                                ),
-                                "fix_hint": (
-                                    f"Remove dependency on {forbid!r} from {rel_posix}; "
-                                    "extract a shared interface or move logic to an allowed layer."
-                                ),
-                            }
-                        )
+            candidates = [mod_name] if target is None else [mod_name, target]
+            _check_boundary_rules(rel_posix, mod_name, candidates, lineno, rules, violations)
+
+    if ts_js_records:
+        base_url, tsconfig_paths = _load_tsconfig_paths(repo)
+        for path, rel_posix in ts_js_records:
+            source = path.read_text(encoding="utf-8", errors="replace")
+            seen_ts_edges: set[tuple[str, int]] = set()
+            for spec, lineno, is_type_only in _extract_ts_js_imports(source):
+                resolved = _resolve_ts_js_specifier(spec, rel_posix, ts_js_set, base_url, tsconfig_paths)
+                if (
+                    not is_type_only
+                    and resolved is not None
+                    and resolved != rel_posix
+                    and (resolved, lineno) not in seen_ts_edges
+                ):
+                    seen_ts_edges.add((resolved, lineno))
+                    graph[rel_posix].append((resolved, lineno))
+
+                candidates = [spec]
+                if resolved is not None:
+                    candidates.append(resolved)
+                    no_ext = os.path.splitext(resolved)[0]
+                    if no_ext != resolved:
+                        candidates.append(no_ext)
+                _check_boundary_rules(rel_posix, spec, candidates, lineno, rules, violations)
 
     cycles = _find_cycles(graph)
     cycle_chains: list[str] = []
@@ -332,7 +698,8 @@ def check_ast_and_boundaries(
         )
 
     return {
-        "files_scanned": len(py_files),
+        "files_scanned": len(py_files) + len(ts_js_files),
+        "has_py": len(py_files) > 0,
         "cycles": cycle_chains,
         "violations": violations,
     }
@@ -422,7 +789,7 @@ def evaluate_repo(
     ast_report = check_ast_and_boundaries(repo, rules)
     tool_checks = run_toolchain_probe(
         repo=repo,
-        has_py=ast_report["files_scanned"] > 0,
+        has_py=bool(ast_report.get("has_py", False)),
         run_typecheck=typecheck,
         required_tools=list(require_tools or []),
     )
