@@ -53,6 +53,9 @@ HOST_LABELS: dict[str, str] = {
     "claude-code": "Claude Code (CLAUDE.md + .claude/skills)",
     "codex": "Codex CLI (AGENTS.md + .agents/skills)",
     "cursor": "Cursor (.cursor/rules/riglock.mdc)",
+    "grok": "xAI Grok (AGENTS.md + .agents/skills)",
+    "gemini": "Gemini / Antigravity (AGENTS.md + .agents/skills)",
+    "deepseek": "DeepSeek / Pi (AGENTS.md + .agents/skills)",
     "generic": "Generic (AGENTS.md)",
 }
 

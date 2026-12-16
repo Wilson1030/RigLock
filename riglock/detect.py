@@ -213,6 +213,12 @@ def detect_hosts(clis: dict[str, dict[str, Any]], cwd: Path | None = None) -> li
         hosts.append("codex")
     if clis.get("cursor", {}).get("available") or (cwd is not None and (cwd / ".cursor").is_dir()):
         hosts.append("cursor")
+    if clis.get("grok", {}).get("available"):
+        hosts.append("grok")
+    if clis.get("gemini", {}).get("available") or clis.get("antigravity", {}).get("available"):
+        hosts.append("gemini")
+    if clis.get("deepseek", {}).get("available") or clis.get("pi", {}).get("available"):
+        hosts.append("deepseek")
     hosts.append("generic")
     return hosts
 

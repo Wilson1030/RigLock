@@ -26,7 +26,7 @@ HOOK_META_NAME = "pre-commit.riglock.meta.json"
 EXCLUDE_META_NAME = "riglock-exclude.meta.json"
 EVIDENCE_EXCLUDE_ENTRY = ".project/03_EVIDENCE/"
 
-SUPPORTED_HOSTS: tuple[str, ...] = ("orca", "claude-code", "codex", "cursor", "generic")
+SUPPORTED_HOSTS: tuple[str, ...] = ("orca", "claude-code", "codex", "cursor", "grok", "gemini", "deepseek", "generic")
 
 
 def render_template(template_text: str, variables: dict[str, str]) -> str:
@@ -287,7 +287,7 @@ def install_host_adapter(
         _write_managed(root / "CLAUDE.md", soul_rendered)
         _write_skills(root / ".claude" / "skills")
 
-    elif host == "codex":
+    elif host in ("codex", "grok", "gemini", "deepseek"):
         _write_managed(root / "AGENTS.md", soul_rendered)
         _write_skills(root / ".agents" / "skills")
 

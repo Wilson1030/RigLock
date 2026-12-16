@@ -8,7 +8,14 @@ import unittest
 from collections.abc import Iterator, Mapping
 from unittest.mock import patch
 
-from riglock.detect import API_KEY_ENV_VARS, _safe_version, _sanitized_probe_env, detect_api_keys, detect_environment
+from riglock.detect import (
+    API_KEY_ENV_VARS,
+    _safe_version,
+    _sanitized_probe_env,
+    detect_api_keys,
+    detect_environment,
+    detect_hosts,
+)
 
 
 class _PresenceOnlyEnv(Mapping[str, str]):
@@ -115,6 +122,20 @@ class TestDetect(unittest.TestCase):
         self.assertIn("git", env_report["tools"])
         self.assertIn("clis", env_report)
         self.assertIn("generic", env_report["hosts"])
+
+    def test_detect_hosts_grok_gemini_deepseek(self) -> None:
+        cases = (
+            ({"grok": {"available": True}}, "grok"),
+            ({"gemini": {"available": True}}, "gemini"),
+            ({"antigravity": {"available": True}}, "gemini"),
+            ({"deepseek": {"available": True}}, "deepseek"),
+            ({"pi": {"available": True}}, "deepseek"),
+        )
+        for clis, expected_host in cases:
+            with self.subTest(clis=clis, expected=expected_host):
+                hosts = detect_hosts(clis)
+                self.assertIn(expected_host, hosts)
+                self.assertEqual(hosts[-1], "generic")
 
 
 if __name__ == "__main__":

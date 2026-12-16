@@ -14,8 +14,8 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.dont_write_bytecode = True
 
 from riglock import __version__
+from riglock.adapters import SUPPORTED_HOSTS
 
-SUPPORTED_HOSTS: tuple[str, ...] = ("orca", "claude-code", "codex", "cursor", "generic")
 COST_PROFILES = ("lean", "balanced", "full")
 PRESETS = ("auto", "dual", "single", "gate-only")
 THEMES = ("blue", "purple")
