@@ -21,6 +21,7 @@ import argparse
 import ast
 import fnmatch
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -179,6 +180,58 @@ def load_boundary_rules(repo: Path, policy_path: Path | None) -> list[dict[str, 
     return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
 
 
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    """Return True if an `if` condition is `TYPE_CHECKING` or `<mod>.TYPE_CHECKING`."""
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    if isinstance(test, ast.Attribute):
+        return test.attr == "TYPE_CHECKING"
+    return False
+
+
+def _collect_imports(
+    tree: ast.AST,
+    canonical: str,
+    is_init: bool,
+) -> list[tuple[str, int, bool]]:
+    """Collect (module_name, lineno, is_runtime) from AST, marking local/TYPE_CHECKING deferred."""
+    entries: list[tuple[str, int, bool]] = []
+
+    def visit(node: ast.AST, is_runtime: bool) -> None:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                entries.append((alias.name, node.lineno, is_runtime))
+            return
+        if isinstance(node, ast.ImportFrom):
+            base = (
+                _resolve_relative_base(canonical, is_init, node.level, node.module)
+                if node.level > 0
+                else (node.module or "")
+            )
+            if base:
+                entries.append((base, node.lineno, is_runtime))
+            for alias in node.names:
+                if alias.name != "*":
+                    candidate = f"{base}.{alias.name}" if base else alias.name
+                    entries.append((candidate, node.lineno, is_runtime))
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.iter_child_nodes(node):
+                visit(child, False)
+            return
+        if isinstance(node, ast.If) and _is_type_checking_guard(node.test):
+            for child in node.body:
+                visit(child, False)
+            for child in node.orelse:
+                visit(child, is_runtime)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, is_runtime)
+
+    visit(tree, True)
+    return entries
+
+
 def check_ast_and_boundaries(
     repo: Path,
     rules: list[dict[str, Any]],
@@ -219,27 +272,12 @@ def check_ast_and_boundaries(
             )
             continue
 
-        imported_entries: list[tuple[str, int]] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imported_entries.append((alias.name, node.lineno))
-            elif isinstance(node, ast.ImportFrom):
-                if node.level > 0:
-                    base = _resolve_relative_base(canonical, is_init, node.level, node.module)
-                else:
-                    base = node.module or ""
-                if base:
-                    imported_entries.append((base, node.lineno))
-                for alias in node.names:
-                    if alias.name != "*":
-                        candidate = f"{base}.{alias.name}" if base else alias.name
-                        imported_entries.append((candidate, node.lineno))
+        imported_entries = _collect_imports(tree, canonical, is_init)
 
         seen_edges: set[tuple[str, int]] = set()
-        for mod_name, lineno in imported_entries:
+        for mod_name, lineno, is_runtime in imported_entries:
             target = alias_to_canonical.get(mod_name)
-            if target is not None and target != canonical and (target, lineno) not in seen_edges:
+            if is_runtime and target is not None and target != canonical and (target, lineno) not in seen_edges:
                 seen_edges.add((target, lineno))
                 graph[canonical].append((target, lineno))
 
@@ -311,6 +349,21 @@ def _detect_applicable_tools(repo: Path, has_py: bool) -> list[str]:
     return tools
 
 
+def _resolve_tool_executable(tool: str, repo: Path) -> str | None:
+    """Resolve a tool executable on PATH or in local node_modules/.bin for tsc."""
+    exe = shutil.which(tool)
+    if exe is not None:
+        return exe
+    if tool == "tsc":
+        bin_dir = repo / "node_modules" / ".bin"
+        candidates = ("tsc.cmd", "tsc") if os.name == "nt" else ("tsc",)
+        for name in candidates:
+            candidate = bin_dir / name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def run_toolchain_probe(
     repo: Path,
     has_py: bool,
@@ -334,7 +387,7 @@ def run_toolchain_probe(
     results: list[dict[str, Any]] = []
 
     for tool in tools_to_check:
-        exe = shutil.which(tool)
+        exe = _resolve_tool_executable(tool, repo)
         if exe is None:
             is_req = tool in required_set
             results.append({
@@ -345,7 +398,7 @@ def run_toolchain_probe(
             continue
 
         cmd = TOOL_DEFS.get(tool, {}).get("cmd", [tool])
-        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run([exe, *cmd[1:]], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace")
         results.append({
             "tool": tool, "required": tool in required_set,
             "status": "PASS" if proc.returncode == 0 else "FAIL", "exit_code": proc.returncode,
