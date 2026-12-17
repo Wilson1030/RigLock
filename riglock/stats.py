@@ -19,11 +19,14 @@ from riglock.harnesses.token_accountant import account_session_logs, default_log
 _FAIL_VERDICTS = frozenset({"fail", "failed", "blocked", "rejected", "error"})
 _SPARK_UTF8 = "▁▂▃▄▅▆▇█"
 _SPARK_ASCII = "._-=+*#%"
-_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANSI_ESC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 
 
-def _strip_ansi(text: str) -> str:
-    return _ANSI_ESC_RE.sub("", text)
+def _sanitize_label(text: Any, ascii_mode: bool = False) -> str:
+    cleaned = _ANSI_ESC_RE.sub("", str(text))
+    if ascii_mode:
+        cleaned = cleaned.encode("ascii", "replace").decode("ascii")
+    return cleaned
 
 
 def parse_since_window(since: str) -> tuple[str, int | None, datetime | None]:
@@ -52,9 +55,9 @@ def _parse_utc(value: Any) -> datetime | None:
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
     except (ValueError, OverflowError):
         return None
-    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def _archive_timestamp(path: Path, row: dict[str, Any]) -> datetime | None:
@@ -70,7 +73,7 @@ def _archive_timestamp(path: Path, row: dict[str, Any]) -> datetime | None:
                 pass
     try:
         return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-    except OSError:
+    except (OSError, OverflowError, ValueError):
         return None
 
 
@@ -96,7 +99,7 @@ def _record_ids(row: dict[str, Any]) -> tuple[str, str, str]:
     spawn_b = row.get("spawn_binding") if isinstance(row.get("spawn_binding"), dict) else {}
     spawn_id = str(row.get("spawn_id") or spawn_b.get("spawn_id") or "").strip()
     task_id = str(row.get("task_id") or "").strip()
-    head_sha = str(row.get("head_sha") or "").strip()
+    head_sha = str(row.get("head_sha") or row.get("commit_sha") or "").strip()
     return spawn_id, task_id, head_sha
 
 
@@ -106,7 +109,7 @@ def _collect_guardrails(
     days: int | None,
     cutoff: datetime | None,
 ) -> dict[str, Any]:
-    raw_records: list[tuple[dict[str, Any], datetime | None]] = []
+    raw_records: list[tuple[dict[str, Any], datetime | None, str]] = []
 
     t_path = telemetry_path
     if t_path is None:
@@ -126,7 +129,7 @@ def _collect_guardrails(
                         continue
                     if isinstance(row, dict):
                         dt = _parse_utc(row.get("ts") or row.get("timestamp") or row.get("created_at"))
-                        raw_records.append((row, dt))
+                        raw_records.append((row, dt, "telemetry"))
         except OSError:
             pass
 
@@ -155,7 +158,7 @@ def _collect_guardrails(
             if combined:
                 if "gate_retries" not in combined and type(combined.get("gate_attempts")) is int and combined["gate_attempts"] > 0:
                     combined["gate_retries"] = max(0, combined["gate_attempts"] - 1)
-                raw_records.append((combined, dt))
+                raw_records.append((combined, dt, "archive"))
 
         for fpath in standalone_files:
             try:
@@ -165,35 +168,45 @@ def _collect_guardrails(
             if isinstance(data, dict):
                 if "gate_retries" not in data and type(data.get("gate_attempts")) is int and data["gate_attempts"] > 0:
                     data["gate_retries"] = max(0, data["gate_attempts"] - 1)
-                raw_records.append((data, _archive_timestamp(fpath, data)))
+                raw_records.append((data, _archive_timestamp(fpath, data), "archive"))
 
     records: list[tuple[dict[str, Any], datetime | None]] = []
+    record_sources: list[set[str]] = []
     by_spawn: dict[str, int] = {}
     by_task_head: dict[tuple[str, str], int] = {}
-    by_task: dict[str, int] = {}
+    unpaired_by_task: dict[tuple[str, str], list[int]] = {}
 
-    for row, dt in raw_records:
+    for row, dt, source in raw_records:
         spawn_id, task_id, head_sha = _record_ids(row)
-        idx = (
-            by_spawn.get(spawn_id) if spawn_id else None
-        )
+        idx = by_spawn.get(spawn_id) if spawn_id else None
         if idx is None and task_id and head_sha:
             idx = by_task_head.get((task_id, head_sha))
         if idx is None and task_id:
-            idx = by_task.get(task_id)
+            other_src = "archive" if source == "telemetry" else "telemetry"
+            candidates = unpaired_by_task.get((other_src, task_id), [])
+            while candidates:
+                cand_idx = candidates.pop(0)
+                c_spawn, _, c_sha = _record_ids(records[cand_idx][0])
+                if (spawn_id and c_spawn and spawn_id != c_spawn) or (head_sha and c_sha and head_sha != c_sha):
+                    continue
+                if source not in record_sources[cand_idx]:
+                    idx = cand_idx
+                    break
 
         if idx is not None:
             prev_row, prev_dt = records[idx]
             records[idx] = (_merge_record_dicts(prev_row, row), prev_dt or dt)
+            record_sources[idx].add(source)
         else:
             idx = len(records)
             records.append((row, dt))
+            record_sources.append({source})
+            if task_id:
+                unpaired_by_task.setdefault((source, task_id), []).append(idx)
         if spawn_id:
             by_spawn[spawn_id] = idx
         if task_id and head_sha:
             by_task_head[(task_id, head_sha)] = idx
-        if task_id:
-            by_task[task_id] = idx
 
     bucket_days = days if (days is not None and days <= 30) else 7
     now_utc = datetime.now(timezone.utc)
@@ -418,8 +431,8 @@ def render_terminal(stats: dict[str, Any], theme: str = "blue", no_color: bool =
     w = 64
     tl, tr, bl, br, hz, vt = ("+", "+", "+", "+", "-", "|") if ascii_mode else ("╭", "╮", "╰", "╯", "─", "│")
     sep = "-" if ascii_mode else "·"
-    repo_label = _strip_ansi(str(stats["repo"]))
-    win_label = _strip_ansi(str(stats["window"]))
+    repo_label = _sanitize_label(stats["repo"], ascii_mode)
+    win_label = _sanitize_label(stats["window"], ascii_mode)
     title = f" RigLock Local ROI Ledger {sep} {repo_label} ({win_label}) "
     top_fill = max(2, w - 2 - len(title))
     lines = [f"{accent}{tl}{hz}{bold}{title}{rst}{accent}{hz * (top_fill - 1)}{tr}{rst}"]
@@ -450,7 +463,7 @@ def render_terminal(stats: dict[str, Any], theme: str = "blue", no_color: bool =
         else:
             row(f"  Cache hit: {dim}n/a{rst}")
         for m in t["models"][:3]:
-            m_name = _strip_ansi(str(m["model"]))[:24]
+            m_name = _sanitize_label(m["model"], ascii_mode)[:24]
             share = m.get("share_pct")
             share_bar = _bar(share, 12, ascii_mode) if share is not None else ("." * 12 if ascii_mode else "░" * 12)
             share_str = f"{share:5.1f}%" if share is not None else "  n/a "

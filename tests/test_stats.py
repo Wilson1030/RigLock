@@ -372,6 +372,62 @@ class TestRiglockStats(unittest.TestCase):
         self.assertIn("EvilRepo", plain)
         self.assertIn("hacked-model", plain)
 
+    def test_distinct_merges_same_task_id_not_collapsed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            telemetry = root / ".riglock" / "telemetry.jsonl"
+            telemetry.parent.mkdir(parents=True)
+            rows = [
+                {"ts": now_iso, "task_id": "t_same", "head_sha": "aaa1111", "gate_retries": 0},
+                {"ts": now_iso, "task_id": "t_same", "commit_sha": "bbb2222", "gate_retries": 1},
+            ]
+            telemetry.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            g = collect_stats(repo=root, since="7d", log_dirs=[root / "none"])["guardrails"]
+            self.assertEqual(g["gate_runs"], 2)
+            self.assertEqual(g["blocked_runs"], 1)
+
+    def test_extreme_utc_overflow_and_future_daily_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            future_iso = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(timespec="seconds")
+            telemetry = root / ".riglock" / "telemetry.jsonl"
+            telemetry.parent.mkdir(parents=True)
+            rows = [
+                {"ts": "0001-01-01T00:00:00+14:00", "task_id": "t_min"},
+                {"ts": "9999-12-31T23:59:59-14:00", "task_id": "t_max"},
+                {"ts": future_iso, "task_id": "t_future"},
+            ]
+            telemetry.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            g = collect_stats(repo=root, since="7d", log_dirs=[root / "none"])["guardrails"]
+            self.assertEqual(g["gate_runs"], 1)
+            self.assertEqual(sum(g["daily_runs"]), 0)
+
+    def test_osc_private_csi_and_non_ascii_stripped_in_no_color(self) -> None:
+        stats = {
+            "repo": "\x1b]0;pwn\x07\x1b[?25lRepo·Name",
+            "repo_path": "/tmp/r",
+            "window": "7d",
+            "generated_at": "2026-12-17T00:00:00+00:00",
+            "guardrails": {"has_guardrail_data": False, "daily_runs": [0] * 7},
+            "tokens": {
+                "has_token_data": True,
+                "turns": 1,
+                "tokens_in": 100,
+                "tokens_out": 20,
+                "cache_read_tokens": 50,
+                "cache_hit_rate": 0.3333,
+                "estimated_cost": None,
+                "models": [{"model": "\x1b]8;;http://x\x1b\\mod·el\x1b[?25h", "total_tokens": 170, "share_pct": 100.0}],
+            },
+            "context_diet": {"agent_doc_bytes": None, "max_doc_bytes": 45000, "doc_budget_pct": None, "source_loc": None},
+        }
+        plain = render_terminal(stats, no_color=True)
+        self.assertNotIn("\x1b", plain)
+        self.assertTrue(all(ord(ch) < 128 for ch in plain))
+        self.assertIn("Repo?Name", plain)
+        self.assertIn("mod?el", plain)
+
 
 if __name__ == "__main__":
     unittest.main()
