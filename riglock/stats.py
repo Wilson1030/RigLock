@@ -19,6 +19,11 @@ from riglock.harnesses.token_accountant import account_session_logs, default_log
 _FAIL_VERDICTS = frozenset({"fail", "failed", "blocked", "rejected", "error"})
 _SPARK_UTF8 = "▁▂▃▄▅▆▇█"
 _SPARK_ASCII = "._-=+*#%"
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESC_RE.sub("", text)
 
 
 def parse_since_window(since: str) -> tuple[str, int | None, datetime | None]:
@@ -27,10 +32,15 @@ def parse_since_window(since: str) -> tuple[str, int | None, datetime | None]:
     if raw == "all":
         return "all", None, None
     match = re.fullmatch(r"(\d+)d", raw)
-    if not match or int(match.group(1)) <= 0:
+    if not match:
         raise ValueError(f"Invalid --since window '{since}': expected '7d', '30d', 'all', or '<N>d'.")
     days = int(match.group(1))
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    if days <= 0 or days > 36_500:
+        raise ValueError(f"Invalid --since window '{since}': day count must be between 1 and 36500.")
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    except OverflowError as exc:
+        raise ValueError(f"Invalid --since window '{since}': day count out of range.") from exc
     return f"{days}d", days, cutoff
 
 
@@ -42,7 +52,7 @@ def _parse_utc(value: Any) -> datetime | None:
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
@@ -68,13 +78,35 @@ def _nonneg_int(val: Any) -> int:
     return val if type(val) is int and val >= 0 else 0
 
 
+def _merge_record_dicts(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, val in incoming.items():
+        if val is None or val == "":
+            continue
+        if key not in merged or merged[key] is None or merged[key] == "":
+            merged[key] = val
+        elif isinstance(merged[key], dict) and isinstance(val, dict):
+            merged[key] = {**merged[key], **val}
+        elif key in ("gate_retries", "gate_attempts", "violations_caught") and type(val) is int and type(merged[key]) is int:
+            merged[key] = max(merged[key], val)
+    return merged
+
+
+def _record_ids(row: dict[str, Any]) -> tuple[str, str, str]:
+    spawn_b = row.get("spawn_binding") if isinstance(row.get("spawn_binding"), dict) else {}
+    spawn_id = str(row.get("spawn_id") or spawn_b.get("spawn_id") or "").strip()
+    task_id = str(row.get("task_id") or "").strip()
+    head_sha = str(row.get("head_sha") or "").strip()
+    return spawn_id, task_id, head_sha
+
+
 def _collect_guardrails(
     repo: Path,
     telemetry_path: Path | None,
     days: int | None,
     cutoff: datetime | None,
 ) -> dict[str, Any]:
-    records: list[tuple[dict[str, Any], datetime | None]] = []
+    raw_records: list[tuple[dict[str, Any], datetime | None]] = []
 
     t_path = telemetry_path
     if t_path is None:
@@ -94,29 +126,78 @@ def _collect_guardrails(
                         continue
                     if isinstance(row, dict):
                         dt = _parse_utc(row.get("ts") or row.get("timestamp") or row.get("created_at"))
-                        records.append((row, dt))
+                        raw_records.append((row, dt))
         except OSError:
             pass
 
     archive_dir = repo / ".project" / "03_EVIDENCE" / "archive"
     if archive_dir.is_dir():
-        seen_dirs: set[Path] = set()
+        dir_groups: dict[Path, list[Path]] = {}
+        standalone_files: list[Path] = []
         for fpath in sorted(archive_dir.rglob("*.json")):
-            if fpath.parent != archive_dir and (fpath.parent / "merge_audit.json").is_file() and fpath.name != "merge_audit.json":
-                continue
-            if fpath.parent != archive_dir and fpath.parent in seen_dirs:
-                continue
+            if fpath.parent == archive_dir:
+                standalone_files.append(fpath)
+            else:
+                dir_groups.setdefault(fpath.parent, []).append(fpath)
+
+        for subdir, files in sorted(dir_groups.items()):
+            combined: dict[str, Any] = {}
+            dt: datetime | None = None
+            for fpath in files:
+                try:
+                    data = json.loads(fpath.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(data, dict):
+                    combined = _merge_record_dicts(combined, data)
+                    if dt is None:
+                        dt = _archive_timestamp(fpath, data)
+            if combined:
+                if "gate_retries" not in combined and type(combined.get("gate_attempts")) is int and combined["gate_attempts"] > 0:
+                    combined["gate_retries"] = max(0, combined["gate_attempts"] - 1)
+                raw_records.append((combined, dt))
+
+        for fpath in standalone_files:
             try:
                 data = json.loads(fpath.read_text(encoding="utf-8", errors="replace"))
             except (OSError, json.JSONDecodeError):
                 continue
             if isinstance(data, dict):
-                if fpath.parent != archive_dir:
-                    seen_dirs.add(fpath.parent)
-                records.append((data, _archive_timestamp(fpath, data)))
+                if "gate_retries" not in data and type(data.get("gate_attempts")) is int and data["gate_attempts"] > 0:
+                    data["gate_retries"] = max(0, data["gate_attempts"] - 1)
+                raw_records.append((data, _archive_timestamp(fpath, data)))
+
+    records: list[tuple[dict[str, Any], datetime | None]] = []
+    by_spawn: dict[str, int] = {}
+    by_task_head: dict[tuple[str, str], int] = {}
+    by_task: dict[str, int] = {}
+
+    for row, dt in raw_records:
+        spawn_id, task_id, head_sha = _record_ids(row)
+        idx = (
+            by_spawn.get(spawn_id) if spawn_id else None
+        )
+        if idx is None and task_id and head_sha:
+            idx = by_task_head.get((task_id, head_sha))
+        if idx is None and task_id:
+            idx = by_task.get(task_id)
+
+        if idx is not None:
+            prev_row, prev_dt = records[idx]
+            records[idx] = (_merge_record_dicts(prev_row, row), prev_dt or dt)
+        else:
+            idx = len(records)
+            records.append((row, dt))
+        if spawn_id:
+            by_spawn[spawn_id] = idx
+        if task_id and head_sha:
+            by_task_head[(task_id, head_sha)] = idx
+        if task_id:
+            by_task[task_id] = idx
 
     bucket_days = days if (days is not None and days <= 30) else 7
-    today_utc = datetime.now(timezone.utc).date()
+    now_utc = datetime.now(timezone.utc)
+    today_utc = now_utc.date()
     day_counts = [0] * bucket_days
 
     gate_runs = blocked_runs = violations_caught = blind_verifications = blind_blocked = 0
@@ -126,7 +207,7 @@ def _collect_guardrails(
         if cutoff is not None and (dt is None or dt < cutoff):
             continue
         gate_runs += 1
-        if dt is not None:
+        if dt is not None and dt <= now_utc:
             offset = (today_utc - dt.date()).days
             if 0 <= offset < bucket_days:
                 day_counts[bucket_days - 1 - offset] += 1
@@ -144,11 +225,12 @@ def _collect_guardrails(
             or row.get("first_pass_green") is False
             or row.get("blocked") is True
             or v_caught > 0
+            or _nonneg_int(row.get("strike_level", 0)) > 0
             or (_nonneg_int(row_strikes) > 0 if not isinstance(row_strikes, dict) else any(_nonneg_int(v) > 0 for v in row_strikes.values()))
         )
+        violations_caught += v_caught
         if is_blocked:
             blocked_runs += 1
-            violations_caught += v_caught if v_caught > 0 else max(1, retries)
 
         if isinstance(row_strikes, dict):
             for key in strikes:
@@ -189,25 +271,41 @@ def _collect_tokens(log_dirs: list[Path] | None, cutoff: datetime | None) -> dic
     since_iso = cutoff.isoformat() if cutoff is not None else None
     report = account_session_logs(log_dirs=dirs, since=since_iso)
 
-    t_in = int(report["tokens_in"])
-    t_out = int(report["tokens_out"])
-    t_cache = int(report["cache_read_tokens"])
     turns = int(report["turns"])
     comp = report.get("completeness", {})
+    providers = [str(p).lower() for p in report.get("providers", [])]
+    has_data = turns > 0 or bool(providers)
 
+    t_in: int | None = int(report["tokens_in"]) if (has_data and comp.get("tokens_in")) else None
+    t_out: int | None = int(report["tokens_out"]) if (has_data and comp.get("tokens_out")) else None
+    t_cache: int | None = int(report["cache_read_tokens"]) if (has_data and comp.get("cache_read_tokens")) else None
+
+    per_model = report.get("per_model", {})
     cache_hit_rate: float | None = None
-    if turns > 0 and comp.get("tokens_in") and comp.get("cache_read_tokens") and (t_in + t_cache) > 0:
-        cache_hit_rate = round(t_cache / (t_in + t_cache), 4)
+    if has_data and report.get("per_model_complete") and per_model:
+        uncached_sum = sum(v["uncached_input_tokens"] for v in per_model.values())
+        cache_sum = sum(v["cache_read_tokens"] for v in per_model.values())
+        if uncached_sum + cache_sum > 0:
+            cache_hit_rate = round(cache_sum / (uncached_sum + cache_sum), 4)
+    elif has_data and t_in is not None and t_cache is not None:
+        if providers == ["codex"] and t_in > 0 and t_in >= t_cache:
+            cache_hit_rate = round(t_cache / t_in, 4)
+        elif "codex" not in providers and "grok" not in providers and (t_in + t_cache) > 0:
+            cache_hit_rate = round(t_cache / (t_in + t_cache), 4)
 
     models_raw: list[dict[str, Any]] = []
     grand_total = 0
-    for name, vals in report.get("per_model", {}).items():
+    all_models_known = True
+    for name, vals in per_model.items():
         m_in = vals.get("uncached_input_tokens")
         m_out = vals.get("output_tokens")
         m_cache = vals.get("cache_read_tokens")
-        known_parts = [v for v in (m_in, m_out, m_cache) if isinstance(v, int)]
-        m_total = sum(known_parts) if known_parts else 0
-        grand_total += m_total
+        if all(isinstance(v, int) for v in (m_in, m_out, m_cache)):
+            m_total: int | None = int(m_in) + int(m_out) + int(m_cache)
+            grand_total += m_total
+        else:
+            m_total = None
+            all_models_known = False
         models_raw.append({
             "model": name,
             "tokens_in": m_in,
@@ -215,12 +313,15 @@ def _collect_tokens(log_dirs: list[Path] | None, cutoff: datetime | None) -> dic
             "cache_read_tokens": m_cache,
             "total_tokens": m_total,
         })
-    models_raw.sort(key=lambda item: (-item["total_tokens"], item["model"]))
+    models_raw.sort(key=lambda item: (-(item["total_tokens"] or 0), item["model"]))
     for item in models_raw:
-        item["share_pct"] = round((item["total_tokens"] / grand_total) * 100, 1) if grand_total > 0 else 0.0
+        if all_models_known and item["total_tokens"] is not None and grand_total > 0:
+            item["share_pct"] = round((item["total_tokens"] / grand_total) * 100, 1)
+        else:
+            item["share_pct"] = None
 
     return {
-        "has_token_data": turns > 0 or (t_in + t_out + t_cache) > 0,
+        "has_token_data": has_data,
         "tokens_in": t_in,
         "tokens_out": t_out,
         "cache_read_tokens": t_cache,
@@ -316,7 +417,10 @@ def render_terminal(stats: dict[str, Any], theme: str = "blue", no_color: bool =
 
     w = 64
     tl, tr, bl, br, hz, vt = ("+", "+", "+", "+", "-", "|") if ascii_mode else ("╭", "╮", "╰", "╯", "─", "│")
-    title = f" RigLock Local ROI Ledger · {stats['repo']} ({stats['window']}) "
+    sep = "-" if ascii_mode else "·"
+    repo_label = _strip_ansi(str(stats["repo"]))
+    win_label = _strip_ansi(str(stats["window"]))
+    title = f" RigLock Local ROI Ledger {sep} {repo_label} ({win_label}) "
     top_fill = max(2, w - 2 - len(title))
     lines = [f"{accent}{tl}{hz}{bold}{title}{rst}{accent}{hz * (top_fill - 1)}{tr}{rst}"]
 
@@ -346,7 +450,11 @@ def render_terminal(stats: dict[str, Any], theme: str = "blue", no_color: bool =
         else:
             row(f"  Cache hit: {dim}n/a{rst}")
         for m in t["models"][:3]:
-            row(f"  {dim}{m['model'][:24]:<24}{rst} {accent}{_bar(m['share_pct'], 12, ascii_mode)}{rst} {m['share_pct']:5.1f}% ({_fmt_num(m['total_tokens'])})")
+            m_name = _strip_ansi(str(m["model"]))[:24]
+            share = m.get("share_pct")
+            share_bar = _bar(share, 12, ascii_mode) if share is not None else ("." * 12 if ascii_mode else "░" * 12)
+            share_str = f"{share:5.1f}%" if share is not None else "  n/a "
+            row(f"  {dim}{m_name:<24}{rst} {accent}{share_bar}{rst} {share_str} ({_fmt_num(m['total_tokens'])})")
     else:
         row(f"  {dim}n/a (no local session logs found){rst}")
 
@@ -386,12 +494,14 @@ def render_html(stats: dict[str, Any]) -> str:
         rows_svg = []
         for idx, m in enumerate(t["models"][:5]):
             y = idx * 26
-            w_bar = max(4, round((m["share_pct"] / 100.0) * 180))
+            share = m.get("share_pct") or 0.0
+            w_bar = max(4, round((share / 100.0) * 180)) if m.get("share_pct") is not None else 0
+            share_lbl = f"{share:.1f}%" if m.get("share_pct") is not None else "n/a"
             rows_svg.append(
                 f'<text x="0" y="{y + 14}" class="mlbl">{e(m["model"][:22])}</text>'
                 f'<rect x="145" y="{y + 3}" width="180" height="12" rx="6" fill="var(--track)"/>'
                 f'<rect x="145" y="{y + 3}" width="{w_bar}" height="12" rx="6" fill="var(--accent)"/>'
-                f'<text x="334" y="{y + 14}" class="lbl">{m["share_pct"]:.1f}%</text>'
+                f'<text x="334" y="{y + 14}" class="lbl">{share_lbl}</text>'
             )
         models_svg = f'<svg viewBox="0 0 390 {len(t["models"][:5]) * 26 + 4}" class="chart">{"".join(rows_svg)}</svg>'
     else:

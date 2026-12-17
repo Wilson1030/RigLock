@@ -92,7 +92,7 @@ class TestRiglockStats(unittest.TestCase):
             self.assertTrue(g7["has_guardrail_data"])
             self.assertEqual(g7["gate_runs"], 3)
             self.assertEqual(g7["blocked_runs"], 2)
-            self.assertEqual(g7["violations_caught"], 4)
+            self.assertEqual(g7["violations_caught"], 2)
             self.assertEqual(g7["strikes"], {"strike_1": 1, "strike_2": 1, "strike_3": 0})
             self.assertEqual(g7["blind_verifications"], 2)
             self.assertEqual(g7["blind_blocked"], 1)
@@ -228,6 +228,149 @@ class TestRiglockStats(unittest.TestCase):
             self.assertEqual(res_html.returncode, 0, res_html.stderr)
             self.assertTrue(html_out.is_file())
             self.assertIn("<svg", html_out.read_text(encoding="utf-8"))
+
+    def test_archive_telemetry_dedup_and_archive_retries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            # Archive-only task with meta.json (gate_attempts=3 -> 2 retries) + merge_audit.json
+            arch1 = root / ".project" / "03_EVIDENCE" / "archive" / "20261217_010000_aaa1111_t_arch"
+            arch1.mkdir(parents=True)
+            (arch1 / "meta.json").write_text(json.dumps({"task_id": "t_arch", "gate_attempts": 3}), encoding="utf-8")
+            (arch1 / "merge_audit.json").write_text(
+                json.dumps({
+                    "ts": now_iso,
+                    "task_id": "t_arch",
+                    "head_sha": "aaa1111",
+                    "spawn_binding": {"spawn_id": "sp_arch", "author_dispatch_id": "a1"},
+                    "verifier_binding": {"verifier_dispatch_id": "v1"},
+                    "verdict": "pass",
+                }),
+                encoding="utf-8",
+            )
+
+            # Shared task appearing in both telemetry.jsonl and archive -> must be counted once
+            arch2 = root / ".project" / "03_EVIDENCE" / "archive" / "20261217_020000_bbb2222_t_shared"
+            arch2.mkdir(parents=True)
+            (arch2 / "merge_audit.json").write_text(
+                json.dumps({
+                    "ts": now_iso,
+                    "task_id": "t_shared",
+                    "head_sha": "bbb2222",
+                    "spawn_binding": {"spawn_id": "sp_shared", "author_dispatch_id": "a2"},
+                    "verifier_binding": {"verifier_dispatch_id": "v2"},
+                    "verdict": "pass",
+                }),
+                encoding="utf-8",
+            )
+            telemetry = root / ".riglock" / "telemetry.jsonl"
+            telemetry.parent.mkdir(parents=True)
+            telemetry.write_text(
+                json.dumps({"ts": now_iso, "task_id": "t_shared", "gate_retries": 1, "first_pass_green": False}) + "\n",
+                encoding="utf-8",
+            )
+
+            g = collect_stats(repo=root, since="7d", log_dirs=[root / "none"])["guardrails"]
+            self.assertEqual(g["gate_runs"], 2)
+            self.assertEqual(g["blocked_runs"], 2)
+            self.assertEqual(g["blind_verifications"], 2)
+            self.assertEqual(g["strikes"], {"strike_1": 1, "strike_2": 1, "strike_3": 0})
+            self.assertEqual(g["violations_caught"], 0)
+
+    def test_retries_do_not_inflate_violations_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            telemetry = root / ".riglock" / "telemetry.jsonl"
+            telemetry.parent.mkdir(parents=True)
+            telemetry.write_text(
+                json.dumps({"ts": now_iso, "task_id": "t_retry", "gate_retries": 2, "verdict": "fail"}) + "\n",
+                encoding="utf-8",
+            )
+            g = collect_stats(repo=root, since="7d", log_dirs=[root / "none"])["guardrails"]
+            self.assertEqual(g["blocked_runs"], 1)
+            self.assertEqual(g["strikes"]["strike_2"], 1)
+            self.assertEqual(g["violations_caught"], 0)
+
+    def test_unknown_tokens_stay_none_and_codex_inclusive_cache_rate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            # Missing cacheRead -> cache_read_tokens and cache_hit_rate must be None (not 0)
+            missing_dir = root / "missing_cache"
+            missing_dir.mkdir()
+            (missing_dir / "pi.jsonl").write_text(
+                json.dumps({
+                    "timestamp": now_iso,
+                    "message": {"provider": "pi", "model": "m1", "usage": {"input": 500, "output": 100}},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            t_missing = collect_stats(repo=root, since="7d", log_dirs=[missing_dir])["tokens"]
+            self.assertEqual(t_missing["tokens_in"], 500)
+            self.assertIsNone(t_missing["cache_read_tokens"])
+            self.assertIsNone(t_missing["cache_hit_rate"])
+
+            # Codex inclusive input_tokens=1000 with cached_input_tokens=800 -> 800/1000 = 0.8
+            codex_dir = root / "codex_logs"
+            codex_dir.mkdir()
+            codex_rows = [
+                {"timestamp": now_iso, "type": "turn_context", "payload": {"model": "gpt-5.4"}},
+                {
+                    "timestamp": now_iso,
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": {
+                                "input_tokens": 1000,
+                                "output_tokens": 150,
+                                "cached_input_tokens": 800,
+                            }
+                        },
+                    },
+                },
+            ]
+            (codex_dir / "rollout-1.jsonl").write_text("\n".join(json.dumps(r) for r in codex_rows) + "\n", encoding="utf-8")
+            t_codex = collect_stats(repo=root, since="7d", log_dirs=[codex_dir])["tokens"]
+            self.assertAlmostEqual(t_codex["cache_hit_rate"], 0.8, places=4)
+
+    def test_since_overflow_and_invalid_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for bad in ("999999999d", "0d", "-5d", "bogus"):
+                with self.assertRaises(ValueError):
+                    collect_stats(repo=root, since=bad, log_dirs=[root / "none"])
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(["stats", "--repo", str(root), f"--since={bad}"]), 2)
+
+    def test_pure_ascii_and_ansi_stripped_in_no_color(self) -> None:
+        stats = {
+            "repo": "\x1b[31mEvilRepo\x1b[0m",
+            "repo_path": "/tmp/evil",
+            "window": "7d",
+            "generated_at": "2026-12-17T00:00:00+00:00",
+            "guardrails": {"has_guardrail_data": False, "daily_runs": [0] * 7},
+            "tokens": {
+                "has_token_data": True,
+                "turns": 1,
+                "tokens_in": 100,
+                "tokens_out": 20,
+                "cache_read_tokens": 50,
+                "cache_hit_rate": 0.3333,
+                "estimated_cost": None,
+                "models": [{"model": "\x1b[32mhacked-model\x1b[0m", "total_tokens": 170, "share_pct": 100.0}],
+            },
+            "context_diet": {"agent_doc_bytes": None, "max_doc_bytes": 45000, "doc_budget_pct": None, "source_loc": None},
+        }
+        plain = render_terminal(stats, no_color=True)
+        self.assertNotRegex(plain, _ANSI_RE)
+        self.assertNotIn("\x1b", plain)
+        self.assertTrue(all(ord(ch) < 128 for ch in plain))
+        self.assertIn("EvilRepo", plain)
+        self.assertIn("hacked-model", plain)
 
 
 if __name__ == "__main__":
