@@ -22,6 +22,7 @@ Commands:
   upgrade         Upgrade templates/skills while preserving manifest.json
   uninstall       Remove RigLock hooks, owned excludes, and managed files
   audit-check     Check agent context, source LOC, and opt-in telemetry
+  stats           Show local ROI ledger (guardrails, tokens/cache, context diet)
   demo            Run isolated 0-token gate demo (violation -> block -> fix -> pass)
   check           Run staged 0-token pre-commit check (alias for pre-commit)
   pre-commit      Run staged 0-token pre-commit check
@@ -146,7 +147,7 @@ export async function main(argv: string[]): Promise<number> {
   if (command === "models" || command === "doctor") { // CHANGED
     return runRiglockInTerminal([command, ...rest]);
   }
-  if (["audit-check", "demo", "upgrade", "uninstall", "pre-commit", "check"].includes(command)) {
+  if (["audit-check", "demo", "stats", "upgrade", "uninstall", "pre-commit", "check"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
 
