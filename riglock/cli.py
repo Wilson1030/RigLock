@@ -142,6 +142,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit = sub.add_parser("audit-check", help="Check Context Budgets and Local Telemetry")  # CHANGED
     add_audit_arguments(p_audit)
 
+    from riglock.stats import add_stats_arguments
+    p_stats = sub.add_parser("stats", help="Show local ROI ledger (guardrails, tokens/cache, context diet)")
+    add_stats_arguments(p_stats)
+
     sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
 
     p_pre = sub.add_parser("pre-commit", aliases=["check"], help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
@@ -252,6 +256,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from riglock.harnesses.context_audit_monitor import run_audit
 
         return run_audit(args)
+
+    if args.command == "stats":
+        from riglock.stats import run_stats
+
+        return run_stats(args)
 
     if args.command == "demo":
         from riglock.lifecycle import run_demo
