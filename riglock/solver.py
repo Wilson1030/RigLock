@@ -73,7 +73,8 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "strong": "gemini-4-hydrogen",
         "heavy": "gemini-4-neon",
         "fast": "gemini-4-flash",
-        "alternatives": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"],
+        "coding": "gemini-helium",  # CHANGED
+        "alternatives": ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-flash"],  # CHANGED
     },
     "deepseek": {
         "agent": "pi",
@@ -137,6 +138,8 @@ def _tier_entry(
         slot = "heavy"
     elif tier == "TIER_CORE" and provider == "gemini" and slot == "heavy":
         slot = "strong"
+    if provider == "gemini" and tier in ("TIER_BUILD", "TIER_CORE") and slot == "strong":  # CHANGED
+        slot = "coding"
     model = spec[slot]
     alts = [m for m in spec["alternatives"] if m != model]
     return {

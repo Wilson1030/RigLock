@@ -64,10 +64,12 @@ class TestSolver(unittest.TestCase):
         tiers = solve_tiers(["openai", "gemini", "deepseek", "xai"], cost_profile="balanced")["tiers"]
         self.assertEqual(tiers["TIER_ORCHESTRATE"]["model"], "gemini-4-neon")
         self.assertEqual(tiers["TIER_ORCHESTRATE"]["effort"], "medium")
-        self.assertEqual(tiers["TIER_BUILD"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(tiers["TIER_BUILD"]["model"], "gemini-helium")  # CHANGED
         self.assertEqual(tiers["TIER_BUILD"]["effort"], "medium")
-        self.assertEqual(tiers["TIER_CORE"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(tiers["TIER_CORE"]["model"], "gemini-helium")  # CHANGED
         self.assertEqual(tiers["TIER_CORE"]["effort"], "high")
+        self.assertIn("gemini-4-hydrogen", tiers["TIER_BUILD"]["alternatives"])  # CHANGED
+        self.assertIn("gemini-4-hydrogen", tiers["TIER_CORE"]["alternatives"])  # CHANGED
         self.assertEqual(tiers["TIER_VERIFY"]["model"], "gpt-6.2-sol")
         self.assertEqual(tiers["TIER_VERIFY"]["effort"], "medium")
         self.assertEqual(tiers["TIER_AUDIT"]["model"], "gpt-6.2-sol")
@@ -79,11 +81,23 @@ class TestSolver(unittest.TestCase):
     def test_gemini_and_pi_single_vendor_roles(self) -> None:  # CHANGED
         gemini = solve_tiers(["antigravity"])["tiers"]
         self.assertEqual(gemini["TIER_ORCHESTRATE"]["model"], "gemini-4-neon")
-        self.assertEqual(gemini["TIER_BUILD"]["model"], "gemini-4-hydrogen")
+        self.assertEqual(gemini["TIER_BUILD"]["model"], "gemini-helium")  # CHANGED
+        self.assertEqual(gemini["TIER_CORE"]["model"], "gemini-helium")  # CHANGED
         self.assertEqual(gemini["TIER_BUILD_LIGHT"]["model"], "gemini-4-flash")
-        self.assertEqual(gemini["TIER_BUILD"]["alternatives"], ["gemini-4-neon", "gemini-4-flash"])
+        self.assertEqual(gemini["TIER_VERIFY"]["model"], "gemini-4-hydrogen")  # CHANGED
+        self.assertEqual(gemini["TIER_AUDIT"]["model"], "gemini-4-neon")  # CHANGED
+        self.assertEqual(gemini["TIER_BUILD"]["alternatives"], ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"])  # CHANGED
+        self.assertEqual(gemini["TIER_CORE"]["alternatives"], ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-flash"])  # CHANGED
         self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_ORCHESTRATE"]["model"],
                          "gemini-4-flash")
+        self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_BUILD"]["model"],
+                         "gemini-4-flash")  # CHANGED
+        self.assertEqual(solve_tiers(["gemini"], cost_profile="full")["tiers"]["TIER_BUILD"]["model"],
+                         "gemini-4-neon")  # CHANGED
+        self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_AUDIT"]["model"],
+                         "gemini-4-hydrogen")  # CHANGED
+        self.assertEqual(solve_tiers(["gemini"], enable_external_research=True)["tiers"]["TIER_RESEARCH_EXTERNAL"]["model"],
+                         "gemini-4-hydrogen")  # CHANGED
 
         deepseek = solve_tiers(["pi"])["tiers"]
         self.assertEqual(deepseek["TIER_RECON"]["model"], "deepseek/deepseek-flash")
