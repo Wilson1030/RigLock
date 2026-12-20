@@ -101,6 +101,54 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
 
 COST_PROFILES = ("lean", "balanced", "full")
 
+# Slot strength order (weakest to strongest). TIER_CORE must never rank below TIER_BUILD.
+SLOT_RANK: dict[str, int] = {"fast": 0, "strong": 1, "coding": 2, "heavy": 3}
+
+# Explicit per-provider slot tables: provider -> cost profile -> slot per tier, in TIERS order.
+TIER_SLOT_TABLES: dict[str, dict[str, tuple[str, ...]]] = {
+    "anthropic": {
+        "lean": ("fast", "fast", "fast", "fast", "strong", "fast", "strong", "strong"),
+        "balanced": ("strong", "fast", "fast", "strong", "heavy", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "heavy", "heavy", "heavy", "heavy", "strong"),
+    },
+    "openai": {
+        "lean": ("fast", "fast", "fast", "fast", "strong", "fast", "strong", "strong"),
+        "balanced": ("strong", "fast", "fast", "strong", "heavy", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "heavy", "heavy", "heavy", "heavy", "strong"),
+    },
+    "gemini": {
+        "lean": ("fast", "fast", "fast", "fast", "coding", "fast", "strong", "strong"),
+        "balanced": ("heavy", "fast", "fast", "coding", "coding", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "coding", "heavy", "heavy", "heavy", "strong"),
+    },
+    "deepseek": {
+        "lean": ("fast", "fast", "fast", "fast", "strong", "fast", "strong", "strong"),
+        "balanced": ("strong", "fast", "fast", "strong", "heavy", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "heavy", "heavy", "heavy", "heavy", "strong"),
+    },
+    "openrouter": {
+        "lean": ("fast", "fast", "fast", "fast", "strong", "fast", "strong", "strong"),
+        "balanced": ("strong", "fast", "fast", "strong", "heavy", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "heavy", "heavy", "heavy", "heavy", "strong"),
+    },
+    "xai": {
+        "lean": ("fast", "fast", "fast", "fast", "strong", "fast", "strong", "strong"),
+        "balanced": ("strong", "fast", "fast", "strong", "heavy", "strong", "heavy", "strong"),
+        "full": ("heavy", "fast", "fast", "heavy", "heavy", "heavy", "heavy", "strong"),
+    },
+}
+
+TIER_EFFORT: dict[str, str] = {
+    "TIER_ORCHESTRATE": "medium",
+    "TIER_RECON": "high",
+    "TIER_BUILD_LIGHT": "high",
+    "TIER_BUILD": "medium",
+    "TIER_CORE": "high",
+    "TIER_VERIFY": "medium",
+    "TIER_AUDIT": "high",
+    "TIER_RESEARCH_EXTERNAL": "high",
+}
+
 
 def normalize_providers(providers: list[str] | tuple[str, ...]) -> list[str]:
     """Normalize provider names and preserve deterministic priority ordering."""
@@ -116,11 +164,18 @@ def normalize_providers(providers: list[str] | tuple[str, ...]) -> list[str]:
     return normalized
 
 
+def _slot(provider: str, cost_profile: str, tier: str) -> str:
+    return TIER_SLOT_TABLES[provider][cost_profile][TIERS.index(tier)]
+
+
+def _model(provider: str, cost_profile: str, tier: str) -> str:
+    return PROVIDER_CATALOG[provider][_slot(provider, cost_profile, tier)]
+
+
 def _tier_entry(
     tier: str,
     provider: str | None,
-    slot: str,
-    effort: str,
+    cost_profile: str,
     enabled: bool = True,
 ) -> dict[str, Any]:
     if not enabled or provider is None:
@@ -134,31 +189,28 @@ def _tier_entry(
             "alternatives": [],
         }
     spec = PROVIDER_CATALOG[provider]
-    if tier == "TIER_ORCHESTRATE" and provider == "gemini" and slot == "strong":
-        slot = "heavy"
-    elif tier == "TIER_CORE" and provider == "gemini" and slot == "heavy":
-        slot = "strong"
-    if provider == "gemini" and tier in ("TIER_BUILD", "TIER_CORE") and slot == "strong":  # CHANGED
-        slot = "coding"
-    model = spec[slot]
-    alts = [m for m in spec["alternatives"] if m != model]
+    model = _model(provider, cost_profile, tier)
     return {
         "agent": spec["agent"],
         "model": model,
-        "effort": effort,
+        "effort": TIER_EFFORT[tier],
         "provider": provider,
         "role": TIER_ROLES[tier],
         "enabled": True,
-        "alternatives": alts,
+        "alternatives": [m for m in spec["alternatives"] if m != model],
     }
 
 
-def _slot_for_cost(cost_profile: str, default_slot: str) -> str:
-    if cost_profile == "lean":
-        return "fast" if default_slot == "strong" else "strong"
-    if cost_profile == "full":
-        return "heavy" if default_slot in ("strong", "heavy") else "strong"
-    return default_slot
+def _cost_profile_effect(providers: list[str], cost_profile: str) -> str:
+    """Return "none" when the profile leaves every model unchanged from balanced."""
+    if cost_profile == "balanced":
+        return "none"
+    changed = any(
+        _model(provider, cost_profile, tier) != _model(provider, "balanced", tier)
+        for provider in providers
+        for tier in TIERS
+    )
+    return "applied" if changed else "none"
 
 
 def canonical_hash(payload: dict[str, Any]) -> str:
@@ -177,6 +229,7 @@ def solve_tiers(
         raise ValueError(f"Unsupported cost_profile {cost_profile!r}; expected one of {COST_PROFILES}")
 
     norm = normalize_providers(providers)
+    effect = _cost_profile_effect(norm, cost_profile)
     eng_providers = [p for p in norm if p != "xai"]
     if not eng_providers and "xai" in norm:
         eng_providers = ["xai"]
@@ -192,7 +245,7 @@ def solve_tiers(
     if count == 0:
         mode = "gate-only"
         for tier in TIERS:
-            tiers[tier] = _tier_entry(tier, None, "strong", "medium", enabled=False)
+            tiers[tier] = _tier_entry(tier, None, cost_profile, enabled=False)
         pruned_modules = list(TIERS)
         tradeoffs.append(
             "Zero LLM providers configured: running in 0-token gate-only mode "
@@ -202,13 +255,8 @@ def solve_tiers(
     elif count == 1:
         mode = "single-vendor"
         p0 = eng_providers[0]
-        tiers["TIER_ORCHESTRATE"] = _tier_entry("TIER_ORCHESTRATE", p0, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_RECON"] = _tier_entry("TIER_RECON", p0, "fast", "high")
-        tiers["TIER_BUILD_LIGHT"] = _tier_entry("TIER_BUILD_LIGHT", p0, "fast", "high")
-        tiers["TIER_BUILD"] = _tier_entry("TIER_BUILD", p0, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_CORE"] = _tier_entry("TIER_CORE", p0, _slot_for_cost(cost_profile, "heavy"), "high")
-        tiers["TIER_VERIFY"] = _tier_entry("TIER_VERIFY", p0, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_AUDIT"] = _tier_entry("TIER_AUDIT", p0, _slot_for_cost(cost_profile, "heavy"), "high")
+        for tier in TIERS[:-1]:
+            tiers[tier] = _tier_entry(tier, p0, cost_profile)
         tradeoffs.append(
             f"Single-vendor mode ({p0}): folds all engineering tiers into strong/fast models from {p0}. "
             "Cold-start isolation (author_dispatch_id != verifier_dispatch_id) is still enforced, "
@@ -222,13 +270,8 @@ def solve_tiers(
         else:
             p_build, p_verify = eng_providers[0], eng_providers[1]
         p_light = "deepseek" if "deepseek" in eng_providers else ("gemini" if "gemini" in eng_providers else p_build)
-        tiers["TIER_ORCHESTRATE"] = _tier_entry("TIER_ORCHESTRATE", p_build, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_RECON"] = _tier_entry("TIER_RECON", p_light, "fast", "high")
-        tiers["TIER_BUILD_LIGHT"] = _tier_entry("TIER_BUILD_LIGHT", p_light, "fast", "high")
-        tiers["TIER_BUILD"] = _tier_entry("TIER_BUILD", p_build, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_CORE"] = _tier_entry("TIER_CORE", p_build, _slot_for_cost(cost_profile, "heavy"), "high")
-        tiers["TIER_VERIFY"] = _tier_entry("TIER_VERIFY", p_verify, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_AUDIT"] = _tier_entry("TIER_AUDIT", p_verify, _slot_for_cost(cost_profile, "heavy"), "high")
+        for tier, provider in zip(TIERS[:-1], (p_build, p_light, p_light, p_build, p_build, p_verify, p_verify)):
+            tiers[tier] = _tier_entry(tier, provider, cost_profile)
         tradeoffs.append(
             f"Dual-vendor mode ({p_build} build / {p_verify} verify): preserves cross-vendor verification "
             "while sharing light/recon capacity with one of the two active vendors."
@@ -248,13 +291,8 @@ def solve_tiers(
         else:
             remaining = [p for p in eng_providers if p not in (p_build, p_verify)]
             p_light = remaining[0] if remaining else eng_providers[2]
-        tiers["TIER_ORCHESTRATE"] = _tier_entry("TIER_ORCHESTRATE", p_orch, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_RECON"] = _tier_entry("TIER_RECON", p_light, "fast", "high")
-        tiers["TIER_BUILD_LIGHT"] = _tier_entry("TIER_BUILD_LIGHT", p_light, "fast", "high")
-        tiers["TIER_BUILD"] = _tier_entry("TIER_BUILD", p_build, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_CORE"] = _tier_entry("TIER_CORE", p_build, _slot_for_cost(cost_profile, "heavy"), "high")
-        tiers["TIER_VERIFY"] = _tier_entry("TIER_VERIFY", p_verify, _slot_for_cost(cost_profile, "strong"), "medium")
-        tiers["TIER_AUDIT"] = _tier_entry("TIER_AUDIT", p_verify, _slot_for_cost(cost_profile, "heavy"), "high")
+        for tier, provider in zip(TIERS[:-1], (p_orch, p_light, p_light, p_build, p_build, p_verify, p_verify)):
+            tiers[tier] = _tier_entry(tier, provider, cost_profile)
         tradeoffs.append(
             f"Full-heterogeneous mode ({p_orch} orchestrate / {p_build} build / {p_verify} verify / {p_light} light): "
             "maximum vendor diversity and cost/latency specialization."
@@ -264,24 +302,25 @@ def solve_tiers(
     if count > 0:
         if research_enabled:
             res_provider = "xai" if has_xai else eng_providers[0]
-            tiers["TIER_RESEARCH_EXTERNAL"] = _tier_entry("TIER_RESEARCH_EXTERNAL", res_provider, "strong", "high", enabled=True)
+            tiers["TIER_RESEARCH_EXTERNAL"] = _tier_entry("TIER_RESEARCH_EXTERNAL", res_provider, cost_profile, enabled=True)
             if not has_xai:
                 tradeoffs.append(
                     f"TIER_RESEARCH_EXTERNAL routed to {res_provider} because no xAI/Grok provider was configured."
                 )
         else:
-            tiers["TIER_RESEARCH_EXTERNAL"] = _tier_entry("TIER_RESEARCH_EXTERNAL", None, "strong", "high", enabled=False)
+            tiers["TIER_RESEARCH_EXTERNAL"] = _tier_entry("TIER_RESEARCH_EXTERNAL", None, cost_profile, enabled=False)
             pruned_modules.append("TIER_RESEARCH_EXTERNAL")
             tradeoffs.append("TIER_RESEARCH_EXTERNAL pruned (no search/Grok provider configured or explicitly disabled).")
 
-    if cost_profile == "lean":
+    if effect == "applied" and cost_profile == "lean":
         tradeoffs.append("Lean cost profile: strong tiers downgraded to fast models where available.")
-    elif cost_profile == "full":
+    elif effect == "applied" and cost_profile == "full":
         tradeoffs.append("Full cost profile: core/audit tiers escalated to heaviest available models.")
 
     payload = {
         "mode": mode,
         "cost_profile": cost_profile,
+        "cost_profile_effect": effect,
         "providers": norm,
         "tiers": tiers,
         "pruned_modules": pruned_modules,

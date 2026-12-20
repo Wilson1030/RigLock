@@ -4,7 +4,17 @@ from __future__ import annotations
 
 import unittest
 
-from riglock.solver import TIERS, solve_tiers
+from riglock.solver import COST_PROFILES, SLOT_RANK, TIER_SLOT_TABLES, TIERS, solve_tiers
+
+# Weakest -> strongest model order per provider, independent of the solver slot tables.
+MODEL_STRENGTH: dict[str, tuple[str, ...]] = {
+    "anthropic": ("claude-haiku-5.5", "claude-sonnet-5.5", "claude-opus-5.5"),
+    "openai": ("gpt-6.2-sol",),
+    "gemini": ("gemini-4-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-4-neon"),
+    "deepseek": ("deepseek/deepseek-flash", "deepseek/deepseek-reasoner"),
+    "openrouter": ("openrouter/auto-fast", "openrouter/auto"),
+    "xai": ("grok-4.7",),
+}
 
 
 class TestSolver(unittest.TestCase):
@@ -92,8 +102,9 @@ class TestSolver(unittest.TestCase):
                          "gemini-4-flash")
         self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_BUILD"]["model"],
                          "gemini-4-flash")  # CHANGED
-        self.assertEqual(solve_tiers(["gemini"], cost_profile="full")["tiers"]["TIER_BUILD"]["model"],
-                         "gemini-4-neon")  # CHANGED
+        full = solve_tiers(["gemini"], cost_profile="full")["tiers"]
+        self.assertEqual(full["TIER_BUILD"]["model"], "gemini-helium")
+        self.assertEqual(full["TIER_CORE"]["model"], "gemini-4-neon")
         self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["tiers"]["TIER_AUDIT"]["model"],
                          "gemini-4-hydrogen")  # CHANGED
         self.assertEqual(solve_tiers(["gemini"], enable_external_research=True)["tiers"]["TIER_RESEARCH_EXTERNAL"]["model"],
@@ -104,6 +115,51 @@ class TestSolver(unittest.TestCase):
         self.assertEqual(deepseek["TIER_BUILD_LIGHT"]["model"], "deepseek/deepseek-flash")
         self.assertEqual(deepseek["TIER_BUILD"]["model"], "deepseek/deepseek-reasoner")
         self.assertEqual(deepseek["TIER_CORE"]["model"], "deepseek/deepseek-reasoner")
+
+    def test_build_core_ordering_across_providers_and_profiles(self) -> None:
+        build_idx, core_idx = TIERS.index("TIER_BUILD"), TIERS.index("TIER_CORE")
+        for provider, profiles in TIER_SLOT_TABLES.items():
+            self.assertEqual(set(profiles), set(COST_PROFILES))
+            for profile, slots in profiles.items():
+                with self.subTest(provider=provider, cost_profile=profile):
+                    self.assertEqual(len(slots), len(TIERS))
+                    self.assertLessEqual(SLOT_RANK[slots[build_idx]], SLOT_RANK[slots[core_idx]])
+        for provider, strength in MODEL_STRENGTH.items():
+            rank = {model: idx for idx, model in enumerate(strength)}
+            for cost_profile in COST_PROFILES:
+                with self.subTest(provider=provider, cost_profile=cost_profile):
+                    tiers = solve_tiers([provider], cost_profile=cost_profile)["tiers"]
+                    build = tiers["TIER_BUILD"]["model"]
+                    core = tiers["TIER_CORE"]["model"]
+                    self.assertIn(build, rank)
+                    self.assertIn(core, rank)
+                    self.assertLessEqual(rank[build], rank[core], f"{build} is heavier than {core}")
+
+    def test_single_model_providers_report_no_cost_profile_effect(self) -> None:
+        for provider in ("openai", "xai"):
+            balanced = solve_tiers([provider])["tiers"]
+            balanced_models = {tier: spec["model"] for tier, spec in balanced.items()}
+            for cost_profile in COST_PROFILES:
+                with self.subTest(provider=provider, cost_profile=cost_profile):
+                    res = solve_tiers([provider], cost_profile=cost_profile)
+                    self.assertEqual(res["cost_profile_effect"], "none")
+                    self.assertEqual({tier: spec["model"] for tier, spec in res["tiers"].items()}, balanced_models)
+                    self.assertFalse(
+                        any("downgrad" in note or "escalat" in note for note in res["tradeoffs"])
+                    )
+
+    def test_cost_profile_effect_applied_only_when_models_change(self) -> None:
+        gemini_full = solve_tiers(["gemini"], cost_profile="full")
+        self.assertEqual(gemini_full["cost_profile_effect"], "applied")
+        self.assertTrue(any("escalated" in note for note in gemini_full["tradeoffs"]))
+        self.assertEqual(solve_tiers(["gemini"], cost_profile="lean")["cost_profile_effect"], "applied")
+        self.assertEqual(solve_tiers([], cost_profile="full")["cost_profile_effect"], "none")
+
+    def test_output_keeps_backward_compatible_keys(self) -> None:
+        res = solve_tiers(["anthropic", "openai"])
+        for key in ("mode", "cost_profile", "cost_profile_effect", "providers", "tiers",
+                    "pruned_modules", "isolation_contract", "tradeoffs", "deterministic_hash"):
+            self.assertIn(key, res)
 
     def test_determinism_independent_of_input_order(self) -> None:
         a = solve_tiers(["openai", "anthropic", "deepseek"])
