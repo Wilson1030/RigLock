@@ -360,19 +360,27 @@ def check_assertion_preservation(
 
 # --- Red -> Green Differential Proof -----------------------------------
 
-def _run_test_cmd(cwd: Path, test_cmd: str, *, timeout: float, allow_env: Sequence[str] = ()) -> tuple[int, str]:
-    from riglock.tasks.state import scrubbed_env
+def _run_test_cmd(cwd: Path, test_cmd: str | Sequence[str], *, timeout: float, allow_env: Sequence[str] = ()) -> tuple[int, str]:
+    from riglock.tasks.state import parse_command_argv, scrubbed_env
 
     env = scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(cwd)})
     try:
+        argv = parse_command_argv(test_cmd)
+    except ValueError as exc:
+        return 2, f"invalid command syntax: {exc}"
+    if not argv:
+        return 2, "empty test command"
+    try:
         proc = subprocess.run(
-            test_cmd, cwd=str(cwd), shell=True, capture_output=True, text=True,
+            argv, cwd=str(cwd), shell=False, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, env=env,
         )
         output = (proc.stdout or "") + (proc.stderr or "")
         return proc.returncode, output
     except subprocess.TimeoutExpired:
         return 124, f"command timed out after {timeout}s"
+    except OSError as exc:
+        return 127, f"command execution failed: {exc}"
 
 
 def run_red_to_green_proof(
@@ -434,6 +442,13 @@ def compute_proof_sha256(envelope: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _mutation_status(value: Any) -> str:
+    """Normalize mutation field (string or mapping) to an uppercase status token."""
+    if isinstance(value, Mapping):
+        return str(value.get("status") or "").strip().upper()
+    return str(value or "").strip().upper()
+
+
 def build_proof_envelope(
     *,
     base_sha: str,
@@ -448,11 +463,24 @@ def build_proof_envelope(
     assertion_preserved: bool = True,
     spec_tests_intact: bool = True,
     red_to_green: Mapping[str, Any] | None = None,
-    mutation: str = "SKIP",
+    mutation: str | Mapping[str, Any] = "SKIP",
     invariants_passed: bool = True,
     ratchet_passed: bool = True,
+    oracle_direct: bool = False,
 ) -> dict[str, Any]:
     """Build a compact, portable JSON Proof Envelope with integrity SHA-256."""
+    r2g_dict = dict(red_to_green) if red_to_green else {"verified": False, "failure_fingerprint": ""}
+    mut_status = _mutation_status(mutation)
+    mut_value: str | dict[str, Any] = dict(mutation) if isinstance(mutation, Mapping) else str(mutation)
+    behavior_proven = (
+        not bool(oracle_direct)
+        and mut_status not in {"", "SKIP", "FAIL", "UNMEASURED"}
+        and bool(r2g_dict.get("verified") is True)
+        and bool(assertion_preserved)
+        and bool(spec_tests_intact)
+        and bool(invariants_passed)
+        and bool(ratchet_passed)
+    )
     envelope: dict[str, Any] = {
         "schema": PROOF_SCHEMA,
         "base_sha": str(base_sha),
@@ -466,10 +494,12 @@ def build_proof_envelope(
         "author_provider": str(author_provider),
         "assertion_preserved": bool(assertion_preserved),
         "spec_tests_intact": bool(spec_tests_intact),
-        "red_to_green": dict(red_to_green) if red_to_green else {"verified": False, "failure_fingerprint": ""},
-        "mutation": str(mutation),
+        "red_to_green": r2g_dict,
+        "mutation": mut_value,
         "invariants_passed": bool(invariants_passed),
         "ratchet_passed": bool(ratchet_passed),
+        "oracle_direct": bool(oracle_direct),
+        "proof_classification": "behavior_proven" if behavior_proven else "unmeasured",
     }
     envelope["proof_sha256"] = compute_proof_sha256(envelope)
     return envelope
@@ -540,6 +570,7 @@ def prove_task(
         mutation=str(state.get("mutation") or "SKIP"),
         invariants_passed=(inv_res["status"] == "pass"),
         ratchet_passed=(rat_res["status"] == "pass"),
+        oracle_direct=bool(state.get("oracle_direct", False)),
     )
     if out_path:
         dest = Path(out_path).expanduser().resolve()
@@ -637,6 +668,7 @@ def ci_verify(
 
     proof_checked = False
     proof_valid = False
+    proof_classification = "oracle_direct" if risk == "fast" else "unmeasured"
     if risk in {"standard", "high"}:
         proof_checked = True
         if not proof_path:
@@ -724,10 +756,32 @@ def ci_verify(
                             "file": str(proof_path),
                             "detail": "Proof reports spec_tests_intact is false.",
                         })
+                    if env_data.get("oracle_direct", False):
+                        violations.append({
+                            "code": "PROOF_ORACLE_DIRECT_FORBIDDEN",
+                            "file": str(proof_path),
+                            "detail": f"Oracle-Direct envelope cannot satisfy risk tier '{risk}'.",
+                        })
+                    mut_status = _mutation_status(env_data.get("mutation"))
+                    if mut_status in {"", "SKIP", "FAIL", "UNMEASURED"}:
+                        violations.append({
+                            "code": "PROOF_MUTATION_UNMEASURED",
+                            "file": str(proof_path),
+                            "detail": f"Behavior-proven envelope requires measured passing mutation status, got {mut_status or 'MISSING'!r} (classified as unmeasured).",
+                        })
+                    r2g = env_data.get("red_to_green")
+                    r2g_verified = isinstance(r2g, Mapping) and (r2g.get("verified") is True)
+                    if not r2g_verified:
+                        violations.append({
+                            "code": "PROOF_RED_TO_GREEN_UNVERIFIED",
+                            "file": str(proof_path),
+                            "detail": "Behavior-proven envelope requires red_to_green.verified == true (classified as unmeasured).",
+                        })
                     proof_valid = ok_hash and not any(
                         v["code"].startswith("PROOF_") or v["code"] == "SPEC_TEST_MODIFIED"
                         for v in violations
                     )
+                    proof_classification = "behavior_proven" if proof_valid else "unmeasured"
 
     return {
         "status": "fail" if violations else "pass",
@@ -741,5 +795,6 @@ def ci_verify(
         "ratchet": {"status": rat_res["status"], "present": rat_res["present"]},
         "proof_required": proof_checked,
         "proof_valid": proof_valid if proof_checked else True,
+        "proof_classification": proof_classification,
         "violations": violations,
     }

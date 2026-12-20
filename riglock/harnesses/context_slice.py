@@ -141,7 +141,34 @@ def _validate_feature_entrypoints(repo: Path, fid: str, entries: object, cache: 
     return violations
 
 
-def _validate_feature_entry(repo: Path, fid: str, feat: object, cache: dict | None = None) -> list[dict]:
+class FeatureMapError(ValueError):
+    """Structured error raised by strict/closed-loop feature map enforcement."""
+
+    def __init__(self, rule_id: str, message: str, file: str = FEATURE_MAP_REL) -> None:
+        super().__init__(message)
+        self.rule_id = rule_id
+        self.file = file
+
+    def to_violation(self) -> dict:
+        return _violation(self.rule_id, self.file, 0, str(self), f"Fix {self.rule_id} in {self.file}.")
+
+
+def _has_behavioral_requirements(feat: dict) -> bool:
+    """Return True when a feature declares behavioral requirements requiring fast_test_cmd."""
+    if feat.get("behavioral") is False:
+        return False
+    if feat.get("behavioral") is True:
+        return True
+    if feat.get("risk_tier") in {"standard", "high"}:
+        return True
+    for key in ("invariants", "acceptance_criteria", "requirements"):
+        val = feat.get(key)
+        if isinstance(val, list) and any(str(x).strip() for x in val):
+            return True
+    return False
+
+
+def _validate_feature_entry(repo: Path, fid: str, feat: object, cache: dict | None = None, *, strict: bool = False) -> list[dict]:
     if not isinstance(feat, dict):
         return [_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                            f"Feature '{fid}' must be an object.", f"Define feature '{fid}' as a JSON object.")]
@@ -177,10 +204,21 @@ def _validate_feature_entry(repo: Path, fid: str, feat: object, cache: dict | No
             violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                                          f"Feature '{fid}' field '{list_key}' must be a list.",
                                          f"Set '{list_key}' to a JSON array in feature '{fid}'."))
+    fast_test_cmd = feat.get("fast_test_cmd")
+    if fast_test_cmd is not None and not isinstance(fast_test_cmd, str):
+        violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
+                                     f"Feature '{fid}' field 'fast_test_cmd' must be a string.",
+                                     f"Set 'fast_test_cmd' to a non-empty test command string in feature '{fid}'."))
+    elif strict and _has_behavioral_requirements(feat) and not (isinstance(fast_test_cmd, str) and fast_test_cmd.strip()):
+        violations.append(_violation(
+            "FEATURE_MAP_MISSING_FAST_TEST_CMD", FEATURE_MAP_REL, 1,
+            f"Feature '{fid}' has behavioral requirements but is missing a non-empty 'fast_test_cmd'.",
+            f"Add a non-empty 'fast_test_cmd' command to feature '{fid}' in {FEATURE_MAP_REL}.",
+        ))
     return violations
 
 
-def validate_feature_map(repo: Path) -> list[dict]:
+def validate_feature_map(repo: Path, *, strict: bool = False) -> list[dict]:
     """Validate FEATURE_MAP.json schema and verify owned_files and entrypoints exist on disk."""
     data, violations = load_feature_map(repo)
     if data is None:
@@ -197,7 +235,7 @@ def validate_feature_map(repo: Path) -> list[dict]:
         return violations
     cache = {}  # Reused files across features are parsed once per validation call.
     for fid, feat in features.items():
-        violations.extend(_validate_feature_entry(repo, fid, feat, cache))
+        violations.extend(_validate_feature_entry(repo, fid, feat, cache, strict=strict))
     return violations
 
 
@@ -509,19 +547,47 @@ def build_feature_slice(
     feature_id: str,
     max_lines: int = 200,
     files: list[str] | None = None,
-    auto_fallback: bool = True, compact: bool = False,
+    auto_fallback: bool = True,
+    compact: bool = False,
+    *,
+    strict: bool = False,
+    closed_loop: bool = False,
 ) -> str:
-    """Build a bounded Markdown surgical context slice for a feature (with degrade-open fallback)."""
+    """Build a bounded Markdown surgical context slice for a feature.
+
+    When strict=True or closed_loop=True, missing FEATURE_MAP.json, missing feature entries,
+    and behavioral features without a non-empty fast_test_cmd raise FeatureMapError.
+    """
+    enforce_strict = bool(strict or closed_loop)
     data, violations = load_feature_map(repo)
-    # explicit targets take precedence over a starter map with no entries.
-    if data is None and violations[0]["rule_id"] != "FEATURE_MAP_MISSING":
-        raise ValueError(violations[0]["reason"])
+    if data is None:
+        if enforce_strict:
+            v = violations[0]
+            raise FeatureMapError(v["rule_id"], v["reason"], v.get("file", FEATURE_MAP_REL))
+        if violations[0]["rule_id"] != "FEATURE_MAP_MISSING":
+            raise ValueError(violations[0]["reason"])
     features = (data or {}).get("features", {})
     if not isinstance(features, dict):
+        if enforce_strict:
+            raise FeatureMapError("FEATURE_MAP_SCHEMA", "Invalid feature map. Run --validate-map.")
         raise ValueError("Invalid feature map. Run --validate-map.")
     feat = features.get(feature_id)
     if feature_id in features and not isinstance(feat, dict):
+        if enforce_strict:
+            raise FeatureMapError("FEATURE_MAP_SCHEMA", f"Invalid mapped feature '{feature_id}'. Run --validate-map.")
         raise ValueError("Invalid mapped feature. Run --validate-map.")
+    if enforce_strict:
+        if not feature_id or not isinstance(feat, dict):
+            raise FeatureMapError(
+                "FEATURE_MAP_FEATURE_MISSING",
+                f"Feature '{feature_id}' not found in {FEATURE_MAP_REL} (strict/closed-loop mode).",
+            )
+        fast_cmd = feat.get("fast_test_cmd")
+        if _has_behavioral_requirements(feat) and not (isinstance(fast_cmd, str) and fast_cmd.strip()):
+            raise FeatureMapError(
+                "FEATURE_MAP_MISSING_FAST_TEST_CMD",
+                f"Feature '{feature_id}' has behavioral requirements but is missing a non-empty 'fast_test_cmd'.",
+            )
     if compact:  # never silently switch a compact request to a full scan.
         targets = files or (feat or {}).get("owned_files")
         if not targets:
@@ -537,6 +603,19 @@ def build_feature_slice(
     if not isinstance(feat, dict):
         raise ValueError(f"Feature '{feature_id}' not found in {FEATURE_MAP_REL}.")
     return _render_feature(repo, feature_id, feat, max_lines)
+
+
+def enforce_closed_loop_slice(repo: Path, feature_id: str, *, max_lines: int = 200, compact: bool = False) -> str:
+    """Closed-loop entry point: strict feature map and fast_test_cmd enforcement."""
+    return build_feature_slice(
+        repo,
+        feature_id,
+        max_lines=max_lines,
+        auto_fallback=False,
+        compact=compact,
+        strict=True,
+        closed_loop=True,
+    )
 
 
 def _render_feature(repo: Path, feature_id: str, feat: dict, max_lines: int) -> str:
@@ -594,14 +673,19 @@ def main() -> int:
                     help="Enable degrade-open AST fallback when FEATURE_MAP.json is missing (default: enabled).")
     ap.add_argument("--no-auto-fallback", action="store_false", dest="auto_fallback",
                     help="Disable degrade-open fallback when FEATURE_MAP.json is missing.")
+    ap.add_argument("--strict", action="store_true",
+                    help="Reject missing FEATURE_MAP.json, missing features, and behavioral features without fast_test_cmd.")
+    ap.add_argument("--closed-loop", action="store_true",
+                    help="Enable closed-loop strict enforcement (implies --strict and --no-auto-fallback).")
     ap.add_argument("--compact", action="store_true", help="Index target symbols and line ranges without scanning callers.")
     ap.add_argument("--max-lines", type=int, default=200, help="Maximum Markdown lines in output slice (default: 200).")
     ap.add_argument("--output", default="", help="Optional output file path.")
     args = ap.parse_args()
     repo = Path(args.repo).resolve()
+    strict_mode = bool(args.strict or args.closed_loop)
 
     if args.validate_map:
-        violations = validate_feature_map(repo)
+        violations = validate_feature_map(repo, strict=strict_mode)
         payload = {"status": "fail" if violations else "pass", "violations": violations}
         print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), flush=True)
         return 1 if violations else 0
@@ -616,8 +700,16 @@ def main() -> int:
             args.feature.strip(),
             max_lines=args.max_lines,
             files=file_list or None,
-            auto_fallback=args.auto_fallback, compact=args.compact,
+            auto_fallback=(False if strict_mode else args.auto_fallback),
+            compact=args.compact,
+            strict=strict_mode,
+            closed_loop=args.closed_loop,
         )
+    except FeatureMapError as exc:
+        print(json.dumps({"status": "fail", "code": exc.rule_id, "error": str(exc), "violations": [exc.to_violation()]},
+                         separators=(",", ":"), ensure_ascii=False),
+              file=sys.stderr)
+        return 1
     except ValueError as exc:
         print(json.dumps({"status": "fail", "error": str(exc)}, separators=(",", ":"), ensure_ascii=False),
               file=sys.stderr)

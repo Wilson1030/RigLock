@@ -123,7 +123,11 @@ def run_offline_demo(*, keep_dir: bool = False) -> dict[str, Any]:
             encoding="utf-8",
         )
         (repo / ".project" / "VERIFY_COMMANDS.json").write_text(
-            json.dumps({"fast": ["python -B -m unittest discover -s tests"]}, indent=2) + "\n",
+            json.dumps(
+                {"commands": [{"name": "unit", "cmd": "{PYTHON} -B -m unittest discover -s tests"}]},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
         _git(repo, "add", ".")
@@ -208,7 +212,8 @@ def run_offline_demo(*, keep_dir: bool = False) -> dict[str, Any]:
             verifier_worktree=str(verifier_wt),
             verdict="PASS",
         )
-        proof_env = prove_task(manager, task_id, out_path=proof_file, timeout=60.0)
+        r2g_cmd = '{PYTHON} -c "from src.math_ops import mul; assert mul(2, 3) == 6"'
+        proof_env = prove_task(manager, task_id, test_cmd=r2g_cmd, out_path=proof_file, timeout=60.0)
         ci_out = ci_verify(
             worktree,
             proof_env["base_sha"],

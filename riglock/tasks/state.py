@@ -7,9 +7,11 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
@@ -135,6 +137,49 @@ def scrubbed_env(
         for key, value in extra.items():
             cleaned[key] = str(value)
     return cleaned
+
+
+def parse_command_argv(cmd: str | Sequence[str], *, python_exe: str | None = None) -> list[str]:
+    """Parse a command string or sequence into an argv list for shell=False execution."""
+    exe = python_exe or sys.executable
+    if isinstance(cmd, (list, tuple)):
+        argv = [str(part).replace("{PYTHON}", exe) for part in cmd if str(part)]
+    else:
+        raw = str(cmd or "").strip()
+        if not raw:
+            return []
+        placeholder = "__RIGLOCK_PYTHON_EXE__"
+        raw_sub = raw.replace("{PYTHON}", placeholder)
+        is_posix = os.name != "nt"
+        parts = shlex.split(raw_sub, posix=is_posix)
+        argv = []
+        for part in parts:
+            if not is_posix and len(part) >= 2 and part[0] == part[-1] and part[0] in {'"', "'"}:
+                part = part[1:-1]
+            if placeholder in part:
+                part = part.replace(placeholder, exe)
+            argv.append(part)
+    if argv and os.name == "nt":
+        resolved = shutil.which(argv[0])
+        if resolved:
+            argv[0] = resolved
+    return argv
+
+
+def _format_cmd_display(cmd: str | Sequence[str]) -> str:
+    if isinstance(cmd, (list, tuple)):
+        return " ".join(str(p) for p in cmd)
+    return str(cmd)
+
+
+def _extract_check_command(item: Mapping[str, Any]) -> str | list[str]:
+    """Extract argv list or command string from a verify command entry."""
+    if isinstance(item.get("argv"), list) and item["argv"]:
+        return [str(part) for part in item["argv"]]
+    raw = item.get("cmd", "")
+    if isinstance(raw, list):
+        return [str(part) for part in raw]
+    return str(raw)
 
 
 def _normalize_failure_text(text: str) -> str:
@@ -567,18 +612,24 @@ class TaskManager:
             return providers[-1] if role == "TIER_AUDIT" else providers[0]
         return DEFAULT_PROVIDER
 
-    def _load_policy(self, main_sha: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _load_policy(self, main_sha: str, state: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Load risk policy and verification commands strictly from pinned baseline snapshot or git object."""
         try:
             policy = {**git_gate.DEFAULT_POLICY, **git_gate.main_json(self.repo, git_gate.POLICY, main_sha)}
         except git_gate.GateError:
             policy = dict(git_gate.DEFAULT_POLICY)
+        if isinstance(state, Mapping):
+            pinned = state.get("pinned_verify_commands")
+            pinned_base = str(state.get("pinned_verify_base_sha") or "")
+            if isinstance(pinned, list) and pinned and pinned_base == main_sha:
+                return policy, [dict(item) for item in pinned if isinstance(item, Mapping)]
         try:
             commands = git_gate.main_json(self.repo, git_gate.VERIFY, main_sha).get("commands", [])
         except git_gate.GateError:
             commands = []
         if not isinstance(commands, list) or not commands:
             commands = list(git_gate.DEFAULT_VERIFY["commands"])
-        return policy, commands
+        return policy, [dict(item) for item in commands if isinstance(item, Mapping)]
 
     def _risk_from_decision(self, state: dict[str, Any], decision: dict[str, Any],
                             policy: dict[str, Any] | None = None, override: str | None = None,
@@ -692,6 +743,7 @@ class TaskManager:
             if offline:
                 self._apply_offline_push_disable()
             base = _main_sha(self.repo)
+            _pinned_policy, pinned_commands = self._load_policy(base)
             worktree.parent.mkdir(parents=True, exist_ok=True)
             _git(self.repo, "worktree", "add", "-b", branch, str(worktree), base)
             created = True
@@ -701,6 +753,8 @@ class TaskManager:
             state: dict[str, Any] = {
                 "schema": SCHEMA, "task_id": task_id, "repo_root": str(self.repo),
                 "branch": branch, "worktree": str(worktree), "base_sha": base,
+                "pinned_verify_base_sha": base,
+                "pinned_verify_commands": pinned_commands,
                 "state": "approved", "risk": initial_risk,
                 "requested_risk": str(risk).lower() if risk else "",
                 "strike_level": 0, "role": "TIER_BUILD",
@@ -813,7 +867,9 @@ class TaskManager:
                     violations=spec_violations,
                 )
 
-        policy, commands = self._load_policy(main_sha)
+        policy, commands = self._load_policy(main_sha, state)
+        state["pinned_verify_base_sha"] = main_sha
+        state["pinned_verify_commands"] = [dict(item) for item in commands]
         revision = f"{main_sha}..{head}"
         totals = git_gate._numstat_totals(worktree, revision)
         decision = git_gate.classify(worktree, policy, totals, revision)
@@ -940,30 +996,46 @@ class TaskManager:
         return payload
 
     def _run_checks(self, worktree: Path, commands: list[dict[str, Any]], timeout: float,
-                    attempt: int, allow_env: Sequence[str] = ()) -> tuple[bool, list[dict[str, Any]], Path]:
+                    attempt: int, allow_env: Sequence[str] = (), *,
+                    log_task_id: str | None = None, log_prefix: str = "gate") -> tuple[bool, list[dict[str, Any]], Path]:
         env = scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(worktree)})
         checks: list[dict[str, Any]] = []
         log_lines: list[str] = []
         ok = True
         for item in commands:
             name = str(item.get("name", "check"))
-            cmd = str(item.get("cmd", "")).replace("{PYTHON}", f'"{sys.executable}"')
-            if not cmd:
+            raw_cmd = _extract_check_command(item)
+            cmd_display = _format_cmd_display(raw_cmd)
+            if not raw_cmd:
                 continue
             try:
-                proc = subprocess.run(cmd, cwd=str(worktree), shell=True, capture_output=True,
+                argv = parse_command_argv(raw_cmd)
+            except ValueError as exc:
+                rc, output = 2, f"invalid command syntax: {exc}"
+                tail = output[-3000:]
+                checks.append({"name": name, "cmd": cmd_display, "exit_code": rc, "tail": tail})
+                log_lines.append(f"$ {cmd_display}\nexit={rc}\n{output}")
+                ok = False
+                break
+            if not argv:
+                continue
+            try:
+                proc = subprocess.run(argv, cwd=str(worktree), shell=False, capture_output=True,
                                       text=True, encoding="utf-8", errors="replace",
                                       timeout=timeout, env=env)
                 rc, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
             except subprocess.TimeoutExpired:
                 rc, output = 124, f"command timed out after {timeout}s"
+            except OSError as exc:
+                rc, output = 127, f"command execution failed: {exc}"
             tail = "\n".join(output.strip().splitlines()[-30:])[-3000:]
-            checks.append({"name": name, "cmd": cmd, "exit_code": rc, "tail": tail})
-            log_lines.append(f"$ {cmd}\nexit={rc}\n{output}")
+            checks.append({"name": name, "cmd": cmd_display, "exit_code": rc, "tail": tail})
+            log_lines.append(f"$ {cmd_display}\nexit={rc}\n{output}")
             if rc != 0:
                 ok = False
                 break
-        log_path = self._dir(worktree.name) / "logs" / f"gate-{attempt}.log"
+        log_owner = log_task_id or worktree.name
+        log_path = self._dir(log_owner) / "logs" / f"{log_prefix}-{attempt}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text("\n\n".join(log_lines) + "\n", encoding="utf-8")
         return ok, checks, log_path
@@ -999,6 +1071,7 @@ class TaskManager:
     def verify(
         self, task_id: str, *, verifier_dispatch_id: str, verifier_provider: str = "",
         verifier_worktree: str = "", verdict: str = "PASS",
+        timeout: float = 120.0, allow_env: Sequence[str] = (),
     ) -> dict[str, Any]:
         state = self.load(task_id)
         if state.get("state") not in {"gated", "ready_to_merge"}:
@@ -1031,12 +1104,76 @@ class TaskManager:
             if verifier_wt == task_wt or verifier_wt.is_relative_to(task_wt):
                 raise TaskError("VERIFIER_WORKTREE_NOT_SEPARATE",
                                 "Single-provider verifier must use a separate worktree from the author.")
-        verdict_norm = (verdict or "PASS").strip().upper()
-        if verdict_norm not in {"PASS", "FAIL"}:
+        caller_verdict = (verdict or "").strip().upper()
+        if caller_verdict and caller_verdict not in {"PASS", "FAIL"}:
             raise TaskError("INVALID_VERDICT", f"Verdict must be PASS or FAIL, got {verdict!r}.")
+
+        # Re-run locked baseline acceptance commands and all static/ratchet/invariant
+        # checks inside a clean disposable detached worktree of head_sha.
+        from riglock.tasks import invariants, proof, ratchet
+
+        head_sha = str(state.get("head_sha") or "")
+        main_sha = str(state.get("main_sha") or state.get("base_sha") or "")
+        if not head_sha:
+            raise TaskError("MISSING_HEAD_SHA", f"Task {task_id} has no recorded head_sha from gate.")
+        if not main_sha:
+            main_sha = _main_sha(self.repo)
+        _policy, commands = self._load_policy(main_sha, state)
+        attempt = int(state.get("gate_attempts", 0)) or 1
+        spec_hashes = state.get("spec_test_hashes") or {}
+
+        failure_reasons: list[str] = []
+        verify_checks: list[dict[str, Any]] = []
+        checks_ok = False
+        spec_intact = True
+        spec_violations: list[dict[str, str]] = []
+        assert_res: dict[str, Any] = {"assertion_preserved": False, "issues": []}
+        inv_res: dict[str, Any] = {"status": "fail", "violations": []}
+        rat_res: dict[str, Any] = {"status": "fail", "violations": []}
+        verify_log_path: Path | None = None
+
+        with tempfile.TemporaryDirectory(prefix="riglock_verify_") as tmp_dir:
+            clean_wt = Path(tmp_dir) / "head"
+            try:
+                _git(self.repo, "worktree", "add", "--detach", str(clean_wt), head_sha)
+                checks_ok, verify_checks, verify_log_path = self._run_checks(
+                    clean_wt, commands, timeout, attempt, allow_env=allow_env,
+                    log_task_id=task_id, log_prefix="verify",
+                )
+                if not checks_ok:
+                    failure_reasons.append("clean_checks_failed")
+                spec_intact, spec_violations = proof.verify_spec_test_hashes(
+                    clean_wt, spec_hashes, head_sha=head_sha
+                )
+                if not spec_intact:
+                    failure_reasons.append("spec_test_modified")
+                assert_res = proof.check_assertion_preservation(clean_wt, main_sha, head_sha)
+                if not assert_res["assertion_preserved"]:
+                    failure_reasons.append("assertion_not_preserved")
+                inv_res = invariants.check_invariants(clean_wt)
+                if inv_res["status"] != "pass":
+                    failure_reasons.append("invariants_failed")
+                rat_res = ratchet.check_ratchet(clean_wt)
+                if rat_res["status"] != "pass":
+                    failure_reasons.append("ratchet_failed")
+            finally:
+                _git(self.repo, "worktree", "remove", "--force", str(clean_wt), check=False)
+
+        machine_passed = (
+            checks_ok
+            and spec_intact
+            and bool(assert_res.get("assertion_preserved", False))
+            and inv_res.get("status") == "pass"
+            and rat_res.get("status") == "pass"
+        )
+        # Caller --verdict can NEVER override a failing machine check to PASS.
+        # A verifier may still explicitly reject with FAIL.
+        caller_verdict_ignored = bool(caller_verdict == "PASS" and not machine_passed)
+        derived_verdict = "PASS" if (machine_passed and caller_verdict != "FAIL") else "FAIL"
+
         try:
             binding = dispatch.authorize_verification(
-                task_id, author, verifier, verdict_norm, str(state.get("head_sha") or ""),
+                task_id, author, verifier, derived_verdict, head_sha,
                 key_file=self.key_file, repo_root=self.repo,
             )
         except dispatch.DispatchError as exc:
@@ -1047,21 +1184,44 @@ class TaskManager:
         state["verifier_dispatch_id"] = verifier
         state["verifier_provider"] = verifier_provider
         state["verifier_worktree"] = (verifier_worktree or "").strip()
-        state["hmac_verified"] = verdict_norm == "PASS"
-        state["state"] = "ready_to_merge" if verdict_norm == "PASS" else "gated"
+        state["verify_checks"] = verify_checks
+        state["spec_tests_intact"] = spec_intact
+        state["assertion_preserved"] = bool(assert_res.get("assertion_preserved", False))
+        state["assertion_issues"] = list(assert_res.get("issues") or [])
+        state["invariants_passed"] = (inv_res.get("status") == "pass")
+        state["ratchet_passed"] = (rat_res.get("status") == "pass")
+        state["machine_verdict"] = "PASS" if machine_passed else "FAIL"
+        state["hmac_verified"] = (derived_verdict == "PASS")
+        state["state"] = "ready_to_merge" if derived_verdict == "PASS" else "gated"
         self.save(state)
-        self._append_ledger(state, event="verify", verdict=verdict_norm, risk=state.get("risk", ""),
+        self._append_ledger(state, event="verify", verdict=derived_verdict, risk=state.get("risk", ""),
                             strike_level=state.get("strike_level", 0), role=state.get("role", ""),
                             provider=state.get("provider", ""), author_dispatch_id=author,
                             verifier_dispatch_id=verifier, hmac_verified=state["hmac_verified"],
                             mutation=state.get("mutation", "SKIP"),
                             mutation_reason=state.get("mutation_reason", ""),
-                            head_sha=state.get("head_sha", ""), main_sha=state.get("main_sha", ""))
-        if verdict_norm != "PASS":
-            payload = self.summary(state)
-            payload.update({"status": "fail", "code": "VERDICT_FAIL", "error": "Verifier returned FAIL."})
-            return payload
-        return self.summary(state)
+                            head_sha=head_sha, main_sha=main_sha,
+                            machine_verdict=state["machine_verdict"],
+                            caller_verdict_ignored=caller_verdict_ignored,
+                            failure_reasons=failure_reasons)
+        payload = self.summary(state)
+        payload.update({
+            "verdict": derived_verdict,
+            "machine_verdict": state["machine_verdict"],
+            "caller_verdict_ignored": caller_verdict_ignored,
+            "checks_ok": checks_ok,
+            "verify_checks": verify_checks,
+            "spec_tests_intact": spec_intact,
+            "spec_violations": spec_violations,
+            "failure_reasons": failure_reasons,
+        })
+        if verify_log_path is not None:
+            payload["verify_log_path"] = str(verify_log_path)
+        if derived_verdict != "PASS":
+            detail = f" ({', '.join(failure_reasons)})" if failure_reasons else ""
+            payload.update({"status": "fail", "code": "VERDICT_FAIL",
+                            "error": f"Machine verification derived FAIL{detail}."})
+        return payload
 
     def merge(
         self, task_id: str, *, verifier_dispatch_id: str = "", verifier_provider: str = "",
@@ -1103,7 +1263,7 @@ class TaskManager:
         if not _clean(self.repo):
             raise TaskError("MAIN_DIRTY", "Main worktree is dirty; refusing to merge.")
 
-        policy, commands = self._load_policy(main_sha)
+        policy, commands = self._load_policy(main_sha, state)
         revision = f"{main_sha}..{head}"
         decision = git_gate.classify(worktree, policy, git_gate._numstat_totals(worktree, revision), revision)
         computed_risk, _protected = self._risk_from_decision(state, decision, policy, risk, main_sha)
