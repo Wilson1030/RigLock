@@ -476,6 +476,109 @@ def _interface_fingerprint(item: Mapping[str, Any]) -> dict[str, Any]:
     return _signature_fingerprint(node)
 
 
+def _collect_module_bindings(tree: ast.Module) -> dict[str, list[str]]:
+    """Collect all module-scope bindings (defs, assignments, imports, del, ...) in source order.
+
+    Bindings inside function/class bodies are not module-scope and are ignored; bindings inside
+    top-level control-flow blocks (if/for/with/try/match) do execute at module scope and are recorded.
+    """
+    bindings: dict[str, list[str]] = {}
+
+    def record(name: str, kind: str) -> None:
+        if name:
+            bindings.setdefault(name, []).append(kind)
+
+    def target_names(node: ast.AST | None) -> list[str]:
+        if node is None:
+            return []
+        if isinstance(node, ast.Name):
+            return [node.id]
+        if isinstance(node, (ast.Tuple, ast.List)):
+            names: list[str] = []
+            for elt in node.elts:
+                names.extend(target_names(elt))
+            return names
+        if isinstance(node, ast.Starred):
+            return target_names(node.value)
+        return []
+
+    def scan_statement(stmt: ast.stmt) -> None:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            record(stmt.name, f"def@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.ClassDef):
+            record(stmt.name, f"class@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                for name in target_names(target):
+                    record(name, f"assign@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.AnnAssign):
+            for name in target_names(stmt.target):
+                record(name, f"annassign@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.AugAssign):
+            for name in target_names(stmt.target):
+                record(name, f"augassign@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                record(alias.asname or alias.name.split(".")[0], f"import@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                record(alias.asname or alias.name, f"import@{stmt.lineno}")
+            return
+        if isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                for name in target_names(target):
+                    record(name, f"delete@{stmt.lineno}")
+            return
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            for name in target_names(stmt.target):
+                record(name, f"for@{stmt.lineno}")
+            for sub in list(stmt.body) + list(stmt.orelse):
+                scan_statement(sub)
+            return
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                for name in target_names(item.optional_vars):
+                    record(name, f"with@{stmt.lineno}")
+            for sub in stmt.body:
+                scan_statement(sub)
+            return
+        if isinstance(stmt, ast.If):
+            for sub in list(stmt.body) + list(stmt.orelse):
+                scan_statement(sub)
+            return
+        if isinstance(stmt, ast.While):
+            for sub in list(stmt.body) + list(stmt.orelse):
+                scan_statement(sub)
+            return
+        if isinstance(stmt, ast.Try):
+            for sub in list(stmt.body) + list(stmt.orelse) + list(stmt.finalbody):
+                scan_statement(sub)
+            for handler in stmt.handlers:
+                if handler.name:
+                    record(handler.name, f"except@{stmt.lineno}")
+                for sub in handler.body:
+                    scan_statement(sub)
+            return
+        match_cls = getattr(ast, "Match", None)
+        if match_cls is not None and isinstance(stmt, match_cls):
+            for case in stmt.cases:
+                for sub in case.body:
+                    scan_statement(sub)
+            return
+
+    for statement in tree.body:
+        scan_statement(statement)
+    return bindings
+
+
 def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """Verify actual Python source AST signatures against confirmed snapshot public_interfaces.
 
@@ -548,12 +651,28 @@ def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) 
                     feature=fid,
                 ))
                 continue
-            found: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-            for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == item["name"]:
-                    found = node
-                    break
-            if found is None:
+            matching = [
+                node for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == item["name"]
+            ]
+            module_bindings = _collect_module_bindings(tree).get(item["name"], [])
+            other_bindings = [kind for kind in module_bindings if not kind.startswith("def@")]
+            if other_bindings:
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_REBOUND",
+                    f"Locked public symbol '{item['name']}' in '{rel}' is rebound at module scope "
+                    f"({', '.join(other_bindings[:4])}); shadowing or reassignment is forbidden.",
+                    feature=fid,
+                ))
+            if len(matching) > 1:
+                lines = ", ".join(str(node.lineno) for node in matching)
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_DUPLICATE",
+                    f"Locked public symbol '{item['name']}' in '{rel}' is defined {len(matching)} times "
+                    f"at module scope (lines {lines}); duplicate definitions are forbidden.",
+                    feature=fid,
+                ))
+            if not matching:
                 violations.append(_violation(
                     "PUBLIC_SIGNATURE_MISSING",
                     f"Locked public interface '{item['name']}' is missing from '{rel}'.",
@@ -561,7 +680,8 @@ def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) 
                 ))
                 continue
             expected = _interface_fingerprint(item)
-            actual = _signature_fingerprint(found)
+            # Python binds the last top-level definition at runtime; validate the effective binding.
+            actual = _signature_fingerprint(matching[-1])
             if actual != expected:
                 violations.append(_violation(
                     "PUBLIC_SIGNATURE_DRIFT",
@@ -705,6 +825,20 @@ def compile_contract_skeleton(contract: Mapping[str, Any] | None = None, *,
             funcs = _top_level_functions(files[target])
             existing_func = funcs.get(item["name"])
             if existing_func is not None:
+                skeleton_bindings = _collect_module_bindings(ast.parse(files[target])).get(item["name"], [])
+                skeleton_other = [kind for kind in skeleton_bindings if not kind.startswith("def@")]
+                skeleton_def_count = sum(1 for kind in skeleton_bindings if kind.startswith("def@"))
+                if skeleton_other or skeleton_def_count > 1:
+                    detail = (
+                        f"rebound ({', '.join(skeleton_other[:4])})"
+                        if skeleton_other else f"defined {skeleton_def_count} times"
+                    )
+                    issues.append(_violation(
+                        "SKELETON_SIGNATURE_MISMATCH",
+                        f"Skeleton symbol '{item['name']}' in '{target}' is {detail} at module scope; "
+                        "duplicate definitions or rebindings are forbidden.",
+                        feature=str(fid),
+                    ))
                 expected_fp = _interface_fingerprint(item)
                 actual_fp = _signature_fingerprint(existing_func)
                 if actual_fp != expected_fp:

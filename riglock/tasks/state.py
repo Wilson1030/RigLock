@@ -1060,7 +1060,7 @@ class TaskManager:
             payload.update({"status": "fail", "code": "GATE_FAILED", "error": error,
                             "mutation": mutation, "mutation_reason": mutation_reason,
                             "failure_fingerprint": fingerprint, "same_error_loop": same_error_loop,
-                            "log_path": str(log_path)})
+                            "checks": checks, "log_path": str(log_path)})
             return payload
 
         state["same_error_loop"] = False

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from riglock import cli
 from riglock.harnesses import git_gate
-from riglock.tasks import TaskManager, renderer, snapshot, spec_compiler
+from riglock.tasks import TaskManager, proof, renderer, snapshot, spec_compiler
 from riglock.tasks.state import TaskError
 from riglock.tasks.prompt import (
     PER_FEATURE_DELTA_MARKER,
@@ -558,6 +558,26 @@ class TestItem5ContractAndSpecCompiler(unittest.TestCase):
             self.assertEqual(res["status"], "fail")
             self.assertIn("ACCEPTANCE_NOT_RED", {v["rule_id"] for v in res["violations"]})
 
+    def test_constant_fold_pow_is_bounded(self) -> None:
+        import ast as _ast
+
+        def fold(expr: str):
+            return proof._constant_fold(_ast.parse(expr, mode="eval").body)
+
+        ok, value = fold("2 ** 10")
+        self.assertTrue(ok)
+        self.assertEqual(value, 1024)
+        ok, value = fold("2 ** 64")
+        self.assertTrue(ok)
+        self.assertEqual(value, 2 ** 64)
+        # Huge exponents must not be folded (DoS guard).
+        self.assertEqual(fold("2 ** 100000"), (False, None))
+        self.assertEqual(fold("(10 ** 7) ** 2"), (False, None))
+        self.assertEqual(fold("2 ** -100000"), (False, None))
+        # Tautology via an unbounded pow must not be treated as a constant tautology.
+        tree = _ast.parse("assert 2 ** 100000 == 0")
+        self.assertFalse(proof._is_trivial_py_assert(tree.body[0]))
+
     def test_fast_test_cmd_argv_array_and_no_shell_true(self) -> None:
         argv = spec_compiler.parse_fast_test_cmd(["{PYTHON}", "-B", "tests/test_app.py"])
         self.assertEqual(argv[1:], ["-B", "tests/test_app.py"])
@@ -799,6 +819,9 @@ class TestItem6Renderer(unittest.TestCase):
 
                 res = mgr.gate("t-opt", dispatch_id="d1")
                 self.assertEqual(res["status"], "fail")
+                self.assertIn(
+                    "public_signature_lock", [c["name"] for c in res.get("checks") or []]
+                )
                 state = mgr.load("t-opt")
                 checks = {c["name"]: c["exit_code"] for c in state["checks"]}
                 self.assertNotEqual(checks.get("public_signature_lock", 0), 0, checks)
@@ -901,6 +924,143 @@ class TestItem6Renderer(unittest.TestCase):
                 self.assertNotIn("snapshot_contract_lock", [c["name"] for c in state.get("checks", [])])
             finally:
                 git_gate.WORKTREE_ROOT = old_attr
+
+
+    def test_public_signature_lock_rejects_shadowing_and_rebinding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td), implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            snap = confirm["snapshot"]
+            app = repo / "app.py"
+            exact = APP_IMPL
+
+            self.assertEqual(spec_compiler.verify_public_signature_lock(repo, snap)["status"], "pass")
+
+            duplicate = (
+                "def add(a: int, b: int) -> int:\n"
+                "    raise NotImplementedError('shadowed')\n\n\n"
+                "def add(a: int, b: int, extra: int = 0) -> int:\n"
+                "    return a + b + extra\n"
+            )
+            reassign = (
+                "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+                "add = lambda a, b, extra=0: a + b + extra\n"
+            )
+            variants = {
+                "duplicate_def": (duplicate, "PUBLIC_SIGNATURE_DUPLICATE"),
+                "top_level_reassign": (reassign, "PUBLIC_SIGNATURE_REBOUND"),
+                "augassign": ("def add(a: int, b: int) -> int:\n    return a + b\n\nadd += 1\n", "PUBLIC_SIGNATURE_REBOUND"),
+                "ann_assign": ("def add(a: int, b: int) -> int:\n    return a + b\n\nadd: object = 123\n", "PUBLIC_SIGNATURE_REBOUND"),
+                "class_shadow": ("def add(a: int, b: int) -> int:\n    return a + b\n\nclass add:  # noqa\n    pass\n", "PUBLIC_SIGNATURE_REBOUND"),
+                "import_shadow": ("def add(a: int, b: int) -> int:\n    return a + b\n\nfrom math import add\n", "PUBLIC_SIGNATURE_REBOUND"),
+                "delete_symbol": ("def add(a: int, b: int) -> int:\n    return a + b\n\ndel add\n", "PUBLIC_SIGNATURE_REBOUND"),
+            }
+            for label, (source, expected_rule) in variants.items():
+                with self.subTest(variant=label):
+                    app.write_text(source, encoding="utf-8")
+                    res = spec_compiler.verify_public_signature_lock(repo, snap)
+                    self.assertEqual(res["status"], "fail", label)
+                    rules = {v["rule_id"] for v in res["violations"]}
+                    self.assertIn(expected_rule, rules, f"{label}: {rules}")
+                    if label == "duplicate_def":
+                        self.assertIn("PUBLIC_SIGNATURE_DRIFT", rules)
+
+            app.write_text(exact, encoding="utf-8")
+            self.assertEqual(spec_compiler.verify_public_signature_lock(repo, snap)["status"], "pass")
+
+    def test_gate_and_merge_block_duplicate_def_shadowing(self) -> None:
+        duplicate = (
+            "def add(a: int, b: int) -> int:\n"
+            "    raise NotImplementedError('shadowed')\n\n\n"
+            "def add(a: int, b: int, extra: int = 0) -> int:\n"
+            "    return a + b + extra\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _prepared_repo(tmp, implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "confirm contract")
+
+            old_attr = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-dup", paths=["app.py"], author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                (wt / "app.py").write_text(duplicate, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "duplicate def shadowing")
+
+                res = mgr.gate("t-dup", dispatch_id="d1")
+                self.assertEqual(res["status"], "fail")
+                self.assertIn(
+                    "public_signature_lock", [c["name"] for c in res.get("checks") or []]
+                )
+                state = mgr.load("t-dup")
+                checks = {c["name"]: c["exit_code"] for c in state["checks"]}
+                self.assertNotEqual(checks.get("public_signature_lock", 0), 0, checks)
+                self.assertFalse(state.get("public_signatures_passed"))
+                tail = "\n".join(c["tail"] for c in state["checks"] if c["name"] == "public_signature_lock")
+                self.assertIn("add", tail)
+
+                # Simulate a gate bypass: clean gate, then duplicate-def drift with synced head_sha.
+                (wt / "app.py").write_text(APP_IMPL, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "restore exact signature")
+                gated = mgr.gate("t-dup", dispatch_id="d1")
+                self.assertNotEqual(gated.get("status"), "fail", gated)
+                self.assertEqual(gated.get("state"), "ready_to_merge")
+                main_before = _git(repo, "rev-parse", "HEAD")
+
+                (wt / "app.py").write_text(duplicate, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "duplicate def after gate")
+                st = mgr.load("t-dup")
+                st["head_sha"] = _git(wt, "rev-parse", "HEAD")
+                st["main_sha"] = main_before
+                mgr.save(st)
+                with self.assertRaises(TaskError) as ctx:
+                    mgr.merge("t-dup")
+                self.assertEqual(ctx.exception.code, "SNAPSHOT_LOCK_VIOLATION")
+                self.assertEqual(_git(repo, "rev-parse", "HEAD"), main_before)
+            finally:
+                git_gate.WORKTREE_ROOT = old_attr
+
+    def test_renderer_rejects_mixed_lf_crlf_but_accepts_uniform_crlf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td))
+            target = repo / ".project" / "ACCEPTANCE.md"
+            lf = target.read_bytes()
+            self.assertNotIn(b"\r\n", lf)
+
+            # Single CRLF line among LF lines is mixed and must fail.
+            mixed = lf.replace(b"\n", b"\r\n", 1)
+            self.assertIn(b"\r\n", mixed)
+            target.write_bytes(mixed)
+            res = renderer.check_docs(repo)
+            self.assertEqual(res["status"], "fail")
+            self.assertEqual([d["file"] for d in res["drift"]], ["ACCEPTANCE.md"])
+            self.assertFalse(res["files"]["ACCEPTANCE.md"]["eol_normalized"])
+
+            # A lone CR (CR-only line endings) is not a valid checkout either.
+            target.write_bytes(lf.replace(b"\n", b"\r"))
+            self.assertEqual(renderer.check_docs(repo)["status"], "fail")
+
+            # Uniform CRLF is the only tolerated translation.
+            target.write_bytes(lf.replace(b"\n", b"\r\n"))
+            res = renderer.check_docs(repo)
+            self.assertEqual(res["status"], "pass", res)
+            self.assertTrue(res["files"]["ACCEPTANCE.md"]["eol_normalized"])
+
+            # Any content byte difference in a uniform CRLF file still fails.
+            uniform = lf.replace(b"\n", b"\r\n")
+            target.write_bytes(bytes([uniform[0] ^ 0x01]) + uniform[1:])
+            self.assertEqual(renderer.check_docs(repo)["status"], "fail")
+            target.write_bytes(lf)
+            self.assertEqual(renderer.check_docs(repo)["status"], "pass")
 
 
 class TestItem7Prompt(unittest.TestCase):

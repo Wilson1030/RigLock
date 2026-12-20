@@ -244,6 +244,11 @@ def _constant_fold(node: ast.expr) -> tuple[bool, Any]:
             if isinstance(node.op, ast.Mod):
                 return True, left % right
             if isinstance(node.op, ast.Pow):
+                # Bound constant exponents/bases so static folding cannot be turned into a DoS.
+                if isinstance(right, (int, float, complex)) and not isinstance(right, bool) and abs(right) > 64:
+                    return False, None
+                if isinstance(left, (int, float, complex)) and not isinstance(left, bool) and abs(left) > 10 ** 6:
+                    return False, None
                 return True, left ** right
             if isinstance(node.op, ast.BitOr):
                 return True, left | right

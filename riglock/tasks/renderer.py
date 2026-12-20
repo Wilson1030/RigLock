@@ -453,15 +453,21 @@ def resolve_out_dir(root: Path, out_dir: str | Path | None) -> Path:
 
 
 def _content_matches(expected: bytes, actual: bytes) -> tuple[bool, bool]:
-    """Compare rendered bytes, tolerating only Git Windows CRLF checkout translation.
+    """Compare rendered bytes, tolerating only uniform Git Windows CRLF checkout translation.
 
-    Any non-EOL content difference still fails as a byte drift.
+    Any non-EOL content difference, or mixed LF/CRLF (or bare-CR) line endings, fails as drift.
     """
     if actual == expected:
         return True, False
-    if b"\r\n" in actual and actual.replace(b"\r\n", b"\n") == expected:
-        return True, True
-    return False, False
+    if b"\r\n" not in actual:
+        return False, False
+    if actual.replace(b"\r\n", b"\n") != expected:
+        return False, False
+    # Uniform CRLF only: after removing CRLF pairs, no bare LF or bare CR may remain.
+    remainder = actual.replace(b"\r\n", b"")
+    if b"\n" in remainder or b"\r" in remainder:
+        return False, False
+    return True, True
 
 
 def render_and_write(repo: str | Path, out_dir: str | Path | None = None) -> dict[str, Any]:
