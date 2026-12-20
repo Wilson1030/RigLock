@@ -6,9 +6,13 @@ try {
 } catch {
 }
 
+$DefaultRigLockRepo = "https://github.com/Wilson1030/RigLock"
 $RigLockVersion = if ($env:RIGLOCK_VERSION) { $env:RIGLOCK_VERSION } else { "v0.1.0" }
-$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { "https://github.com/Wilson1030/RigLock" }
+$RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { $DefaultRigLockRepo }
 $InstallDir = if ($env:RIGLOCK_INSTALL_DIR) { $env:RIGLOCK_INSTALL_DIR } else { Join-Path $HOME ".riglock\app" }
+if ($RigLockRepo -ne $DefaultRigLockRepo) {
+    Write-Warning "RIGLOCK_REPO overridden to $RigLockRepo; only that repository's SHA256SUMS.txt is trusted."
+}
 
 function Find-Python {
     foreach ($cand in @("python", "python3", "py")) {
@@ -104,6 +108,56 @@ function Invoke-RigLockInit {
     exit $LASTEXITCODE
 }
 
+function Assert-RigLockArchiveHash {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$SumsPath,
+        [Parameter(Mandatory = $true)][string]$ArchiveName
+    )
+    $expected = $null
+    foreach ($line in Get-Content -LiteralPath $SumsPath) {
+        $parts = @($line.Trim() -split '\s+')
+        if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -eq $ArchiveName) {
+            $expected = $parts[0].ToLowerInvariant()
+            break
+        }
+    }
+    if (-not $expected) {
+        throw "SHA256SUMS.txt has no entry for $ArchiveName."
+    }
+    $actual = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "SHA-256 mismatch for $ArchiveName (expected $expected, got $actual)."
+    }
+}
+
+function Assert-RigLockZipEntries {
+    param(
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $destRoot = [System.IO.Path]::GetFullPath($Destination).TrimEnd([char[]]@('\', '/'))
+    $destPrefix = $destRoot + [System.IO.Path]::DirectorySeparatorChar
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName -replace '/', '\'
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            if ([System.IO.Path]::IsPathRooted($name) -or $name.Contains(':')) {
+                throw "Unsafe archive entry path: $($entry.FullName)"
+            }
+            $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($destRoot, $name))
+            if (-not $full.StartsWith($destPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Archive entry escapes extraction root: $($entry.FullName)"
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 if (Test-RigLockPayload -Dir $ScriptDir) {
     Invoke-RigLockInit -AppDir $ScriptDir -ExtraArgs $args
@@ -113,30 +167,49 @@ Write-Host "Downloading RigLock ($RigLockVersion) to $InstallDir..."
 $StageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("riglock-stage-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $StageRoot | Out-Null
 
-$ZipUrl = "$RigLockRepo/releases/download/$RigLockVersion/riglock-$RigLockVersion.zip"
-$TmpZip = Join-Path $StageRoot "riglock-$RigLockVersion.zip"
+$ArchiveName = "riglock-$RigLockVersion.zip"
+$ZipUrl = "$RigLockRepo/releases/download/$RigLockVersion/$ArchiveName"
+$SumsUrl = "$RigLockRepo/releases/download/$RigLockVersion/SHA256SUMS.txt"
+$TmpZip = Join-Path $StageRoot $ArchiveName
+$TmpSums = Join-Path $StageRoot "SHA256SUMS.txt"
 $InstalledOk = $false
 
 try {
     $StagedSource = $null
+    $ArchiveReady = $false
     try {
         Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
-        $ExtractTmp = Join-Path $StageRoot ("extract-" + [Guid]::NewGuid().ToString("N"))
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($TmpZip, $ExtractTmp)
-        $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
-        $Candidate = if ($Inner -and (Test-RigLockPayload -Dir $Inner.FullName)) { $Inner.FullName } else { $ExtractTmp }
-        if (Test-RigLockPayload -Dir $Candidate) {
-            $StagedSource = $Candidate
-        }
+        $ArchiveReady = $true
     } catch {
-        $StagedSource = $null
+        $ArchiveReady = $false
+    }
+    if ($ArchiveReady) {
+        try {
+            Invoke-WebRequest -Uri $SumsUrl -OutFile $TmpSums -UseBasicParsing
+        } catch {
+            throw "SHA256SUMS.txt is missing for $RigLockVersion; refusing to install an unverified archive."
+        }
+        Assert-RigLockArchiveHash -FilePath $TmpZip -SumsPath $TmpSums -ArchiveName $ArchiveName
+        $ExtractTmp = Join-Path $StageRoot ("extract-" + [Guid]::NewGuid().ToString("N"))
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        Assert-RigLockZipEntries -ZipPath $TmpZip -Destination $ExtractTmp
+        try {
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($TmpZip, $ExtractTmp)
+            $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
+            $Candidate = if ($Inner -and (Test-RigLockPayload -Dir $Inner.FullName)) { $Inner.FullName } else { $ExtractTmp }
+            if (Test-RigLockPayload -Dir $Candidate) {
+                $StagedSource = $Candidate
+            }
+        } catch {
+            $StagedSource = $null
+        }
     }
 
     if (-not $StagedSource) {
         if (Get-Command git -ErrorAction SilentlyContinue) {
             $CloneDir = Join-Path $StageRoot "clone"
-            & git clone --depth 1 $RigLockRepo $CloneDir
+            & git clone --depth 1 --branch $RigLockVersion $RigLockRepo $CloneDir
             if ($LASTEXITCODE -eq 0 -and (Test-RigLockPayload -Dir $CloneDir)) {
                 $StagedSource = $CloneDir
             }

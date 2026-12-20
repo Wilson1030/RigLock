@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager  # CHANGED
 from pathlib import Path
 from typing import Any, Iterator
@@ -157,17 +158,34 @@ def build_manifest_payload(
     }
 
 
+def contained_owned_path(raw: str | Path, root_res: Path) -> Path | None:
+    """Resolve an owned path, refusing symlinks and anything outside the resolved root."""
+    try:
+        candidate = Path(raw)
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == root_res or not resolved.is_relative_to(root_res):
+        return None
+    return resolved
+
+
 def load_owned_install_state(state_path: Path, root: Path) -> dict[str, Any]:  # CHANGED
     if not state_path.is_file():
         return {}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         saved_root = data.get("target_root") if isinstance(data, dict) else None
+        root_res = root.resolve()
         if (isinstance(data, dict) and data.get("version") == 1 and data.get("host") in SUPPORTED_HOSTS
                 and isinstance(saved_root, str) and bool(saved_root)
-                and Path(saved_root).expanduser().resolve() == root.resolve()
+                and Path(saved_root).expanduser().resolve() == root_res
                 and isinstance(data.get("owned_files"), list)):
-            return data
+            owned = [str(resolved) for raw in data["owned_files"] if isinstance(raw, str)
+                     and (resolved := contained_owned_path(raw, root_res)) is not None]
+            return {**data, "owned_files": owned}
         return {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -208,7 +226,8 @@ def install_host_adapter(
     state_path = effective_dept / "install-state.json"
 
     prev_state = load_owned_install_state(state_path, root)
-    prev_owned = {str(Path(p).resolve()) for p in prev_state.get("owned_files", []) if isinstance(p, str)}
+    prev_owned = {str(resolved) for raw in prev_state.get("owned_files", []) if isinstance(raw, str)
+                  and (resolved := contained_owned_path(raw, root)) is not None}
 
     variables = build_template_variables(
         solved,
@@ -243,7 +262,10 @@ def install_host_adapter(
     owned_files: set[str] = set(prev_owned)
 
     def _write_managed(dest: Path, content: str) -> None:
-        resolved = str(dest.resolve())
+        resolved_path = contained_owned_path(dest, root)
+        if resolved_path is None:
+            raise ValueError(f"Refusing to write outside target root: {dest}")
+        resolved = str(resolved_path)
         if dest.exists() and not force and resolved not in prev_owned:
             preserved_files.append(str(dest))
             preserved_user_files.append(str(dest))
@@ -306,7 +328,15 @@ def install_host_adapter(
         "owned_files": sorted(owned_files),
         "preserved_user_files": sorted(set(preserved_user_files)),
     }
-    state_path.write_text(json.dumps(state_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    raw_state = (json.dumps(state_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=effective_dept, prefix=".install-state-", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw_state)
+        os.replace(tmp_path, state_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
     return {
         "host": host,
