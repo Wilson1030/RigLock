@@ -1,0 +1,710 @@
+"""Proof-carrying diffs, AST assertion preservation, spec test lock, and CI hard gate.
+
+Proof envelope schema: riglock-proof-v1.
+Contains no secrets and no source code.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from riglock.harnesses import git_gate
+import riglock.tasks.invariants as invariants
+import riglock.tasks.ratchet as ratchet
+
+PROOF_SCHEMA = "riglock-proof-v1"
+HARD_POLICY_FILES = {git_gate.POLICY, git_gate.VERIFY, "RISK_POLICY.json", "VERIFY_COMMANDS.json"}
+RISK_RANK = git_gate.RISK_RANK
+TS_JS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+
+_TS_ASSERT_RE = re.compile(r"""(?<![\w$])(?:expect\s*\(|assert\s*\(|assert\.[A-Za-z_$][\w$]*\s*\()""")
+_TS_SKIP_RE = re.compile(
+    r"""(?<![\w$])(?:test\.skip|it\.skip|describe\.skip|test\.fixme|it\.todo|xit|xtest|xdescribe)\s*\("""
+)
+_TS_TRIVIAL_EXPECT_RE = re.compile(
+    r"""expect\s*\(\s*(?:true|1)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*(?:true|1)\s*\)"""
+)
+_PY_SKIP_DECORATOR_NAMES = frozenset({
+    "skip", "skipIf", "skipUnless", "xfail", "expectedFailure",
+})
+
+
+def _run_git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    from riglock.tasks.state import scrubbed_env
+
+    proc = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False, env=scrubbed_env(),
+    )
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
+    return proc
+
+
+def _git_show_optional(repo: Path, rev: str, rel_path: str) -> str | None:
+    proc = _run_git(repo, "show", f"{rev}:{rel_path}", check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _git_show_bytes(repo: Path, rev: str, rel_path: str) -> bytes | None:
+    from riglock.tasks.state import scrubbed_env
+
+    proc = subprocess.run(
+        ["git", "show", f"{rev}:{rel_path}"], cwd=str(repo),
+        capture_output=True, check=False, env=scrubbed_env(),
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _resolve_rev(repo: Path, rev: str) -> str:
+    return _run_git(repo, "rev-parse", "--verify", rev).stdout.strip()
+
+
+def _resolve_tree(repo: Path, rev: str) -> str:
+    return _run_git(repo, "rev-parse", "--verify", f"{rev}^{{tree}}").stdout.strip()
+
+
+def _safe_rel_path(raw: str) -> str:
+    norm = git_gate.normalize_posix_path(str(raw))
+    if not norm or norm.startswith("/") or ":" in norm or ".." in norm.split("/"):
+        raise ValueError(f"Spec test path must be a relative repository path: {raw!r}")
+    return norm
+
+
+# --- High-Risk Clean-Room Spec Test Lock -------------------------------
+
+def compute_spec_test_hashes(
+    repo: str | Path,
+    spec_tests: Sequence[str],
+    *,
+    revision: str | None = None,
+) -> dict[str, str]:
+    """Hash-lock designated spec/acceptance test files using SHA-256."""
+    root = Path(repo).expanduser().resolve()
+    hashes: dict[str, str] = {}
+    for raw in spec_tests:
+        rel = _safe_rel_path(raw)
+        if revision:
+            data = _git_show_bytes(root, revision, rel)
+            if data is None:
+                raise FileNotFoundError(f"Spec test file not found at {revision}: {rel}")
+        else:
+            fpath = root / rel
+            if fpath.is_symlink():
+                raise ValueError(f"Spec test file cannot be a symlink: {rel}")
+            resolved = fpath.resolve()
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise FileNotFoundError(f"Spec test file not found inside repo: {rel}")
+            data = resolved.read_bytes()
+        hashes[rel] = hashlib.sha256(data).hexdigest()
+    return hashes
+
+
+def verify_spec_test_hashes(
+    repo: str | Path,
+    spec_test_hashes: Mapping[str, str] | None,
+    *,
+    head_sha: str | None = None,
+) -> tuple[bool, list[dict[str, str]]]:
+    """Verify hash-locked spec test files have not been modified or deleted."""
+    if not spec_test_hashes:
+        return True, []
+    root = Path(repo).expanduser().resolve()
+    violations: list[dict[str, str]] = []
+    for raw_rel, expected in sorted(spec_test_hashes.items()):
+        rel = _safe_rel_path(raw_rel)
+        if head_sha:
+            data = _git_show_bytes(root, head_sha, rel)
+            if data is None:
+                violations.append({"file": rel, "detail": "Hash-locked spec test file was deleted."})
+                continue
+        else:
+            fpath = root / rel
+            if fpath.is_symlink():
+                violations.append({"file": rel, "detail": "Hash-locked spec test file was replaced with a symlink."})
+                continue
+            try:
+                resolved = fpath.resolve()
+            except (OSError, RuntimeError):
+                violations.append({"file": rel, "detail": "Hash-locked spec test file could not be resolved."})
+                continue
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                violations.append({"file": rel, "detail": "Hash-locked spec test file is missing or escapes repo."})
+                continue
+            data = resolved.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected:
+            violations.append({
+                "file": rel,
+                "detail": f"SHA-256 mismatch (expected {expected[:12]}, got {actual[:12]}).",
+            })
+    return (len(violations) == 0), violations
+
+
+# --- AST Assertion Preservation Checker --------------------------------
+
+def _is_broad_exception(exc_node: ast.expr | None) -> bool:
+    if exc_node is None:
+        return True
+    if isinstance(exc_node, ast.Name):
+        return exc_node.id in {"Exception", "BaseException"}
+    if isinstance(exc_node, ast.Tuple):
+        return any(isinstance(e, ast.Name) and e.id in {"Exception", "BaseException"} for e in exc_node.elts)
+    return False
+
+
+def _subtree_has_assert(stmts: Sequence[ast.stmt]) -> bool:
+    for stmt in stmts:
+        for ch in ast.walk(stmt):
+            if isinstance(ch, ast.Assert):
+                return True
+            if isinstance(ch, ast.Call) and isinstance(ch.func, ast.Attribute) and ch.func.attr.startswith("assert"):
+                return True
+    return False
+
+
+def _is_trivial_py_assert(node: ast.Assert) -> bool:
+    test = node.test
+    return isinstance(test, ast.Constant) and bool(test.value) is True
+
+
+def _is_skip_decorator(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Attribute):
+        return target.attr in _PY_SKIP_DECORATOR_NAMES
+    if isinstance(target, ast.Name):
+        return target.id in _PY_SKIP_DECORATOR_NAMES
+    return False
+
+
+def _is_skip_call(node: ast.Call) -> bool:
+    if isinstance(node.func, ast.Attribute):
+        if node.func.attr in {"skip", "xfail"}:
+            return True
+        if node.func.attr.startswith("skipTest"):
+            return True
+    return False
+
+
+def _count_py_test_metrics(source: str) -> dict[str, int]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {"assertions": 0, "skips": 0, "trivial": 0, "broad_try": 0, "parse_error": 1}
+
+    assertions = 0
+    skips = 0
+    trivial = 0
+    broad_try = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assert):
+            if _is_trivial_py_assert(node):
+                trivial += 1
+            else:
+                assertions += 1
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if attr.startswith("assert") or attr == "raises":
+                    assertions += 1
+                elif _is_skip_call(node):
+                    skips += 1
+            elif isinstance(node.func, ast.Name) and node.func.id in {"skip", "xfail"}:
+                skips += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                if _is_skip_decorator(dec):
+                    skips += 1
+        elif isinstance(node, ast.Try):
+            if any(_is_broad_exception(h.type) for h in node.handlers) and _subtree_has_assert(node.body):
+                broad_try += 1
+    return {"assertions": assertions, "skips": skips, "trivial": trivial, "broad_try": broad_try, "parse_error": 0}
+
+
+def _count_ts_test_metrics(source: str) -> dict[str, int]:
+    return {
+        "assertions": len(_TS_ASSERT_RE.findall(source)),
+        "skips": len(_TS_SKIP_RE.findall(source)),
+        "trivial": len(_TS_TRIVIAL_EXPECT_RE.findall(source)),
+        "broad_try": 0,
+        "parse_error": 0,
+    }
+
+
+def check_assertion_preservation(
+    repo: str | Path,
+    base_sha: str,
+    head_sha: str,
+) -> dict[str, Any]:
+    """Statically inspect modified test files between base_sha and head_sha."""
+    root = Path(repo).expanduser().resolve()
+    diff_rows = _run_git(root, "diff", "--name-status", f"{base_sha}..{head_sha}").stdout.splitlines()
+    files_checked: list[str] = []
+    issues: list[dict[str, Any]] = []
+
+    for line in diff_rows:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        status = parts[0][0]
+        if status == "A":
+            # New test files are still checked for newly added skips / trivial assertions.
+            rel_old = None
+            rel_new = git_gate.normalize_posix_path(parts[-1])
+        elif status == "D":
+            rel_old = git_gate.normalize_posix_path(parts[1])
+            rel_new = None
+        elif status in {"R", "C"} and len(parts) >= 3:
+            rel_old = git_gate.normalize_posix_path(parts[1])
+            rel_new = git_gate.normalize_posix_path(parts[2])
+        else:
+            rel_old = rel_new = git_gate.normalize_posix_path(parts[-1])
+
+        check_path = rel_new or rel_old
+        if not check_path or not git_gate.is_anti_gaming_test_file(check_path):
+            continue
+        suffix = Path(check_path).suffix.lower()
+        if suffix != ".py" and suffix not in TS_JS_EXTS:
+            continue
+
+        files_checked.append(check_path)
+        counter = _count_py_test_metrics if suffix == ".py" else _count_ts_test_metrics
+
+        base_src = _git_show_optional(root, base_sha, rel_old) if rel_old else None
+        head_src = _git_show_optional(root, head_sha, rel_new) if rel_new else None
+
+        if status == "D" and base_src is not None:
+            bm = counter(base_src)
+            if bm["assertions"] > 0:
+                issues.append({
+                    "file": check_path,
+                    "kind": "test_file_deleted",
+                    "detail": f"Deleted test file '{check_path}' containing {bm['assertions']} assertion(s).",
+                })
+            continue
+
+        bm = counter(base_src) if base_src is not None else {
+            "assertions": 0, "skips": 0, "trivial": 0, "broad_try": 0, "parse_error": 0,
+        }
+        hm = counter(head_src) if head_src is not None else {
+            "assertions": 0, "skips": 0, "trivial": 0, "broad_try": 0, "parse_error": 0,
+        }
+
+        if base_src is not None and hm["assertions"] < bm["assertions"]:
+            issues.append({
+                "file": check_path,
+                "kind": "assertion_deleted",
+                "detail": f"Assertion count dropped in '{check_path}' ({bm['assertions']} -> {hm['assertions']}).",
+            })
+        if hm["skips"] > bm["skips"]:
+            issues.append({
+                "file": check_path,
+                "kind": "skip_introduced",
+                "detail": f"New skip/xfail marker introduced in '{check_path}' ({bm['skips']} -> {hm['skips']}).",
+            })
+        if hm["trivial"] > bm["trivial"]:
+            issues.append({
+                "file": check_path,
+                "kind": "assertion_weakened",
+                "detail": f"Trivial assertion added in '{check_path}' ({bm['trivial']} -> {hm['trivial']}).",
+            })
+        if hm["broad_try"] > bm["broad_try"]:
+            issues.append({
+                "file": check_path,
+                "kind": "broad_try_wrapping_assert",
+                "detail": f"Broad try/except wrapping assertion added in '{check_path}' ({bm['broad_try']} -> {hm['broad_try']}).",
+            })
+
+    return {
+        "assertion_preserved": len(issues) == 0,
+        "files_checked": sorted(set(files_checked)),
+        "issues": issues,
+    }
+
+
+# --- Red -> Green Differential Proof -----------------------------------
+
+def _run_test_cmd(cwd: Path, test_cmd: str, *, timeout: float, allow_env: Sequence[str] = ()) -> tuple[int, str]:
+    from riglock.tasks.state import scrubbed_env
+
+    env = scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(cwd)})
+    try:
+        proc = subprocess.run(
+            test_cmd, cwd=str(cwd), shell=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, env=env,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return proc.returncode, output
+    except subprocess.TimeoutExpired:
+        return 124, f"command timed out after {timeout}s"
+
+
+def run_red_to_green_proof(
+    repo: str | Path,
+    base_sha: str,
+    head_sha: str,
+    test_cmd: str,
+    *,
+    timeout: float = 120.0,
+    allow_env: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Verify test_cmd fails on base_sha (red) and passes on head_sha (green)."""
+    from riglock.tasks.state import compute_failure_fingerprint
+
+    root = Path(repo).expanduser().resolve()
+    base_rc = 0
+    head_rc = 1
+    fingerprint = ""
+    with tempfile.TemporaryDirectory(prefix="riglock_r2g_") as tmp_dir:
+        base_wt = Path(tmp_dir) / "base"
+        head_wt = Path(tmp_dir) / "head"
+        try:
+            _run_git(root, "worktree", "add", "--detach", str(base_wt), base_sha)
+            base_rc, base_out = _run_test_cmd(base_wt, test_cmd, timeout=timeout, allow_env=allow_env)
+            tail = "\n".join(base_out.strip().splitlines()[-30:])[-3000:]
+            if base_rc != 0:
+                fingerprint = compute_failure_fingerprint(
+                    [{"name": "red_to_green", "exit_code": base_rc, "tail": tail}]
+                )
+            _run_git(root, "worktree", "add", "--detach", str(head_wt), head_sha)
+            head_rc, _head_out = _run_test_cmd(head_wt, test_cmd, timeout=timeout, allow_env=allow_env)
+        finally:
+            _run_git(root, "worktree", "remove", "--force", str(base_wt), check=False)
+            _run_git(root, "worktree", "remove", "--force", str(head_wt), check=False)
+
+    verified = (base_rc != 0) and (head_rc == 0)
+    if base_rc == 0:
+        reason = "Test command already passed on base_sha (no red failure reproduced)."
+    elif head_rc != 0:
+        reason = f"Test command failed on head_sha (exit_code={head_rc})."
+    else:
+        reason = "Red->Green differential proof verified."
+    return {
+        "verified": verified,
+        "base_exit_code": base_rc,
+        "head_exit_code": head_rc,
+        "failure_fingerprint": fingerprint,
+        "test_cmd": test_cmd,
+        "reason": reason,
+    }
+
+
+# --- Proof Envelope (riglock-proof-v1) ---------------------------------
+
+def compute_proof_sha256(envelope: Mapping[str, Any]) -> str:
+    """Compute canonical SHA-256 over proof envelope fields excluding proof_sha256."""
+    body = {k: v for k, v in envelope.items() if k != "proof_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_proof_envelope(
+    *,
+    base_sha: str,
+    head_sha: str,
+    tree_sha: str,
+    task_id: str,
+    risk: str,
+    author_dispatch_id: str,
+    verifier_dispatch_id: str = "",
+    verifier_provider: str = "",
+    author_provider: str = "",
+    assertion_preserved: bool = True,
+    spec_tests_intact: bool = True,
+    red_to_green: Mapping[str, Any] | None = None,
+    mutation: str = "SKIP",
+    invariants_passed: bool = True,
+    ratchet_passed: bool = True,
+) -> dict[str, Any]:
+    """Build a compact, portable JSON Proof Envelope with integrity SHA-256."""
+    envelope: dict[str, Any] = {
+        "schema": PROOF_SCHEMA,
+        "base_sha": str(base_sha),
+        "head_sha": str(head_sha),
+        "tree_sha": str(tree_sha),
+        "task_id": str(task_id),
+        "risk": str(risk),
+        "author_dispatch_id": str(author_dispatch_id),
+        "verifier_dispatch_id": str(verifier_dispatch_id),
+        "verifier_provider": str(verifier_provider),
+        "author_provider": str(author_provider),
+        "assertion_preserved": bool(assertion_preserved),
+        "spec_tests_intact": bool(spec_tests_intact),
+        "red_to_green": dict(red_to_green) if red_to_green else {"verified": False, "failure_fingerprint": ""},
+        "mutation": str(mutation),
+        "invariants_passed": bool(invariants_passed),
+        "ratchet_passed": bool(ratchet_passed),
+    }
+    envelope["proof_sha256"] = compute_proof_sha256(envelope)
+    return envelope
+
+
+def verify_proof_envelope(envelope: Any) -> tuple[bool, list[str]]:
+    """Verify schema and SHA-256 integrity of a Proof Envelope."""
+    errors: list[str] = []
+    if not isinstance(envelope, dict):
+        return False, ["Proof envelope must be a JSON object."]
+    if envelope.get("schema") != PROOF_SCHEMA:
+        errors.append(f"Expected schema {PROOF_SCHEMA!r}, got {envelope.get('schema')!r}.")
+    recorded = str(envelope.get("proof_sha256") or "")
+    expected = compute_proof_sha256(envelope)
+    if not recorded or recorded != expected:
+        errors.append("Proof envelope SHA-256 mismatch (envelope may be tampered).")
+    return (len(errors) == 0), errors
+
+
+def prove_task(
+    manager: Any,
+    task_id: str,
+    *,
+    test_cmd: str | None = None,
+    out_path: str | Path | None = None,
+    timeout: float = 120.0,
+) -> dict[str, Any]:
+    """Generate a Proof Envelope for a task and optionally verify Red->Green."""
+    state = manager.load(task_id)
+    worktree = Path(state["worktree"]).resolve()
+    base_sha = str(state.get("main_sha") or state.get("base_sha") or "")
+    head_sha = str(state.get("head_sha") or _resolve_rev(worktree, "HEAD"))
+    if not base_sha:
+        base_sha = _resolve_rev(manager.repo, "main")
+    tree_sha = _resolve_tree(worktree, head_sha)
+
+    assert_res = check_assertion_preservation(worktree, base_sha, head_sha)
+    spec_hashes = state.get("spec_test_hashes") or {}
+    spec_intact, _spec_violations = verify_spec_test_hashes(worktree, spec_hashes, head_sha=head_sha)
+    inv_res = invariants.check_invariants(worktree)
+    rat_res = ratchet.check_ratchet(worktree)
+
+    r2g: dict[str, Any]
+    if test_cmd:
+        r2g = run_red_to_green_proof(worktree, base_sha, head_sha, test_cmd, timeout=timeout)
+    elif isinstance(state.get("red_to_green"), dict):
+        r2g = dict(state["red_to_green"])
+    else:
+        r2g = {"verified": False, "failure_fingerprint": str(state.get("last_failure_fingerprint") or "")}
+
+    risk = str(state.get("risk") or "fast")
+    if not assert_res["assertion_preserved"]:
+        risk = "high"
+
+    envelope = build_proof_envelope(
+        base_sha=base_sha,
+        head_sha=head_sha,
+        tree_sha=tree_sha,
+        task_id=task_id,
+        risk=risk,
+        author_dispatch_id=str(state.get("author_dispatch_id") or ""),
+        verifier_dispatch_id=str(state.get("verifier_dispatch_id") or ""),
+        verifier_provider=str(state.get("verifier_provider") or ""),
+        author_provider=str(state.get("provider") or ""),
+        assertion_preserved=assert_res["assertion_preserved"],
+        spec_tests_intact=spec_intact,
+        red_to_green=r2g,
+        mutation=str(state.get("mutation") or "SKIP"),
+        invariants_passed=(inv_res["status"] == "pass"),
+        ratchet_passed=(rat_res["status"] == "pass"),
+    )
+    if out_path:
+        dest = Path(out_path).expanduser().resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(envelope, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return envelope
+
+
+# --- Remote CI Hard Gate (riglock ci-verify) ---------------------------
+
+def _load_repo_providers(repo: Path) -> list[str]:
+    for cand in (repo / ".riglock" / "manifest.json", repo / "dept" / "manifest.json",
+                 repo / ".project" / "manifest.json", repo / "manifest.json"):
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        raw: list[Any] = []
+        if isinstance(data.get("providers"), list):
+            raw = list(data["providers"])
+        elif isinstance(data.get("model_tiers"), dict):
+            raw = [t.get("provider") for t in data["model_tiers"].values() if isinstance(t, dict)]
+        out: list[str] = []
+        for item in raw:
+            if isinstance(item, str) and item.strip().lower() not in {"", "none"}:
+                val = item.strip().lower()
+                if val not in out:
+                    out.append(val)
+        return out
+    return []
+
+
+def ci_verify(
+    repo: str | Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    proof_path: str | Path | None = None,
+    providers: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof."""
+    root = Path(repo).expanduser().resolve()
+    violations: list[dict[str, str]] = []
+
+    resolved_base = _resolve_rev(root, base_sha)
+    resolved_head = _resolve_rev(root, head_sha)
+    tree_sha = _resolve_tree(root, resolved_head)
+    revision = f"{resolved_base}..{resolved_head}"
+
+    try:
+        policy = {**git_gate.DEFAULT_POLICY, **git_gate.main_json(root, git_gate.POLICY, resolved_base)}
+    except git_gate.GateError:
+        policy = dict(git_gate.DEFAULT_POLICY)
+
+    totals = git_gate._numstat_totals(root, revision)
+    decision = git_gate.classify(root, policy, totals, revision)
+    changed_files = set(decision.get("changed_files", []))
+    protected = bool(
+        decision.get("protected_hits")
+        or decision.get("policy_touched")
+        or decision.get("tests_edited")
+        or (changed_files & HARD_POLICY_FILES)
+    )
+    risk = "high" if protected else ("standard" if decision.get("reasons") else "fast")
+
+    assert_res = check_assertion_preservation(root, resolved_base, resolved_head)
+    if not assert_res["assertion_preserved"]:
+        risk = "high"
+        for issue in assert_res["issues"]:
+            violations.append({
+                "code": "ASSERTION_NOT_PRESERVED",
+                "file": issue["file"],
+                "detail": issue["detail"],
+            })
+
+    inv_res = invariants.check_invariants(root)
+    if inv_res["status"] != "pass":
+        for v in inv_res["violations"]:
+            violations.append({
+                "code": "INVARIANT_VIOLATION",
+                "file": str(v.get("file", "")),
+                "detail": str(v.get("detail", "Invariant violation.")),
+            })
+
+    rat_res = ratchet.check_ratchet(root)
+    if rat_res["status"] != "pass":
+        for v in rat_res["violations"]:
+            violations.append({
+                "code": str(v.get("rule_id", "RATCHET_REGRESSION")),
+                "file": str(v.get("location", "")),
+                "detail": str(v.get("detail", "Ratchet regression.")),
+            })
+
+    proof_checked = False
+    proof_valid = False
+    if risk in {"standard", "high"}:
+        proof_checked = True
+        if not proof_path:
+            violations.append({
+                "code": "PROOF_REQUIRED",
+                "file": "",
+                "detail": f"Risk tier '{risk}' requires a valid Proof Envelope (--proof <path>).",
+            })
+        else:
+            p = Path(proof_path).expanduser().resolve()
+            if not p.is_file():
+                violations.append({
+                    "code": "PROOF_MISSING",
+                    "file": str(proof_path),
+                    "detail": f"Proof Envelope file not found: {proof_path}",
+                })
+            else:
+                try:
+                    env_data = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    violations.append({
+                        "code": "PROOF_INVALID_JSON",
+                        "file": str(proof_path),
+                        "detail": f"Invalid Proof Envelope JSON: {exc}",
+                    })
+                    env_data = None
+                if env_data is not None:
+                    ok_hash, hash_errors = verify_proof_envelope(env_data)
+                    if not ok_hash:
+                        for err in hash_errors:
+                            violations.append({"code": "PROOF_TAMPERED", "file": str(proof_path), "detail": err})
+                    env_head = str(env_data.get("head_sha") or "")
+                    env_tree = str(env_data.get("tree_sha") or "")
+                    if env_head != resolved_head:
+                        violations.append({
+                            "code": "PROOF_HEAD_MISMATCH",
+                            "file": str(proof_path),
+                            "detail": f"Proof head_sha {env_head[:12]} != {resolved_head[:12]}.",
+                        })
+                    if env_tree != tree_sha:
+                        violations.append({
+                            "code": "PROOF_TREE_MISMATCH",
+                            "file": str(proof_path),
+                            "detail": f"Proof tree_sha {env_tree[:12]} != {tree_sha[:12]}.",
+                        })
+                    author = str(env_data.get("author_dispatch_id") or "").strip()
+                    verifier = str(env_data.get("verifier_dispatch_id") or "").strip()
+                    if not author or not verifier:
+                        violations.append({
+                            "code": "PROOF_MISSING_DISPATCH_IDS",
+                            "file": str(proof_path),
+                            "detail": "Proof requires non-empty author_dispatch_id and verifier_dispatch_id.",
+                        })
+                    elif author == verifier:
+                        violations.append({
+                            "code": "PROOF_SELF_APPROVAL",
+                            "file": str(proof_path),
+                            "detail": f"Self-approval rejected: author_dispatch_id == verifier_dispatch_id ({author}).",
+                        })
+                    known_providers = list(providers) if providers is not None else _load_repo_providers(root)
+                    author_prov = str(env_data.get("author_provider") or "").strip().lower()
+                    verifier_prov = str(env_data.get("verifier_provider") or "").strip().lower()
+                    if len(known_providers) >= 2 and author_prov and verifier_prov and author_prov == verifier_prov:
+                        violations.append({
+                            "code": "PROOF_PROVIDER_CONFLICT",
+                            "file": str(proof_path),
+                            "detail": f"Multi-provider repo requires distinct verifier_provider ({verifier_prov} == {author_prov}).",
+                        })
+                    if not env_data.get("assertion_preserved", False):
+                        violations.append({
+                            "code": "PROOF_ASSERTION_FAILED",
+                            "file": str(proof_path),
+                            "detail": "Proof reports assertion_preserved is false.",
+                        })
+                    if not env_data.get("spec_tests_intact", False):
+                        violations.append({
+                            "code": "SPEC_TEST_MODIFIED",
+                            "file": str(proof_path),
+                            "detail": "Proof reports spec_tests_intact is false.",
+                        })
+                    proof_valid = ok_hash and not any(
+                        v["code"].startswith("PROOF_") or v["code"] == "SPEC_TEST_MODIFIED"
+                        for v in violations
+                    )
+
+    return {
+        "status": "fail" if violations else "pass",
+        "risk": risk,
+        "base_sha": resolved_base,
+        "head_sha": resolved_head,
+        "tree_sha": tree_sha,
+        "assertion_preserved": assert_res["assertion_preserved"],
+        "assertion_issues": assert_res["issues"],
+        "invariants": {"status": inv_res["status"], "present": inv_res["present"], "checked": inv_res["checked"]},
+        "ratchet": {"status": rat_res["status"], "present": rat_res["present"]},
+        "proof_required": proof_checked,
+        "proof_valid": proof_valid if proof_checked else True,
+        "violations": violations,
+    }

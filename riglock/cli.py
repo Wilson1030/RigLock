@@ -204,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     ti.add_argument("--provider", "--author-provider", dest="provider", default=None)
     ti.add_argument("--author-dispatch-id", "--dispatch-id", dest="author_dispatch_id", default=None)
     ti.add_argument("--feature", default="", help="Feature ID in .project/FEATURE_MAP.json")
+    ti.add_argument("--spec-tests", nargs="*", default=[], help="Spec/acceptance test files to SHA-256 hash-lock")
     ti.add_argument("--pid", type=int, default=None)
     ti.add_argument("--offline", action="store_true", help="Explicitly disable pushes locally; origin is untouched on normal paths")
 
@@ -243,6 +244,52 @@ def build_parser() -> argparse.ArgumentParser:
     tp_prompt.add_argument("--goal", default="", help="Task goal included in Part 1")
     tp_prompt.add_argument("--max-tokens", type=int, default=8000, help="Hard estimated token budget (default: 8000)")
     tp_prompt.add_argument("--json", action="store_true", help="Emit JSON payload instead of Markdown text")
+
+    tp_prove = task_common("prove", task_required=False)
+    tp_prove.add_argument("task_id_pos", nargs="?", default="", metavar="task_id",
+                          help="Task ID (positional alternative to --task)")
+    tp_prove.add_argument("--test-cmd", default="", help="Targeted regression test command for Red->Green proof")
+    tp_prove.add_argument("--out", default="", help="Output path for the riglock-proof-v1 JSON envelope")
+    tp_prove.add_argument("--timeout", type=float, default=120.0)
+    tp_prove.add_argument("--json", action="store_true", help="Emit JSON payload")
+
+    p_civerify = sub.add_parser("ci-verify", help="Remote CI hard gate (risk, assertions, invariants, ratchet, proof)")
+    p_civerify.add_argument("--base", required=True, help="Base commit SHA or ref")
+    p_civerify.add_argument("--head", required=True, help="Head commit SHA or ref")
+    p_civerify.add_argument("--proof", default="", help="Path to riglock-proof-v1 JSON envelope")
+    p_civerify.add_argument("--repo", default=".", help="Target Git repository")
+    p_civerify.add_argument("--json", action="store_true", help="Emit compact JSON report")
+
+    p_ratchet = sub.add_parser("ratchet", help="Monotonic architectural ratchet (.riglock/baseline.json)")
+    rat_sub = p_ratchet.add_subparsers(dest="ratchet_command", required=True)
+    p_rat_init = rat_sub.add_parser("init", help="Write .riglock/baseline.json from current repo metrics")
+    p_rat_init.add_argument("--repo", default=".")
+    p_rat_init.add_argument("--json", action="store_true")
+    p_rat_check = rat_sub.add_parser("check", help="Check current repo metrics against .riglock/baseline.json")
+    p_rat_check.add_argument("--repo", default=".")
+    p_rat_check.add_argument("--json", action="store_true")
+
+    p_inv = sub.add_parser("invariant", help="Self-compiling portable invariants (.riglock/invariants/)")
+    inv_sub = p_inv.add_subparsers(dest="invariant_command", required=True)
+    p_inv_add = inv_sub.add_parser("add", help="Self-verify and add an invariant JSON spec")
+    p_inv_add.add_argument("--repo", default=".")
+    p_inv_add.add_argument("--file", default="", help="Path to invariant JSON spec file")
+    p_inv_add.add_argument("--id", default="")
+    p_inv_add.add_argument("--description", default="")
+    p_inv_add.add_argument("--rule-type", choices=["forbidden_regex", "forbidden_import", "forbidden_call"], default="")
+    p_inv_add.add_argument("--pattern", default="")
+    p_inv_add.add_argument("--path-globs", nargs="*", default=[])
+    p_inv_add.add_argument("--red-example", default="")
+    p_inv_add.add_argument("--green-example", default="")
+    p_inv_add.add_argument("--json", action="store_true")
+    p_inv_verify = inv_sub.add_parser("verify", help="Self-verify one or all invariants")
+    p_inv_verify.add_argument("inv_id", nargs="?", default="", help="Invariant ID to verify")
+    p_inv_verify.add_argument("--all", action="store_true", dest="verify_all", help="Verify all invariants")
+    p_inv_verify.add_argument("--repo", default=".")
+    p_inv_verify.add_argument("--json", action="store_true")
+    p_inv_check = inv_sub.add_parser("check", help="Check all invariants against repository files")
+    p_inv_check.add_argument("--repo", default=".")
+    p_inv_check.add_argument("--json", action="store_true")
     return parser
 
 
@@ -265,7 +312,7 @@ def _run_task_command(args: argparse.Namespace) -> int:
             out = manager.init(
                 args.task, risk=args.risk, paths=[*args.paths, *args.path],
                 provider=args.provider, author_dispatch_id=args.author_dispatch_id,
-                feature=args.feature, offline=args.offline,
+                feature=args.feature, offline=args.offline, spec_tests=args.spec_tests or None,
             )
         elif cmd in ("status", "doctor"):
             out = manager.status(args.task or None)
@@ -296,6 +343,21 @@ def _run_task_command(args: argparse.Namespace) -> int:
                 print(json.dumps(out, indent=2, ensure_ascii=False))
             else:
                 sys.stdout.write(out["prompt"])
+            return 0
+        elif cmd == "prove":
+            from riglock.tasks.proof import prove_task
+
+            task_id = (args.task or args.task_id_pos or "").strip()
+            if not task_id:
+                print(json.dumps({"status": "fail", "code": "MISSING_TASK_ID",
+                                  "error": "Provide <task_id> or --task <task_id>."},
+                                 indent=2, ensure_ascii=False))
+                return 2
+            out = prove_task(
+                manager, task_id, test_cmd=args.test_cmd or None,
+                out_path=args.out or None, timeout=args.timeout,
+            )
+            print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
         elif cmd == "verify":
             out = manager.verify(
@@ -337,6 +399,63 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "task":
         return _run_task_command(args)
+
+    if args.command == "ci-verify":
+        from riglock.tasks.proof import ci_verify
+
+        try:
+            out = ci_verify(args.repo, args.base, args.head, proof_path=args.proof or None)
+        except Exception as exc:
+            print(json.dumps({"status": "fail", "code": "CI_VERIFY_ERROR", "error": str(exc)},
+                             indent=2, ensure_ascii=False))
+            return 1
+        _emit_json(out)
+        return 0 if out["status"] == "pass" else 1
+
+    if args.command == "ratchet":
+        from riglock.tasks.ratchet import check_ratchet, init_baseline
+
+        if args.ratchet_command == "init":
+            out = init_baseline(args.repo)
+            _emit_json(out)
+            return 0
+        out = check_ratchet(args.repo)
+        _emit_json(out)
+        return 0 if out["status"] == "pass" else 1
+
+    if args.command == "invariant":
+        from riglock.tasks.invariants import add_invariant, check_invariants, verify_invariants
+
+        if args.invariant_command == "add":
+            if args.file:
+                spec_path = Path(args.file).expanduser().resolve()
+                try:
+                    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(json.dumps({"status": "fail", "code": "INVALID_SPEC_FILE", "error": str(exc)},
+                                     indent=2, ensure_ascii=False))
+                    return 1
+            else:
+                spec = {
+                    "schema": "riglock-invariant-v1",
+                    "id": args.id,
+                    "description": args.description,
+                    "rule_type": args.rule_type,
+                    "pattern": args.pattern,
+                    "path_globs": list(args.path_globs),
+                    "red_example": args.red_example,
+                    "green_example": args.green_example,
+                }
+            out = add_invariant(args.repo, spec)
+            _emit_json(out)
+            return 0 if out["status"] == "pass" else 1
+        if args.invariant_command == "verify":
+            out = verify_invariants(args.repo, inv_id=args.inv_id or None, all_rules=args.verify_all)
+            _emit_json(out)
+            return 0 if out["status"] == "pass" else 1
+        out = check_invariants(args.repo)
+        _emit_json(out)
+        return 0 if out["status"] == "pass" else 1
 
     if args.command == "detect":
         from riglock.detect import detect_environment
