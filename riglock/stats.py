@@ -170,6 +170,16 @@ def _collect_guardrails(
                     data["gate_retries"] = max(0, data["gate_attempts"] - 1)
                 raw_records.append((data, _archive_timestamp(fpath, data), "archive"))
 
+    try:  # Phase 2 task ledgers live outside the repo but remain attributable per repo.
+        from riglock.tasks.ledger import iter_ledger_records
+
+        for row in iter_ledger_records(repo):
+            if str(row.get("event") or "") not in {"", "gate"}:
+                continue  # Only gate attempts carry authoritative per-run strike_level values.
+            raw_records.append((row, _parse_utc(row.get("ts") or row.get("timestamp")), "task_ledger"))
+    except Exception:
+        pass
+
     records: list[tuple[dict[str, Any], datetime | None]] = []
     record_sources: list[set[str]] = []
     by_spawn: dict[str, int] = {}
@@ -177,6 +187,10 @@ def _collect_guardrails(
     unpaired_by_task: dict[tuple[str, str], list[int]] = {}
 
     for row, dt, source in raw_records:
+        if source == "task_ledger":  # Every ledger row is one task run; do not merge attempts by task/head.
+            records.append((row, dt))
+            record_sources.append({source})
+            continue
         spawn_id, task_id, head_sha = _record_ids(row)
         idx = by_spawn.get(spawn_id) if spawn_id else None
         if idx is None and task_id and head_sha:
@@ -245,11 +259,12 @@ def _collect_guardrails(
         if is_blocked:
             blocked_runs += 1
 
+        direct_level = _nonneg_int(row.get("strike_level", 0)) if type(row.get("strike_level")) is int else 0
         if isinstance(row_strikes, dict):
             for key in strikes:
                 strikes[key] += _nonneg_int(row_strikes.get(key, 0))
         else:
-            lvl = _nonneg_int(row.get("strike_level", 0)) or _nonneg_int(row_strikes) or retries
+            lvl = direct_level or _nonneg_int(row_strikes) or retries
             if lvl == 1:
                 strikes["strike_1"] += 1
             elif lvl == 2:
