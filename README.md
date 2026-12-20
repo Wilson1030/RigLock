@@ -26,7 +26,7 @@ npx @wilson1030/riglock init
 On macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.sh | sh
 ```
 
 On Windows (PowerShell 5.1+ or 7+):
@@ -42,7 +42,7 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.1.0.tar.gz` (macOS/Linux) or `riglock-v0.1.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/riglock/releases/tag/v0.1.0).
+Download `riglock-v0.1.0.tar.gz` (macOS/Linux) or `riglock-v0.1.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.1.0).
 
 ```sh
 # macOS / Linux
@@ -62,7 +62,7 @@ cd riglock-v0.1.0
 Or run directly from a Git clone without npm dependencies:
 
 ```sh
-git clone https://github.com/Wilson1030/riglock.git
+git clone https://github.com/Wilson1030/RigLock.git
 cd riglock
 python3 -B init.py
 ```
@@ -130,7 +130,7 @@ An author has already seen the implementation decisions that a reviewer needs to
 
 ### 2. Zero-Token Guardrails First and the Optional BiteLock Rust Spine
 
-Run `riglock check` against staged changes for deterministic violations such as unused imports. The local harnesses also check Python import cycles, configured architecture boundaries, and artifact contracts for CSV, DOCX, and UI tokens. For eligible Python changes, the mutation probe alters changed logic in a temporary copy and runs the configured tests to see whether they catch it. These checks use zero LLM tokens. With `--spine auto`, RigLock can use BiteLock's native Rust gate when the binary, policy, and receipts are available. See [Works with BiteLock](#works-with-bitelock).
+Run `riglock check` against staged changes for deterministic violations: Python syntax errors, unused imports and other `SIMPLICITY_*` AST rules, anti-gaming skip/assertion guards, and user-defined `custom_diff_rules`. The full `git_gate.py gate` path additionally checks Python import cycles, configured architecture boundaries, and artifact contracts for CSV, DOCX, and UI tokens; for eligible Python changes its mutation probe alters changed logic in a temporary copy and runs the configured tests to see whether they catch it. These checks use zero LLM tokens. With `--spine auto`, RigLock can use BiteLock's native Rust gate when the binary, policy, and receipts are available. See [Works with BiteLock](#works-with-bitelock).
 
 ### 3. Blinded Context Ablation Audit and Optional Weekly Bloat Check
 

@@ -26,7 +26,7 @@ npx @wilson1030/riglock init
 macOS / Linux 一键安装：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.sh | sh
 ```
 
 Windows（PowerShell 5.1+ 或 7+）一键安装：
@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/riglock/releases/tag/v0.1.0) 下载 `riglock-v0.1.0.tar.gz`（macOS/Linux）或 `riglock-v0.1.0.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.1.0) 下载 `riglock-v0.1.0.tar.gz`（macOS/Linux）或 `riglock-v0.1.0.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
@@ -62,7 +62,7 @@ cd riglock-v0.1.0
 也可以直接克隆仓库运行，不需要 npm 依赖：
 
 ```sh
-git clone https://github.com/Wilson1030/riglock.git
+git clone https://github.com/Wilson1030/RigLock.git
 cd riglock
 python3 -B init.py
 ```
@@ -130,9 +130,9 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 
 ### 2. 零 Token 护栏优先与可选的 BiteLock Rust 核心
 
-对暂存区改动运行 `riglock check`，可以零 Token 拦截诸如未使用导入等确定性违规。本地检查脚本还支持检测 Python 循环导入、预设的架构边界，以及 CSV、DOCX 和 UI Token 的产物契约。对于符合条件的 Python 改动，变异探测（mutation probe）会在临时副本中改写变动逻辑并运行指定测试，检验测试是否真能抓住回归。加上 `--spine auto` 后，只要本机存在 BiteLock 二进制文件、策略和凭证，RigLock 就会自动切换到原生 Rust 门禁。详见[与 BiteLock 配合使用](#与-bitelock-配合使用)。
+对暂存区改动运行 `riglock check`，可以零 Token 拦截确定性违规：Python 语法错误、未使用导入等 `SIMPLICITY_*` AST 规则、反作弊的 skip/断言防护，以及自定义的 `custom_diff_rules`。完整的 `git_gate.py gate` 路径还会额外检查 Python 循环导入、预设的架构边界，以及 CSV、DOCX 和 UI Token 的产物契约；对于符合条件的 Python 改动，其变异探测（mutation probe）会在临时副本中改写变动逻辑并运行指定测试，检验测试是否真能抓住回归。加上 `--spine auto` 后，只要本机存在 BiteLock 二进制文件、策略和凭证，RigLock 就会自动切换到原生 Rust 门禁。详见[与 BiteLock 配合使用](#与-bitelock-配合使用)。
 
-### 3. 盲测上下文消融审计与可选每周膨胀检查
+### 3. 上下文消融盲测审计与可选每周膨胀检查
 
 [`context-ablation-audit` 技能](riglock/templates/skills/context-ablation-audit/SKILL.md.tmpl)用来检验写给 Agent 的指令到底值不值得占 Prompt 空间：
 
@@ -151,11 +151,11 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 
 技能正文平时都留在磁盘上，不常驻 Prompt：在 Orca（`dept/skills/`）里，连摘要都不会放进常驻 Prompt（0 常驻 Token），直到协调器显式挂载；在 Claude Code、Codex 和 Grok（`.claude/skills/`、`.agents/skills/`）里，宿主只在启动时索引一行 frontmatter 摘要用于意图匹配，命中后才按需加载完整的 `SKILL.md`。针对 Python 项目，`context_slice.py` 会从 `.project/FEATURE_MAP.json` 定位受影响的功能，通过 AST 提取相关符号骨架，并在配置的 Token 预算内查找反向调用方，让 Worker 不用把整个模块塞进 Prompt 就能直接动手。
 
-### 6. 感知订阅的层级降级与零强制 Hook
+### 6. 按订阅情况降级层级与零强制 Hook
 
 路由求解器会根据已确认的服务商自动分配 8 个层级：3 家及以上支持专职通道；2 家共享轻量构建和侦察能力，同时保持跨厂商验证；1 家则在同厂商内保持作者与验证者派发隔离；0 家则只启用本地门禁。RigLock 不安装任何 Agent 运行时 Hook；你可以手动或在 CI 中运行 `riglock check`，也可以通过 `--with-hook` 主动接入 Git pre-commit 链。
 
-### 7. 需经所有者确认的启动模型更新
+### 7. 启动时更新模型需经所有者确认
 
 启动时，`init`（已有 manifest 时）、`reconfigure` 和 `doctor` 会检查 `manifest.json` 中已配置的服务商。RigLock 只会推荐同一系列的新版本模型，并保留每个层级原本的推理强度（effort）设置。交互式运行支持“全部更新 / 选择更新 / 跳过”，自动化环境只打印提示。你也可以随时运行 `riglock models` 检查或批准更新，或用 `--offline` 跳过服务商探测和公开目录请求。
 
