@@ -76,7 +76,7 @@ class TaskHarness(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
         return json.loads(proc.stdout)
 
-    def fail(self, proc: subprocess.CompletedProcess[str]) -> dict:
+    def fail_json(self, proc: subprocess.CompletedProcess[str]) -> dict:
         self.assertNotEqual(proc.returncode, 0, f"expected failure, stdout={proc.stdout}")
         return json.loads(proc.stdout)
 
@@ -125,7 +125,7 @@ class TaskFlowTests(TaskHarness):
         wt = init["worktree"]
         self.commit(wt, "app.txt", "FAIL\n")
 
-        first = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
+        first = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
         self.assertEqual((first["state"], first["strike_level"]), ("strike_1", 1))
         ledger_path = Path(first["ledger_path"])
         last = json.loads(ledger_path.read_text(encoding="utf-8").splitlines()[-1])
@@ -133,20 +133,20 @@ class TaskFlowTests(TaskHarness):
         for field in ("provider", "author_dispatch_id", "verifier_dispatch_id", "hmac_verified"):
             self.assertIn(field, last)
 
-        wrong = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d2"))
+        wrong = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d2"))
         self.assertEqual(wrong["code"], "STRIKE1_AUTHOR_ONLY")
         self.assertEqual(self.ok(self.run_task(repo, "status", "--task", "t1"))["state"], "strike_1")
 
-        second = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
+        second = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
         self.assertEqual((second["state"], second["strike_level"], second["role"]),
                          ("strike_2", 2, "TIER_AUDIT"))
-        reused = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
+        reused = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
         self.assertEqual(reused["code"], "NEW_DISPATCH_REQUIRED")
         self.assertEqual(self.ok(self.run_task(repo, "status", "--task", "t1"))["state"], "strike_2")
 
-        third = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d2"))
+        third = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d2"))
         self.assertEqual((third["state"], third["strike_level"]), ("halted", 3))
-        halted = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d3"))
+        halted = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d3"))
         self.assertEqual(halted["code"], "HALTED")
 
         approved = self.ok(self.run_task(repo, "approve", "--task", "t1"))
@@ -165,9 +165,9 @@ class TaskFlowTests(TaskHarness):
                                       "--risk", "fast"))
         self.assertEqual((gated["risk"], gated["state"]), ("high", "gated"))
 
-        missing = self.fail(self.run_task(repo, "merge", "--task", "t1"))
+        missing = self.fail_json(self.run_task(repo, "merge", "--task", "t1"))
         self.assertEqual(missing["code"], "VERIFIER_REQUIRED")
-        same = self.fail(self.run_task(repo, "merge", "--task", "t1",
+        same = self.fail_json(self.run_task(repo, "merge", "--task", "t1",
                                        "--verifier-dispatch-id", "ver1", "--verifier-provider", "openai"))
         self.assertEqual(same["code"], "VERIFIER_PROVIDER_CONFLICT")
         merged = self.ok(self.run_task(repo, "merge", "--task", "t1",
@@ -185,15 +185,15 @@ class TaskFlowTests(TaskHarness):
                                      "--provider", "openai", "--author-dispatch-id", "auth1"))
         self.commit(init["worktree"], "app.txt", "ok high\n")
         self.ok(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "auth1"))
-        self.assertEqual(self.fail(self.run_task(repo, "merge", "--task", "t1"))["code"],
+        self.assertEqual(self.fail_json(self.run_task(repo, "merge", "--task", "t1"))["code"],
                          "VERIFIER_REQUIRED")
-        self.assertEqual(self.fail(self.run_task(
+        self.assertEqual(self.fail_json(self.run_task(
             repo, "merge", "--task", "t1", "--verifier-dispatch-id", "auth1",
             "--verifier-worktree", str(self.base / "verifier-wt")))["code"], "SELF_APPROVAL")
-        self.assertEqual(self.fail(self.run_task(
+        self.assertEqual(self.fail_json(self.run_task(
             repo, "merge", "--task", "t1", "--verifier-dispatch-id", "ver1"))["code"],
             "VERIFIER_WORKTREE_REQUIRED")
-        self.assertEqual(self.fail(self.run_task(
+        self.assertEqual(self.fail_json(self.run_task(
             repo, "merge", "--task", "t1", "--verifier-dispatch-id", "ver1",
             "--verifier-worktree", init["worktree"]))["code"], "VERIFIER_WORKTREE_NOT_SEPARATE")
         separate = self.base / "verifier-wt"
@@ -230,7 +230,7 @@ class TaskFlowTests(TaskHarness):
         self.assertEqual(t2["state"], "approved")
         self.assertIsNone(t2["lock"])
         self.assertIn("t1", t2["lock_waiting_on"])
-        blocked = self.fail(self.run_task(repo, "gate", "--task", "t2", "--dispatch-id", "a2"))
+        blocked = self.fail_json(self.run_task(repo, "gate", "--task", "t2", "--dispatch-id", "a2"))
         self.assertEqual(blocked["code"], "PATH_LOCK_HELD")
         self.assertEqual(self.ok(self.run_task(repo, "status", "--task", "t2"))["state"], "approved")
 
@@ -248,7 +248,7 @@ class TaskFlowTests(TaskHarness):
         t4 = self.ok(self.run_task(repo, "init", "--task", "t4", "--paths", "src/b.py",
                                    "--author-dispatch-id", "a4"))
         self.assertEqual((t4["state"], t4["lock"]), ("approved", None))
-        wait = self.fail(self.run_task(repo, "gate", "--task", "t4", "--dispatch-id", "a4"))
+        wait = self.fail_json(self.run_task(repo, "gate", "--task", "t4", "--dispatch-id", "a4"))
         self.assertEqual(wait["code"], "PATH_LOCK_HELD")
         still_stale = self.ok(self.run_task(repo, "status", "--task", "t3"))
         self.assertIsNotNone(still_stale["lock"])
@@ -263,13 +263,107 @@ class TaskFlowTests(TaskHarness):
         self.assertEqual(self.ok(self.run_task(repo, "status"))["stale_locks"], [])
         self.assertEqual(stale["task_id"], "t3")
 
+    def test_concurrent_overlapping_init_has_exactly_one_lock_owner(self) -> None:
+        repo = self.make_repo()
+        barrier = self.base / "barrier"
+        barrier.mkdir()
+        script = (
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "from riglock.tasks import TaskManager\n"
+            "repo, task, ready_dir, expected = sys.argv[1], sys.argv[2], Path(sys.argv[3]), int(sys.argv[4])\n"
+            "_orig_all_states = TaskManager._all_states\n"
+            "def _slow_all_states(self):\n"
+            "    data = _orig_all_states(self)\n"
+            "    time.sleep(0.4)\n"
+            "    return data\n"
+            "TaskManager._all_states = _slow_all_states\n"
+            "(ready_dir / f'ready-{task}').write_text('1')\n"
+            "deadline = time.time() + 20\n"
+            "while len(list(ready_dir.glob('ready-*'))) < expected and time.time() < deadline:\n"
+            "    time.sleep(0.005)\n"
+            "try:\n"
+            "    out = TaskManager(repo, pid=os.getppid()).init(task, paths=['src/shared.py'], author_dispatch_id=f'auth-{task}')\n"
+            "    print(json.dumps({'ok': True, 'task': task, 'lock': out.get('lock') is not None}))\n"
+            "except Exception as exc:\n"
+            "    print(json.dumps({'ok': False, 'task': task, 'code': getattr(exc, 'code', ''), 'error': str(exc)}))\n"
+        )
+        count = 6
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-B", "-c", script, str(repo), f"t{i}", str(barrier), str(count)],
+                cwd=str(repo), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            for i in range(count)
+        ]
+        results = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, f"{out}\n{err}")
+            results.append(json.loads(out.strip().splitlines()[-1]))
+        self.assertEqual(len(results), count)
+        status = self.ok(self.run_task(repo, "status"))
+        owners = [t["task_id"] for t in status["tasks"] if t.get("lock") is not None]
+        self.assertEqual(len(owners), 1, results)
+        for task in status["tasks"]:
+            if task["task_id"] == owners[0]:
+                self.assertFalse(task["lock"]["stale"])
+            else:
+                self.assertIn(owners[0], task["lock_waiting_on"], task)
+
+    @unittest.skipUnless(os.name == "nt", "Windows case-insensitive path semantics")
+    def test_windows_case_alias_paths_conflict(self) -> None:
+        repo = self.make_repo()
+        upper = self.ok(self.run_task(repo, "init", "--task", "upper", "--paths", "src/A.py",
+                                      "--author-dispatch-id", "a1"))
+        self.assertIsNotNone(upper["lock"])
+        lower = self.ok(self.run_task(repo, "init", "--task", "lower", "--paths", "src/a.py",
+                                      "--author-dispatch-id", "a2"))
+        self.assertIsNone(lower["lock"])
+        self.assertIn("upper", lower["lock_waiting_on"])
+
+    def test_glob_paths_overlap_conservatively_and_distinct_globs_do_not(self) -> None:
+        from riglock.tasks import paths_overlap
+
+        self.assertTrue(paths_overlap("src/a*.py", "src/*b.py"))
+        self.assertTrue(paths_overlap("src/**/x.py", "src/pkg/x.py"))
+        self.assertFalse(paths_overlap("src/a*.py", "src/c*.py"))
+
+    def test_invalid_path_init_leaves_no_worktree_branch_or_state_and_retry_works(self) -> None:
+        repo = self.make_repo()
+        before = _git(repo, "worktree", "list", "--porcelain")
+        proc = self.run_task(repo, "init", "--task", "bad", "--paths", "../outside")
+        self.assertEqual(self.fail_json(proc)["code"], "INVALID_PATH")
+        self.assertEqual(_git(repo, "worktree", "list", "--porcelain"), before)
+        self.assertEqual(_git(repo, "branch", "--list", "task/bad"), "")
+        self.assertEqual(self.ok(self.run_task(repo, "list"))["tasks"], [])
+        retry = self.ok(self.run_task(repo, "init", "--task", "bad", "--paths", "src/ok.py"))
+        self.assertEqual(retry["state"], "approved")
+        self.assertIn("task/bad", _git(repo, "branch", "--list", "task/bad"))
+
+    def test_explicit_policy_risk_high_cannot_be_downgraded(self) -> None:
+        repo = self.make_repo()
+        policy_dir = repo / ".project"
+        policy_dir.mkdir(exist_ok=True)
+        (policy_dir / "RISK_POLICY.json").write_text(json.dumps({"risk_tier": "high"}), encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "high risk policy")
+        init = self.ok(self.run_task(repo, "init", "--task", "t1", "--author-dispatch-id", "auth1"))
+        self.commit(init["worktree"], "notes.md", "small note\n")
+        gated = self.ok(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "auth1", "--risk", "fast"))
+        self.assertEqual(gated["risk"], "high")
+        self.assertEqual(gated["state"], "gated")
+        self.assertFalse(gated["oracle_direct"])
+        self.assertEqual(self.fail_json(self.run_task(repo, "merge", "--task", "t1"))["code"], "VERIFIER_REQUIRED")
+
     def test_non_python_ledger_and_stats_sum_strike_level(self) -> None:
         repo = self.make_repo(verify_cmd=FAIL_ON_MARKER)
         init = self.ok(self.run_task(repo, "init", "--task", "t1", "--author-dispatch-id", "d1"))
         self.commit(init["worktree"], "notes.md", "non-python change\n")
         self.commit(init["worktree"], "app.txt", "FAIL\n")
-        self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
-        second = self.fail(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
+        self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
+        second = self.fail_json(self.run_task(repo, "gate", "--task", "t1", "--dispatch-id", "d1"))
         ledger_path = Path(second["ledger_path"])
         rows = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines()]
         gate_rows = [r for r in rows if r["event"] == "gate"]
