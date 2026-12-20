@@ -717,6 +717,10 @@ def assemble_prompt_pack(
             continue
         if norm in target_seen:
             continue
+        if _is_refused_prompt_path(norm):
+            # Refused paths are recorded even when they do not exist on disk.
+            skipped_unsafe.add(norm)
+            continue
         # Check if raw is a file/symlink/escape first
         path, reason, label = _check_safe_regular_file(worktree_root, norm)
         if path is not None:

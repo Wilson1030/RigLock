@@ -420,13 +420,48 @@ def render_docs(repo: str | Path, *, out_dir: str | Path | None = None) -> dict[
     return {name: docs[name].encode("utf-8") for name in RENDERED_DOC_NAMES}
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    checker = getattr(os.path, "isjunction", None)
+    if callable(checker):
+        try:
+            return bool(checker(path))
+        except OSError:
+            return False
+    return False
+
+
 def resolve_out_dir(root: Path, out_dir: str | Path | None) -> Path:
+    """Resolve the output directory; the default/relative dir must stay inside the repository."""
     if out_dir is None or str(out_dir).strip() == "":
-        return (root / DEFAULT_OUT_DIR_REL).resolve()
+        candidate = root / DEFAULT_OUT_DIR_REL
+        if _is_symlink_or_junction(candidate):
+            raise RendererError("OUT_DIR_UNSAFE", f"Default output directory is a symlink/junction: {candidate}")
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(root):
+            raise RendererError("OUT_DIR_UNSAFE", f"Default output directory escapes the repository: {resolved}")
+        return resolved
     candidate = Path(out_dir).expanduser()
     if not candidate.is_absolute():
         candidate = root / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(root):
+            raise RendererError("OUT_DIR_UNSAFE", f"Output directory escapes the repository: {resolved}")
+        return resolved
     return candidate.resolve()
+
+
+def _content_matches(expected: bytes, actual: bytes) -> tuple[bool, bool]:
+    """Compare rendered bytes, tolerating only Git Windows CRLF checkout translation.
+
+    Any non-EOL content difference still fails as a byte drift.
+    """
+    if actual == expected:
+        return True, False
+    if b"\r\n" in actual and actual.replace(b"\r\n", b"\n") == expected:
+        return True, True
+    return False, False
 
 
 def render_and_write(repo: str | Path, out_dir: str | Path | None = None) -> dict[str, Any]:
@@ -436,7 +471,10 @@ def render_and_write(repo: str | Path, out_dir: str | Path | None = None) -> dic
         docs = render_docs(root)
     except RendererError as exc:
         return {"status": "fail", "schema": RENDER_SCHEMA, "code": exc.code, "error": str(exc)}
-    target_dir = resolve_out_dir(root, out_dir)
+    try:
+        target_dir = resolve_out_dir(root, out_dir)
+    except RendererError as exc:
+        return {"status": "fail", "schema": RENDER_SCHEMA, "code": exc.code, "error": str(exc)}
     files_meta: dict[str, dict[str, Any]] = {}
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -468,14 +506,14 @@ def render_and_write(repo: str | Path, out_dir: str | Path | None = None) -> dic
 def check_docs(repo: str | Path, out_dir: str | Path | None = None) -> dict[str, Any]:
     """Compare rendered bytes against the docs on disk; any 1-byte difference fails."""
     root = Path(repo).expanduser().resolve()
-    target_dir = resolve_out_dir(root, out_dir)
     try:
+        target_dir = resolve_out_dir(root, out_dir)
         docs = render_docs(root)
     except RendererError as exc:
         return {
             "status": "fail",
             "schema": RENDER_SCHEMA,
-            "out_dir": str(target_dir),
+            "out_dir": str(out_dir or DEFAULT_OUT_DIR_REL),
             "code": exc.code,
             "error": str(exc),
             "files": {},
@@ -508,13 +546,15 @@ def check_docs(repo: str | Path, out_dir: str | Path | None = None) -> dict[str,
             }
             continue
         actual_sha = _sha(actual)
+        matches, eol_normalized = _content_matches(expected, actual)
         files_meta[name] = {
             "expected_sha256": expected_sha,
             "actual_sha256": actual_sha,
             "expected_bytes": len(expected),
             "actual_bytes": len(actual),
+            "eol_normalized": eol_normalized,
         }
-        if actual != expected:
+        if not matches:
             drift.append({
                 "file": name,
                 "reason": "byte_diff",

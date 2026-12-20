@@ -385,6 +385,197 @@ def compile_python_stubs(
     return {"sources": {source_key: source}, "interfaces": parsed, "issues": issues}
 
 
+def _signature_fingerprint(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
+    """Structured AST fingerprint of a function signature (names, kinds, annotations, defaults, return)."""
+    args = func.args
+
+    def _annotation(node: ast.arg) -> str | None:
+        return ast.unparse(node.annotation) if node.annotation is not None else None
+
+    def _default(node: ast.expr | None) -> str | None:
+        return ast.unparse(node) if node is not None else None
+
+    positional = list(args.posonlyargs) + list(args.args)
+    defaults = list(args.defaults)
+    padded: list[ast.expr | None] = [None] * (len(positional) - len(defaults)) + defaults
+    params: list[dict[str, Any]] = []
+    posonly_count = len(args.posonlyargs)
+    for index, arg in enumerate(positional):
+        params.append({
+            "kind": "posonly" if index < posonly_count else "arg",
+            "name": arg.arg,
+            "annotation": _annotation(arg),
+            "default": _default(padded[index]) if padded else None,
+        })
+    if args.vararg is not None:
+        params.append({
+            "kind": "vararg", "name": args.vararg.arg,
+            "annotation": _annotation(args.vararg), "default": None,
+        })
+    for arg, kw_default in zip(args.kwonlyargs, args.kw_defaults):
+        params.append({
+            "kind": "kwonly", "name": arg.arg,
+            "annotation": _annotation(arg), "default": _default(kw_default),
+        })
+    if args.kwarg is not None:
+        params.append({
+            "kind": "kwarg", "name": args.kwarg.arg,
+            "annotation": _annotation(args.kwarg), "default": None,
+        })
+    return {
+        "name": func.name,
+        "is_async": isinstance(func, ast.AsyncFunctionDef),
+        "params": params,
+        "returns": ast.unparse(func.returns) if func.returns is not None else None,
+    }
+
+
+def _describe_signature(fingerprint: Mapping[str, Any]) -> str:
+    """Render a fingerprint back into a readable ``def name(...) -> type`` signature."""
+    rendered: list[str] = []
+    positional = [p for p in fingerprint["params"] if p["kind"] in {"posonly", "arg"}]
+    posonly_count = sum(1 for p in fingerprint["params"] if p["kind"] == "posonly")
+    for index, param in enumerate(positional):
+        text = str(param["name"])
+        if param["annotation"] is not None:
+            text += f": {param['annotation']}"
+        if param["default"] is not None:
+            text += f" = {param['default']}"
+        rendered.append(text)
+        if posonly_count and index == posonly_count - 1:
+            rendered.append("/")
+    for param in fingerprint["params"]:
+        kind = param["kind"]
+        if kind == "vararg":
+            text = "*" + str(param["name"])
+            if param["annotation"] is not None:
+                text += f": {param['annotation']}"
+            rendered.append(text)
+        elif kind == "kwonly":
+            text = str(param["name"])
+            if param["annotation"] is not None:
+                text += f": {param['annotation']}"
+            if param["default"] is not None:
+                text += f" = {param['default']}"
+            rendered.append(text)
+        elif kind == "kwarg":
+            text = "**" + str(param["name"])
+            if param["annotation"] is not None:
+                text += f": {param['annotation']}"
+            rendered.append(text)
+    prefix = "async def" if fingerprint["is_async"] else "def"
+    returns = fingerprint["returns"] if fingerprint["returns"] is not None else "<untyped>"
+    return f"{prefix} {fingerprint['name']}({', '.join(rendered)}) -> {returns}"
+
+
+def _interface_fingerprint(item: Mapping[str, Any]) -> dict[str, Any]:
+    tree = ast.parse(str(item["stub_source"]))
+    node = tree.body[0]
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise ValueError(f"Locked interface {item.get('name')!r} did not parse as a function definition.")
+    return _signature_fingerprint(node)
+
+
+def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Verify actual Python source AST signatures against confirmed snapshot public_interfaces.
+
+    Runs against the implemented worktree: any drift (renamed/moved/added/removed parameters,
+    including optional defaulted parameters, annotation or return type changes, async changes,
+    or missing functions) fails with ``PUBLIC_SIGNATURE_*`` violations.
+    """
+    root = Path(repo).expanduser().resolve()
+    violations: list[dict[str, Any]] = []
+    checked = 0
+    interfaces = snapshot.get("public_interfaces") if isinstance(snapshot, Mapping) else None
+    features = snapshot.get("features") if isinstance(snapshot, Mapping) else None
+    if not isinstance(interfaces, Mapping):
+        interfaces = {}
+    if not isinstance(features, Mapping):
+        features = {}
+
+    for fid in sorted(str(key) for key in interfaces):
+        locked = interfaces.get(fid)
+        if not isinstance(locked, list) or not locked:
+            continue
+        feat = features.get(fid) if isinstance(features.get(fid), Mapping) else {}
+        owned = [str(p) for p in (feat.get("owned_files") or []) if isinstance(p, str)]
+        default_file = next((_norm_rel(p) for p in owned if _norm_rel(p) and str(_norm_rel(p)).endswith(".py")), None)
+        for raw_sig in locked:
+            sig_text = str(raw_sig).strip()
+            if not sig_text:
+                continue
+            try:
+                item = parse_public_interface(sig_text, default_file=default_file)
+            except ValueError as exc:
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_UNPARSEABLE",
+                    f"Locked public interface in feature '{fid}' cannot be parsed: {exc}",
+                    feature=fid,
+                ))
+                continue
+            target = item.get("file")
+            rel = _norm_rel(str(target)) if target else None
+            if rel is None or not rel.endswith(".py"):
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_TARGET_INVALID",
+                    f"Locked public interface '{item['name']}' in feature '{fid}' has no safe Python target file.",
+                    feature=fid,
+                ))
+                continue
+            fpath = root / rel
+            checked += 1
+            if fpath.is_symlink() or not fpath.is_file():
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_TARGET_MISSING",
+                    f"Locked public interface '{item['name']}' target file '{rel}' is missing or a symlink.",
+                    feature=fid,
+                ))
+                continue
+            try:
+                if not fpath.resolve().is_relative_to(root):
+                    violations.append(_violation(
+                        "PUBLIC_SIGNATURE_TARGET_INVALID",
+                        f"Locked public interface target '{rel}' escapes the repository.",
+                        feature=fid,
+                    ))
+                    continue
+                source = fpath.read_text(encoding="utf-8", errors="replace")
+                tree = ast.parse(source, filename=rel)
+            except (OSError, SyntaxError) as exc:
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_PARSE_ERROR",
+                    f"Could not parse '{rel}' for locked interface '{item['name']}': {exc}",
+                    feature=fid,
+                ))
+                continue
+            found: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == item["name"]:
+                    found = node
+                    break
+            if found is None:
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_MISSING",
+                    f"Locked public interface '{item['name']}' is missing from '{rel}'.",
+                    feature=fid,
+                ))
+                continue
+            expected = _interface_fingerprint(item)
+            actual = _signature_fingerprint(found)
+            if actual != expected:
+                violations.append(_violation(
+                    "PUBLIC_SIGNATURE_DRIFT",
+                    f"Public interface '{item['name']}' in '{rel}' drifted from the confirmed snapshot: "
+                    f"locked `{item['signature']}`, found `{_describe_signature(actual)}`.",
+                    feature=fid,
+                ))
+    return {
+        "status": "fail" if violations else "pass",
+        "checked": checked,
+        "violations": violations,
+    }
+
+
 def _top_level_functions(source: str) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
     try:
         tree = ast.parse(source)
@@ -514,6 +705,16 @@ def compile_contract_skeleton(contract: Mapping[str, Any] | None = None, *,
             funcs = _top_level_functions(files[target])
             existing_func = funcs.get(item["name"])
             if existing_func is not None:
+                expected_fp = _interface_fingerprint(item)
+                actual_fp = _signature_fingerprint(existing_func)
+                if actual_fp != expected_fp:
+                    issues.append(_violation(
+                        "SKELETON_SIGNATURE_MISMATCH",
+                        f"Skeleton function '{item['name']}' in '{target}' has signature "
+                        f"`{_describe_signature(actual_fp)}` but the locked public interface is "
+                        f"`{item['signature']}`.",
+                        feature=str(fid),
+                    ))
                 if not _is_not_implemented_stub(existing_func):
                     issues.append(_violation(
                         "SKELETON_NOT_STUB",
@@ -521,11 +722,16 @@ def compile_contract_skeleton(contract: Mapping[str, Any] | None = None, *,
                         "at confirmation time.",
                         feature=str(fid),
                     ))
+                stub_args: list[ast.arg] = (
+                    list(existing_func.args.posonlyargs) + list(existing_func.args.args)
+                    + list(existing_func.args.kwonlyargs)
+                )
+                if existing_func.args.vararg is not None:
+                    stub_args.append(existing_func.args.vararg)
+                if existing_func.args.kwarg is not None:
+                    stub_args.append(existing_func.args.kwarg)
                 if existing_func.returns is None or any(
-                    arg.annotation is None
-                    for arg in (list(existing_func.args.posonlyargs) + list(existing_func.args.args)
-                                + list(existing_func.args.kwonlyargs))
-                    if arg.arg not in {"self", "cls"}
+                    arg.annotation is None for arg in stub_args if arg.arg not in {"self", "cls"}
                 ):
                     issues.append(_violation(
                         "PUBLIC_INTERFACE_UNTYPED",
@@ -557,7 +763,10 @@ def compile_contract_skeleton(contract: Mapping[str, Any] | None = None, *,
         "status": "fail" if issues else "pass",
         "files": compiled,
         "interfaces": interfaces_by_feature,
-        "normalized_interfaces": {fid: [item["signature"] for item in items] for fid, items in normalized.items()},
+        "normalized_interfaces": {
+            fid: [f"{item['file']}:{item['signature']}" for item in items]
+            for fid, items in normalized.items()
+        },
         "issues": issues,
     }
 
@@ -969,6 +1178,7 @@ def run_stub_red_check(
                 ))
                 continue
             env = scrubbed_env(extra={"PED_REPO_ROOT": str(work)})
+            harness_error = False
             try:
                 proc = subprocess.run(
                     argv,
@@ -985,8 +1195,27 @@ def run_stub_red_check(
                 output = (proc.stdout or "") + (proc.stderr or "")
             except subprocess.TimeoutExpired:
                 rc, output = 124, f"command timed out after {timeout}s"
+                harness_error = True
             except OSError as exc:
                 rc, output = 127, f"command execution failed: {exc}"
+                harness_error = True
+            if harness_error or rc in {124, 127}:
+                # Exit 124 (timeout) and 127 (missing executable) are harness/command errors,
+                # never a valid RED baseline for the acceptance command.
+                results[fid] = {
+                    "argv": argv,
+                    "exit_code": rc,
+                    "red": False,
+                    "tail": "\n".join(output.strip().splitlines()[-10:])[-1000:],
+                }
+                violations.append(_violation(
+                    "ACCEPTANCE_COMMAND_ERROR",
+                    f"Acceptance command for feature '{fid}' could not execute cleanly (exit {rc}); "
+                    "exit 124 (timeout) and 127 (missing executable) are command/harness errors, "
+                    "not a valid RED baseline.",
+                    feature=fid,
+                ))
+                continue
             red = rc != 0
             results[fid] = {
                 "argv": argv,

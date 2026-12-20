@@ -177,7 +177,12 @@ def _has_fast_test_cmd(value: object) -> bool:
 
 
 def _has_behavioral_requirements(feat: dict) -> bool:
-    """Return True when a feature declares behavioral requirements requiring fast_test_cmd."""
+    """Return True when a feature declares behavioral requirements requiring fast_test_cmd.
+
+    A feature that declares acceptance artifacts (fast_test_cmd, acceptance test files, or locked
+    public interfaces) is behavioral even when risk_tier is "fast" and "behavioral" is omitted.
+    An explicit "behavioral": false still opts out.
+    """
     if feat.get("behavioral") is False:
         return False
     if feat.get("behavioral") is True:
@@ -188,6 +193,17 @@ def _has_behavioral_requirements(feat: dict) -> bool:
         val = feat.get(key)
         if isinstance(val, list) and any(str(x).strip() for x in val):
             return True
+    if _has_fast_test_cmd(feat.get("fast_test_cmd")):
+        return True
+    for key in ("acceptance_tests", "acceptance_test"):
+        val = feat.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+        if isinstance(val, list) and any(isinstance(x, str) and x.strip() for x in val):
+            return True
+    interfaces = feat.get("public_interfaces")
+    if isinstance(interfaces, list) and any(isinstance(x, str) and x.strip() for x in interfaces):
+        return True
     return False
 
 

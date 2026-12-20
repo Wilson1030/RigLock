@@ -51,7 +51,10 @@ def _resolve_out(root: Path, out_path: str | Path | None) -> Path:
 
 def verify_snapshot_file(path: str | Path) -> dict[str, Any]:
     """Load and integrity-check an existing confirmation snapshot JSON."""
-    target = Path(path).expanduser().resolve()
+    raw_target = Path(path).expanduser()
+    if raw_target.is_symlink():
+        return {"status": "fail", "code": "SNAPSHOT_PATH_UNSAFE", "error": f"Snapshot path is a symlink: {raw_target}"}
+    target = raw_target.resolve()
     if not target.is_file():
         return {"status": "fail", "code": "SNAPSHOT_MISSING", "error": f"Snapshot not found: {target}"}
     try:

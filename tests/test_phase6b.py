@@ -16,6 +16,7 @@ from pathlib import Path
 from riglock import cli
 from riglock.harnesses import git_gate
 from riglock.tasks import TaskManager, renderer, snapshot, spec_compiler
+from riglock.tasks.state import TaskError
 from riglock.tasks.prompt import (
     PER_FEATURE_DELTA_MARKER,
     assemble_prompt_pack,
@@ -243,7 +244,7 @@ class TestItem5ContractAndSpecCompiler(unittest.TestCase):
             self.assertEqual(contract["skeleton_defaults_hash"], _sha(_canonical(contract["skeleton_defaults"])))
             self.assertEqual(
                 contract["features"]["add"]["public_interfaces"],
-                ["def add(a: int, b: int) -> int"],
+                ["app.py:def add(a: int, b: int) -> int"],
             )
             self.assertEqual(contract["features"]["mul"]["prerequisites"], ["add"])
 
@@ -425,6 +426,137 @@ class TestItem5ContractAndSpecCompiler(unittest.TestCase):
             res = spec_compiler.validate_closed_loop_contract(repo)
             self.assertEqual(res["status"], "fail")
             self.assertIn("SKELETON_SYNTAX_ERROR", {v["rule_id"] for v in res["violations"]})
+
+    def test_contract_rejects_skeleton_stub_signature_mismatch(self) -> None:
+        mismatched = 'def add(x: str, y: str, z: int = 0) -> str:\n    raise NotImplementedError("add")\n'
+
+        def mutate(fmap: dict) -> dict:
+            fmap["skeleton_defaults"] = {"app.py": mismatched}
+            fmap["skeleton_defaults_hash"] = _sha(_canonical(fmap["skeleton_defaults"]))
+            return fmap
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td), fmap_mutator=mutate)
+            res = spec_compiler.validate_closed_loop_contract(repo)
+            self.assertEqual(res["status"], "fail")
+            self.assertIn("SKELETON_SIGNATURE_MISMATCH", {v["rule_id"] for v in res["violations"]})
+
+    def test_contract_rejects_untyped_vararg_kwarg_in_skeleton(self) -> None:
+        vararg_stub = 'def add(*args, **kwargs) -> int:\n    raise NotImplementedError("add")\n'
+
+        def mutate(fmap: dict) -> dict:
+            fmap["skeleton_defaults"] = {"app.py": vararg_stub}
+            fmap["skeleton_defaults_hash"] = _sha(_canonical(fmap["skeleton_defaults"]))
+            return fmap
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td), fmap_mutator=mutate)
+            res = spec_compiler.validate_closed_loop_contract(repo)
+            rules = {v["rule_id"] for v in res["violations"]}
+            self.assertEqual(res["status"], "fail")
+            self.assertIn("SKELETON_SIGNATURE_MISMATCH", rules)
+            self.assertIn("PUBLIC_INTERFACE_UNTYPED", rules)
+
+    def test_red_check_rejects_missing_executable_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(
+                Path(td),
+                fast_test_cmd=["__riglock_nonexistent_test_runner_xyz__", "tests/test_app.py"],
+                acceptance_tests=["tests/test_app.py"],
+            )
+            res = snapshot.build_confirmation_snapshot(repo, timeout=30.0)
+            self.assertEqual(res["status"], "fail")
+            rules = {v["rule_id"] for v in res["violations"]}
+            self.assertIn("ACCEPTANCE_COMMAND_ERROR", rules)
+            self.assertNotIn("ACCEPTANCE_NOT_RED", rules)
+            self.assertFalse((repo / ".project" / "SNAPSHOT.json").exists())
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(
+                Path(td),
+                fast_test_cmd=["{PYTHON}", "-B", "-c", "import time; time.sleep(10)"],
+                acceptance_tests=["tests/test_app.py"],
+            )
+            res = snapshot.build_confirmation_snapshot(repo, timeout=0.5)
+            self.assertEqual(res["status"], "fail")
+            rules = {v["rule_id"] for v in res["violations"]}
+            self.assertIn("ACCEPTANCE_COMMAND_ERROR", rules)
+            self.assertNotIn("ACCEPTANCE_NOT_RED", rules)
+
+    def test_assertion_density_rejects_constant_tautology_variants(self) -> None:
+        tautologies = (
+            "assert 1 == 1",
+            "assert not False",
+            "self.assertTrue(1 == 1)",
+            "self.assertTrue(2 + 2 == 4)",
+            "self.assertIsNone(None)",
+            "self.assertNotEqual(1, 2)",
+        )
+        for index, snippet in enumerate(tautologies):
+            with self.subTest(snippet=snippet):
+                with tempfile.TemporaryDirectory() as td:
+                    repo = _prepared_repo(
+                        Path(td) / f"taut_{index}",
+                        test_mutator=lambda src, s=snippet: src.replace(
+                            "        self.assertEqual(app.add(1, 2), 3)",
+                            f"        {s}",
+                        ),
+                    )
+                    report = spec_compiler.check_assertion_density(
+                        repo, "add", {"acceptance_tests": ["tests/test_app.py"]}
+                    )
+                    self.assertEqual(report["status"], "fail", report)
+                    self.assertEqual(report["cases"]["happy"]["nontrivial_assertions"], 0)
+                    self.assertIn(
+                        "ASSERTION_DENSITY_TRIVIAL_ONLY", [i["rule_id"] for i in report["issues"]]
+                    )
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(
+                Path(td) / "real",
+                test_mutator=lambda src: src.replace(
+                    "        self.assertEqual(app.add(1, 2), 3)",
+                    "        self.assertNotEqual(app.add(1, 2), 0)",
+                ),
+            )
+            report = spec_compiler.check_assertion_density(
+                repo, "add", {"acceptance_tests": ["tests/test_app.py"]}
+            )
+            self.assertEqual(report["status"], "pass", report["issues"])
+            self.assertGreaterEqual(report["cases"]["happy"]["nontrivial_assertions"], 1)
+
+    def test_fast_feature_without_behavioral_flag_still_enforces_density_and_red(self) -> None:
+        def drop_behavioral(fmap: dict) -> dict:
+            fmap["features"]["add"].pop("behavioral", None)
+            return fmap
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td), fmap_mutator=drop_behavioral)
+            res = spec_compiler.validate_closed_loop_contract(repo)
+            self.assertEqual(res["status"], "pass", res["violations"])
+            self.assertTrue(res["contract"]["features"]["add"]["behavioral"])
+            self.assertIn("add", res["density"])
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(
+                Path(td),
+                fmap_mutator=drop_behavioral,
+                test_mutator=lambda src: src.replace("def test_add_edge", "def test_add_other"),
+            )
+            res = spec_compiler.validate_closed_loop_contract(repo)
+            self.assertEqual(res["status"], "fail")
+            self.assertIn("ASSERTION_DENSITY_MISSING_CASE", {v["rule_id"] for v in res["violations"]})
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(
+                Path(td),
+                fmap_mutator=drop_behavioral,
+                fast_test_cmd=["{PYTHON}", "-B", "-c", "print('already green')"],
+                acceptance_tests=["tests/test_app.py"],
+            )
+            res = snapshot.build_confirmation_snapshot(repo, timeout=30.0)
+            self.assertEqual(res["status"], "fail")
+            self.assertIn("ACCEPTANCE_NOT_RED", {v["rule_id"] for v in res["violations"]})
 
     def test_fast_test_cmd_argv_array_and_no_shell_true(self) -> None:
         argv = spec_compiler.parse_fast_test_cmd(["{PYTHON}", "-B", "tests/test_app.py"])
@@ -643,6 +775,134 @@ class TestItem6Renderer(unittest.TestCase):
                 git_gate.WORKTREE_ROOT = old_attr
 
 
+    def test_gate_fails_on_post_confirm_optional_param_signature_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _prepared_repo(tmp, implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "confirm contract")
+
+            old_attr = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-opt", paths=["app.py"], author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                (wt / "app.py").write_text(
+                    "def add(a: int, b: int, extra: int = 0) -> int:\n    return a + b + extra\n",
+                    encoding="utf-8",
+                )
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "add optional defaulted param")
+
+                res = mgr.gate("t-opt", dispatch_id="d1")
+                self.assertEqual(res["status"], "fail")
+                state = mgr.load("t-opt")
+                checks = {c["name"]: c["exit_code"] for c in state["checks"]}
+                self.assertNotEqual(checks.get("public_signature_lock", 0), 0, checks)
+                self.assertTrue(state.get("snapshot_integrity_passed"))
+                self.assertTrue(state.get("rendered_docs_passed"))
+                self.assertFalse(state.get("public_signatures_passed"))
+                self.assertIn("add", " ".join(c["tail"] for c in state["checks"] if c["name"] == "public_signature_lock"))
+
+                # Exact locked signature passes again (strike_1 allows the same author dispatch).
+                (wt / "app.py").write_text(APP_IMPL, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "restore exact signature")
+                res2 = mgr.gate("t-opt", dispatch_id="d1")
+                self.assertNotEqual(res2.get("status"), "fail", res2)
+                self.assertEqual(res2.get("state"), "ready_to_merge")
+            finally:
+                git_gate.WORKTREE_ROOT = old_attr
+
+    def test_merge_refuses_public_signature_drift_after_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _prepared_repo(tmp, implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "confirm contract")
+            main_before = _git(repo, "rev-parse", "HEAD")
+
+            old_attr = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-merge", paths=["app.py"], author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                (wt / "app.py").write_text(
+                    "def add(a: int, b: int) -> int:\n    return a + b  # benign\n",
+                    encoding="utf-8",
+                )
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "exact signature")
+                gated = mgr.gate("t-merge", dispatch_id="d1")
+                self.assertNotEqual(gated.get("status"), "fail", gated)
+                self.assertEqual(gated.get("state"), "ready_to_merge")
+
+                # Simulate a state-file bypass: drift the signature, then keep ready_to_merge with new head_sha.
+                (wt / "app.py").write_text(
+                    "def add(a: int, b: int, extra: int = 0) -> int:\n    return a + b + extra\n",
+                    encoding="utf-8",
+                )
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "signature drift after gate")
+                state = mgr.load("t-merge")
+                state["head_sha"] = _git(wt, "rev-parse", "HEAD")
+                state["main_sha"] = main_before
+                mgr.save(state)
+
+                with self.assertRaises(TaskError) as ctx:
+                    mgr.merge("t-merge")
+                self.assertEqual(ctx.exception.code, "SNAPSHOT_LOCK_VIOLATION")
+                self.assertEqual(_git(repo, "rev-parse", "HEAD"), main_before)
+            finally:
+                git_gate.WORKTREE_ROOT = old_attr
+
+    def test_renderer_and_gate_tolerate_crlf_checkout_but_detect_content_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _prepared_repo(tmp, implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "confirm contract")
+
+            old_attr = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-crlf", paths=["app.py"], author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                # Simulate a Windows core.autocrlf=true checkout: every contract doc/map is CRLF.
+                for rel in (*renderer.RENDERED_DOC_NAMES, "FEATURE_MAP.json"):
+                    target = wt / ".project" / rel
+                    target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+                self.assertEqual(renderer.check_docs(wt)["status"], "pass")
+
+                doc = wt / ".project" / "PROJECT.md"
+                crlf_original = doc.read_bytes()
+                self.assertIn(b"\r\n", crlf_original)
+                doc.write_bytes(bytes([crlf_original[0] ^ 0x01]) + crlf_original[1:])
+                self.assertEqual(renderer.check_docs(wt)["status"], "fail")
+                doc.write_bytes(crlf_original)
+                self.assertEqual(renderer.check_docs(wt)["status"], "pass")
+
+                _git(wt, "add", ".project")
+                _git(wt, "commit", "-m", "crlf checkout of contract docs")
+                gated = mgr.gate("t-crlf", dispatch_id="d1")
+                self.assertNotEqual(gated.get("status"), "fail", gated)
+                self.assertEqual(gated.get("state"), "ready_to_merge")
+                state = mgr.load("t-crlf")
+                self.assertTrue(state.get("rendered_docs_passed"))
+                self.assertNotIn("snapshot_contract_lock", [c["name"] for c in state.get("checks", [])])
+            finally:
+                git_gate.WORKTREE_ROOT = old_attr
+
+
 class TestItem7Prompt(unittest.TestCase):
     def test_prompt_refuses_rendered_docs_prd_and_skill_prose(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -655,6 +915,17 @@ class TestItem7Prompt(unittest.TestCase):
                 self.assertNotIn(sentinel, text, f"Refused path content leaked: {rel}")
                 self.assertIn(rel, pack["skipped_unsafe_paths"], f"{rel} not recorded as refused")
             self.assertIn("app.py", text)
+
+    def test_prompt_records_missing_refused_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td))
+            state = _snapshot_state(
+                repo, paths=["app.py", "nonexistent/PRD.md", "missing/CLAUDE.md"]
+            )
+            pack = assemble_prompt_pack(state, goal="Refactor add", max_tokens=4000)
+            self.assertIn("nonexistent/PRD.md", pack["skipped_unsafe_paths"])
+            self.assertIn("missing/CLAUDE.md", pack["skipped_unsafe_paths"])
+            self.assertIn("app.py", pack["prompt"])
 
     def test_prompt_immutable_prefix_byte_identical_across_features(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -775,7 +1046,7 @@ class TestItem8SnapshotConfirm(unittest.TestCase):
             )
             expected_test_sha = hashlib.sha256((repo / "tests" / "test_app.py").read_bytes()).hexdigest()
             self.assertEqual(snap["acceptance"]["add"]["files"], {"tests/test_app.py": expected_test_sha})
-            self.assertEqual(snap["public_interfaces"], {"add": ["def add(a: int, b: int) -> int"]})
+            self.assertEqual(snap["public_interfaces"], {"add": ["app.py:def add(a: int, b: int) -> int"]})
             self.assertEqual(snap["skeleton_defaults"], {"app.py": APP_STUB})
             self.assertEqual(snap["skeleton_defaults_hash"], _sha(_canonical({"app.py": APP_STUB})))
             for name in renderer.RENDERED_DOC_NAMES:
