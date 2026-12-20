@@ -70,7 +70,7 @@ def _now() -> str:
 _SAFE_ENV_KEYS = frozenset({
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
     "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "PYTHONPATH",
-    "PYTHONUTF8", "PYTHONIOENCODING", "VIRTUAL_ENV", "NODE_PATH",
+    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "NODE_PATH",
     "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
     "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE", "TERM", "COLORTERM", "USER", "USERNAME",
@@ -226,6 +226,14 @@ def _pid_alive(pid: Any) -> bool:
 
 
 def _default_pid() -> int:
+    raw = (os.environ.get("RIGLOCK_PARENT_PID") or "").strip()
+    if raw:
+        try:
+            parent_pid = int(raw)
+            if parent_pid > 0:
+                return parent_pid
+        except ValueError:
+            pass
     ppid = os.getppid()
     return ppid if ppid > 0 else os.getpid()
 
@@ -806,8 +814,8 @@ class TaskManager:
                 history = []
             history.append(fingerprint)
             state["failure_fingerprints"] = history
+            state["same_error_loop"] = same_error_loop
             if same_error_loop:
-                state["same_error_loop"] = True
                 level = 2
                 state["strike_level"] = 2
                 state["state"] = "strike_2"

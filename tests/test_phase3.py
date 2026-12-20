@@ -50,6 +50,7 @@ class Phase3UnitTests(unittest.TestCase):
             "LC_ALL": "C.UTF-8",
             "PYTHONPATH": "/repo",
             "PYTHONUTF8": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_AUTHOR_NAME": "Tester",
             "GIT_ASKPASS": "/evil/askpass",
             "OPENAI_API_KEY": "sk-secret",
@@ -68,7 +69,7 @@ class Phase3UnitTests(unittest.TestCase):
         }
         cleaned = scrubbed_env(base=fake)
         for keep in ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "LANG", "LC_ALL",
-                     "PYTHONPATH", "PYTHONUTF8", "GIT_AUTHOR_NAME"):
+                     "PYTHONPATH", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "GIT_AUTHOR_NAME"):
             self.assertEqual(cleaned.get(keep), fake[keep])
         for drop in ("GIT_ASKPASS", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
                      "DEEPSEEK_API_KEY", "XAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_REGION",
@@ -338,6 +339,24 @@ class Phase3IntegrationTests(unittest.TestCase):
         self.assertEqual(stats["guardrails"]["prompt_events"], 1)
         self.assertGreater(stats["guardrails"]["prompt_bytes"], 0)
 
+        # A non-loop failure escalating to strike_3 (halted) clears same_error_loop.
+        self.commit(
+            init["worktree"],
+            ".project/VERIFY_COMMANDS.json",
+            json.dumps({"commands": [{"name": "check", "cmd": '{PYTHON} -c "import sys; print(\'ValueError: different\'); sys.exit(1)"'}]}),
+        )
+        # Update policy on main so _load_policy picks up the new error.
+        (repo / ".project" / "VERIFY_COMMANDS.json").write_text(
+            json.dumps({"commands": [{"name": "check", "cmd": '{PYTHON} -c "import sys; print(\'ValueError: different\'); sys.exit(1)"'}]}),
+            encoding="utf-8",
+        )
+        _git(repo, "add", ".project/VERIFY_COMMANDS.json")
+        _git(repo, "commit", "-m", "change verify error")
+        third = json.loads(self.run_cli(repo, "gate", "--task", "t1", "--dispatch-id", "d2").stdout)
+        self.assertEqual(third["state"], "halted")
+        self.assertEqual(third["strike_level"], 3)
+        self.assertFalse(third["same_error_loop"])
+
     def test_prompt_slicer_1hop_skeletons_tests_budget_and_safety(self) -> None:
         repo = self.make_repo("slice-repo")
         mgr = TaskManager(repo, state_root=self.state_root, hmac_key_file=self.key_file)
@@ -439,6 +458,53 @@ class Phase3IntegrationTests(unittest.TestCase):
         missing_proc = run_node("status", "--task", "does-not-exist")
         self.assertNotEqual(missing_proc.returncode, 0)
         self.assertEqual(json.loads(missing_proc.stdout)["code"], "TASK_NOT_FOUND")
+
+    def test_node_cli_full_lifecycle_without_pid_has_no_stale_lock(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("node not installed")
+        bin_js = PROJECT_ROOT / "bin" / "riglock.js"
+        if not (PROJECT_ROOT / "dist" / "index.js").is_file():
+            self.skipTest("dist/index.js not built")
+        repo = self.make_repo("node-lifecycle-repo", providers=["openai", "anthropic"])
+        verifier_wt = self.base / "verifier-wt"
+        verifier_wt.mkdir(exist_ok=True)
+
+        def run_node(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["node", str(bin_js), "task", *args],
+                cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=self.env, check=False,
+            )
+
+        init_proc = run_node(
+            "init", "--task", "lc1", "--risk", "high",
+            "--provider", "openai", "--author-dispatch-id", "auth1",
+        )
+        self.assertEqual(init_proc.returncode, 0, init_proc.stderr or init_proc.stdout)
+        init = json.loads(init_proc.stdout)
+        self.assertEqual(init["state"], "approved")
+        self.assertEqual(init["lock"]["pid"], os.getpid())
+
+        self.commit(init["worktree"], "app.txt", "node lifecycle update\n")
+
+        gate_proc = run_node("gate", "--task", "lc1", "--dispatch-id", "auth1")
+        self.assertEqual(gate_proc.returncode, 0, f"stdout={gate_proc.stdout}\nstderr={gate_proc.stderr}")
+        gated = json.loads(gate_proc.stdout)
+        self.assertEqual(gated["state"], "gated")
+
+        verify_proc = run_node(
+            "verify", "--task", "lc1",
+            "--verifier-dispatch-id", "ver1",
+            "--verifier-provider", "anthropic",
+            "--verifier-worktree", str(verifier_wt),
+            "--verdict", "PASS",
+        )
+        self.assertEqual(verify_proc.returncode, 0, f"stdout={verify_proc.stdout}\nstderr={verify_proc.stderr}")
+        self.assertEqual(json.loads(verify_proc.stdout)["state"], "ready_to_merge")
+
+        merge_proc = run_node("merge", "--task", "lc1")
+        self.assertEqual(merge_proc.returncode, 0, f"stdout={merge_proc.stdout}\nstderr={merge_proc.stderr}")
+        self.assertEqual(json.loads(merge_proc.stdout)["state"], "merged")
 
 
 if __name__ == "__main__":
