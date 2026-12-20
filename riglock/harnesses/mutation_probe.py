@@ -94,6 +94,7 @@ def _run_cmd(
     timeout: int = 60,
     shell: bool = False,
     truncate: bool = True,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str, bool]:
     """Run a command and return (exit_code, combined_output, timed_out)."""
     try:
@@ -106,6 +107,7 @@ def _run_cmd(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
         combined = (proc.stdout + "\n" + proc.stderr).strip()
         if truncate:
@@ -403,6 +405,7 @@ def run_mutation_probe(
     max_mutants: int = 8,
     timeout: int = 60,
     fixtures: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run diff-scoped mutation probe in an isolated temporary copy of repo."""
     t0 = time.monotonic()
@@ -450,7 +453,7 @@ def run_mutation_probe(
             return _early_report("SYMLINK_ESCAPE_BLOCKED", t0, error=str(exc))
 
         # 1. Baseline sanity check on unmutated isolated copy.
-        base_rc, base_out, base_timed_out = _run_cmd(formatted_cmd, cwd=ws, timeout=timeout, shell=True)
+        base_rc, base_out, base_timed_out = _run_cmd(formatted_cmd, cwd=ws, timeout=timeout, shell=True, env=env)
         if base_timed_out:
             return _early_report("INCONCLUSIVE", t0, baseline_exit_code=base_rc, baseline_output=base_out, timeouts=1, inconclusive=1)
         if base_rc != 0:
@@ -481,7 +484,7 @@ def run_mutation_probe(
             try:
                 ws_file.write_text(mutated_src, encoding="utf-8")
                 rc, out_txt, timed_out = _run_cmd(
-                    formatted_cmd, cwd=ws, timeout=timeout, shell=True
+                    formatted_cmd, cwd=ws, timeout=timeout, shell=True, env=env
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 rc, out_txt, timed_out = 1, str(exc), False

@@ -203,6 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
     ti.add_argument("--path", action="append", default=[])
     ti.add_argument("--provider", "--author-provider", dest="provider", default=None)
     ti.add_argument("--author-dispatch-id", "--dispatch-id", dest="author_dispatch_id", default=None)
+    ti.add_argument("--feature", default="", help="Feature ID in .project/FEATURE_MAP.json")
     ti.add_argument("--pid", type=int, default=None)
     ti.add_argument("--offline", action="store_true", help="Explicitly disable pushes locally; origin is untouched on normal paths")
 
@@ -235,6 +236,13 @@ def build_parser() -> argparse.ArgumentParser:
             tp.add_argument("--timeout", type=float, default=120.0)
 
     task_common("abort")
+
+    tp_prompt = task_common("prompt", task_required=False)
+    tp_prompt.add_argument("task_id_pos", nargs="?", default="", metavar="task_id",
+                           help="Task ID (positional alternative to --task)")
+    tp_prompt.add_argument("--goal", default="", help="Task goal included in Part 1")
+    tp_prompt.add_argument("--max-tokens", type=int, default=8000, help="Hard estimated token budget (default: 8000)")
+    tp_prompt.add_argument("--json", action="store_true", help="Emit JSON payload instead of Markdown text")
     return parser
 
 
@@ -256,7 +264,8 @@ def _run_task_command(args: argparse.Namespace) -> int:
         if cmd == "init":
             out = manager.init(
                 args.task, risk=args.risk, paths=[*args.paths, *args.path],
-                provider=args.provider, author_dispatch_id=args.author_dispatch_id, offline=args.offline,
+                provider=args.provider, author_dispatch_id=args.author_dispatch_id,
+                feature=args.feature, offline=args.offline,
             )
         elif cmd in ("status", "doctor"):
             out = manager.status(args.task or None)
@@ -273,6 +282,21 @@ def _run_task_command(args: argparse.Namespace) -> int:
                 )
         elif cmd == "abort":
             out = manager.abort(args.task)
+        elif cmd == "prompt":
+            from riglock.tasks.prompt import build_task_prompt
+
+            task_id = (args.task or args.task_id_pos or "").strip()
+            if not task_id:
+                print(json.dumps({"status": "fail", "code": "MISSING_TASK_ID",
+                                  "error": "Provide <task_id> or --task <task_id>."},
+                                 indent=2, ensure_ascii=False))
+                return 2
+            out = build_task_prompt(manager, task_id, goal=args.goal, max_tokens=args.max_tokens)
+            if args.json:
+                print(json.dumps(out, indent=2, ensure_ascii=False))
+            else:
+                sys.stdout.write(out["prompt"])
+            return 0
         elif cmd == "verify":
             out = manager.verify(
                 args.task, verifier_dispatch_id=args.verifier_dispatch_id or "",

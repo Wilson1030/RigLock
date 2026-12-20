@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,10 +67,117 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_SAFE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+    "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "PYTHONPATH",
+    "PYTHONUTF8", "PYTHONIOENCODING", "VIRTUAL_ENV", "NODE_PATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "TERM", "COLORTERM", "USER", "USERNAME",
+    "LOGNAME", "SHELL", "PWD", "SHLVL",
+})
+_SAFE_ENV_PREFIXES = ("LC_", "GIT_")
+_SECRET_ENV_SUFFIXES = (
+    "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD",
+    "_CREDENTIAL", "_CREDENTIALS",
+)
+_SECRET_ENV_PREFIXES = (
+    "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "DEEPSEEK_", "XAI_", "GROK_",
+    "AZURE_OPENAI_", "GOOGLE_API_", "RIGLOCK_HMAC_", "HF_TOKEN",
+    "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "GIT_ASKPASS",
+    "GIT_CONFIG_VALUE_", "GIT_HTTP_EXTRAHEADER",
+)
+
+_FP_ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+_FP_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b")
+_FP_DUR_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|min|mins)\b", re.IGNORECASE)
+_FP_WIN_TMP_RE = re.compile(r"[A-Za-z]:\\[^\s\"']*\\(?:Temp|tmp)\\[^\s\"']*", re.IGNORECASE)
+_FP_POSIX_TMP_RE = re.compile(r"(?:/private)?(?:/tmp|/var/folders)/[^\s\"']*")
+_FP_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
+_FP_ERROR_HINT_RE = re.compile(
+    r"(?:FAIL|ERROR|Error|Exception|Assertion|Assert|Traceback|SyntaxError|TypeError|ValueError|ModuleNotFoundError|ImportError|KeyError|AttributeError|exit[= ]+[1-9])"
+)
+
+
+def _is_secret_env_name(name: str) -> bool:
+    upper = name.upper()
+    if upper in {"GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN"}:
+        return True
+    if any(upper.startswith(prefix) for prefix in _SECRET_ENV_PREFIXES):
+        return True
+    if any(upper.endswith(suffix) for suffix in _SECRET_ENV_SUFFIXES):
+        return True
+    return False
+
+
+def scrubbed_env(
+    allow_env: Sequence[str] = (),
+    *,
+    extra: Mapping[str, str] | None = None,
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a clean-room environment dict with only safe OS/runtime/git vars plus allow_env."""
+    source = os.environ if base is None else base
+    allow_upper = {str(k).strip().upper() for k in allow_env if str(k).strip()}
+    cleaned: dict[str, str] = {}
+    for key, value in source.items():
+        if value is None:
+            continue
+        upper = key.upper()
+        if upper in allow_upper:
+            cleaned[key] = str(value)
+            continue
+        if _is_secret_env_name(upper):
+            continue
+        if upper in _SAFE_ENV_KEYS or any(upper.startswith(p) for p in _SAFE_ENV_PREFIXES):
+            cleaned[key] = str(value)
+    if extra:
+        for key, value in extra.items():
+            cleaned[key] = str(value)
+    return cleaned
+
+
+def _normalize_failure_text(text: str) -> str:
+    value = text.replace("\r\n", "\n").replace("\r", "\n")
+    value = _FP_ISO_TS_RE.sub("<TS>", value)
+    value = _FP_TIME_RE.sub("<TIME>", value)
+    value = _FP_DUR_RE.sub("<DUR>", value)
+    value = _FP_WIN_TMP_RE.sub("<TMP>", value)
+    value = _FP_POSIX_TMP_RE.sub("<TMP>", value)
+    value = _FP_ADDR_RE.sub("<ADDR>", value)
+    value = re.sub(r"[ \t]+", " ", value).strip()
+    return value
+
+
+def compute_failure_fingerprint(
+    checks: Sequence[Mapping[str, Any]],
+    *,
+    mutation: str = "",
+    mutation_reason: str = "",
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint for a failed gate run."""
+    parts: list[str] = []
+    failing = [c for c in checks if int(c.get("exit_code", 0) or 0) != 0]
+    target_checks = failing if failing else list(checks)
+    for chk in target_checks:
+        name = _normalize_failure_text(str(chk.get("name", "check")))
+        rc = int(chk.get("exit_code", 0) or 0)
+        tail = str(chk.get("tail", "") or "")
+        lines = [line.strip() for line in tail.splitlines() if line.strip()]
+        error_lines = [line for line in lines if _FP_ERROR_HINT_RE.search(line)]
+        picked = error_lines[-10:] if error_lines else lines[-5:]
+        norm_lines = [_normalize_failure_text(line) for line in picked]
+        parts.append(f"check={name}|rc={rc}|lines=" + "\n".join(norm_lines))
+    if str(mutation).upper() == "FAIL":
+        parts.append("mutation=FAIL|" + _normalize_failure_text(str(mutation_reason or "")))
+    payload = "\n---\n".join(parts) if parts else "unknown-failure"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False,
+        encoding="utf-8", errors="replace", check=False, env=scrubbed_env(),
     )
     if check and proc.returncode != 0:
         raise TaskError("GIT_FAILED", f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
@@ -271,8 +381,12 @@ class TaskManager:
         record.setdefault("event", "gate")
         record.setdefault("state", state.get("state", ""))
         for field in ("risk", "strike_level", "role", "provider", "author_dispatch_id",
-                      "verifier_dispatch_id", "hmac_verified", "mutation", "mutation_reason"):
-            record.setdefault(field, state.get(field, ledger.DEFAULT_FIELDS[field]))
+                      "verifier_dispatch_id", "hmac_verified", "mutation", "mutation_reason",
+                      "failure_fingerprint", "same_error_loop"):
+            if field == "failure_fingerprint":
+                record.setdefault(field, state.get("last_failure_fingerprint", ledger.DEFAULT_FIELDS[field]))
+            else:
+                record.setdefault(field, state.get(field, ledger.DEFAULT_FIELDS[field]))
         return ledger.append_ledger_record(
             self.repo, state["task_id"], record, root=self.root, key_file=self.key_file
         )
@@ -519,7 +633,7 @@ class TaskManager:
     def init(
         self, task_id: str, *, risk: str | None = None, paths: list[str] | None = None,
         provider: str | None = None, author_dispatch_id: str | None = None,
-        offline: bool = False,
+        feature: str = "", offline: bool = False,
     ) -> dict[str, Any]:
         task_id = dispatch.validate_task_id(task_id)
         if not _git(self.repo, "rev-parse", "--git-dir", check=False).returncode == 0:
@@ -535,12 +649,12 @@ class TaskManager:
         with self._guard():
             return self._init_locked(
                 task_id, risk=risk, clean_paths=clean_paths, provider=provider,
-                author_dispatch_id=author_dispatch_id, offline=offline,
+                author_dispatch_id=author_dispatch_id, feature=str(feature or "").strip(), offline=offline,
             )
 
     def _init_locked(
         self, task_id: str, *, risk: str | None, clean_paths: list[str],
-        provider: str | None, author_dispatch_id: str | None, offline: bool,
+        provider: str | None, author_dispatch_id: str | None, feature: str, offline: bool,
     ) -> dict[str, Any]:
         if self._state_path(task_id).exists():
             raise TaskError("TASK_EXISTS", f"Task {task_id} already exists; abort it before re-initializing.")
@@ -573,6 +687,9 @@ class TaskManager:
                 "oracle_direct": False, "paths": clean_paths, "lock": None,
                 "lock_waiting_on": [], "gate_attempts": 0, "prev_dispatch_ids": [],
                 "providers": providers, "checks": [], "head_sha": "", "main_sha": "",
+                "feature": feature,
+                "last_failure_fingerprint": "", "failure_fingerprints": [],
+                "same_error_loop": False,
                 "offline": bool(offline), "created_at": _now(), "updated_at": _now(),
             }
             if not self._acquire_lock(state):
@@ -600,8 +717,9 @@ class TaskManager:
         if not hook.is_absolute():
             hook = self.repo / hook
         hook.parent.mkdir(parents=True, exist_ok=True)
-        hook.write_text("#!/bin/sh\n# RigLock task offline lock: push disabled.\necho 'push disabled' >&2\nexit 1\n",
-                        encoding="utf-8")
+        hook.write_bytes(
+            b"#!/bin/sh\n# RigLock task offline lock: push disabled.\necho 'push disabled' >&2\nexit 1\n"
+        )
         try:
             hook.chmod(0o755)
         except OSError:
@@ -612,6 +730,7 @@ class TaskManager:
         risk: str | None = None, timeout: float = 120.0,
         verifier_dispatch_id: str = "", verifier_provider: str = "",
         verifier_worktree: str = "", verdict: str = "PASS",
+        allow_env: Sequence[str] = (),
     ) -> dict[str, Any]:
         state = self.load(task_id)
         current_state = state.get("state")
@@ -665,11 +784,12 @@ class TaskManager:
         state["gate_attempts"] = int(state.get("gate_attempts", 0)) + 1
         attempt = state["gate_attempts"]
 
-        ok, checks, log_path = self._run_checks(worktree, commands, timeout, attempt)
+        ok, checks, log_path = self._run_checks(worktree, commands, timeout, attempt, allow_env=allow_env)
         mutation, mutation_reason = ("SKIP", "gate checks failed")
         if ok:
             mutation, mutation_reason = self._run_mutation(
-                worktree, decision.get("changed_files", []), computed_risk, policy, commands, main_sha, timeout
+                worktree, decision.get("changed_files", []), computed_risk, policy, commands, main_sha, timeout,
+                allow_env=allow_env,
             )
             if mutation == "FAIL":
                 ok = False
@@ -677,33 +797,56 @@ class TaskManager:
         state["mutation"], state["mutation_reason"] = mutation, mutation_reason
 
         if not ok:
-            level = min(3, int(state.get("strike_level", 0)) + 1)
-            state["strike_level"] = level
-            if level == 1:
-                state["state"] = "strike_1"
-            elif level == 2:
+            fingerprint = compute_failure_fingerprint(checks, mutation=mutation, mutation_reason=mutation_reason)
+            prev_fingerprint = str(state.get("last_failure_fingerprint") or "")
+            same_error_loop = bool(current_state == "strike_1" and prev_fingerprint and fingerprint == prev_fingerprint)
+            state["last_failure_fingerprint"] = fingerprint
+            history = state.get("failure_fingerprints")
+            if not isinstance(history, list):
+                history = []
+            history.append(fingerprint)
+            state["failure_fingerprints"] = history
+            if same_error_loop:
+                state["same_error_loop"] = True
+                level = 2
+                state["strike_level"] = 2
                 state["state"] = "strike_2"
                 state["role"] = "TIER_AUDIT"
                 state["provider"] = self._role_provider(providers, "TIER_AUDIT", provider)
             else:
-                state["state"] = "halted"
-                state["role"] = "TIER_AUDIT"
-                self._release_lock(state)
+                level = min(3, int(state.get("strike_level", 0)) + 1)
+                state["strike_level"] = level
+                if level == 1:
+                    state["state"] = "strike_1"
+                elif level == 2:
+                    state["state"] = "strike_2"
+                    state["role"] = "TIER_AUDIT"
+                    state["provider"] = self._role_provider(providers, "TIER_AUDIT", provider)
+                else:
+                    state["state"] = "halted"
+                    state["role"] = "TIER_AUDIT"
+                    self._release_lock(state)
             state["provider_used"] = str(state_provider).strip().lower()
             state["hmac_verified"] = False
-            error = "Gate checks failed." if mutation != "FAIL" else f"Mutation probe failed: {mutation_reason}"
+            if same_error_loop:
+                error = f"Same-error loop detected (fingerprint {fingerprint[:12]}); escalated to strike_2 (TIER_AUDIT)."
+            else:
+                error = "Gate checks failed." if mutation != "FAIL" else f"Mutation probe failed: {mutation_reason}"
             self.save(state)
             self._append_ledger(state, event="gate", verdict="FAIL", risk=computed_risk,
                                 strike_level=level, role=state["role"], provider=state["provider"],
                                 author_dispatch_id=current_dispatch, verifier_dispatch_id="",
                                 hmac_verified=False, mutation=mutation, mutation_reason=mutation_reason,
+                                failure_fingerprint=fingerprint, same_error_loop=same_error_loop,
                                 head_sha=head, main_sha=main_sha, error=error)
             payload = self.summary(state)
             payload.update({"status": "fail", "code": "GATE_FAILED", "error": error,
                             "mutation": mutation, "mutation_reason": mutation_reason,
+                            "failure_fingerprint": fingerprint, "same_error_loop": same_error_loop,
                             "log_path": str(log_path)})
             return payload
 
+        state["same_error_loop"] = False
         state["state"] = "ready_to_merge" if computed_risk == "fast" else "gated"
         state["oracle_direct"] = computed_risk == "fast" and not protected
         state["hmac_verified"] = False
@@ -716,7 +859,9 @@ class TaskManager:
                             strike_level=state.get("strike_level", 0), role=state["role"],
                             provider=state["provider"], author_dispatch_id=current_dispatch,
                             verifier_dispatch_id="", hmac_verified=False, mutation=mutation,
-                            mutation_reason=mutation_reason, head_sha=head, main_sha=main_sha,
+                            mutation_reason=mutation_reason, failure_fingerprint="",
+                            same_error_loop=False,
+                            head_sha=head, main_sha=main_sha,
                             oracle_direct=state["oracle_direct"])
         if verifier_dispatch_id and computed_risk in {"standard", "high"}:
             return self.verify(
@@ -728,8 +873,8 @@ class TaskManager:
         return payload
 
     def _run_checks(self, worktree: Path, commands: list[dict[str, Any]], timeout: float,
-                    attempt: int) -> tuple[bool, list[dict[str, Any]], Path]:
-        env = {**os.environ, "PED_REPO_ROOT": str(worktree)}
+                    attempt: int, allow_env: Sequence[str] = ()) -> tuple[bool, list[dict[str, Any]], Path]:
+        env = scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(worktree)})
         checks: list[dict[str, Any]] = []
         log_lines: list[str] = []
         ok = True
@@ -757,7 +902,8 @@ class TaskManager:
         return ok, checks, log_path
 
     def _run_mutation(self, worktree: Path, changed_files: list[str], risk: str, policy: dict[str, Any],
-                      commands: list[dict[str, Any]], main_sha: str, timeout: float) -> tuple[str, str]:
+                      commands: list[dict[str, Any]], main_sha: str, timeout: float,
+                      allow_env: Sequence[str] = ()) -> tuple[str, str]:
         changed_py = [git_gate.normalize_posix_path(f) for f in changed_files
                       if str(f).endswith(".py") and (worktree / str(f)).is_file()]
         if not changed_py:
@@ -775,6 +921,7 @@ class TaskManager:
             repo=worktree, test_cmd=test_cmd, base=main_sha,
             max_mutants=int(policy.get("max_mutants", 8)),
             timeout=min(60, max(5, int(timeout))),
+            env=scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(worktree)}),
         )
         status = str(report.get("status", "FAIL"))
         if status in {"PASS", "NO_MUTANTS_IN_DIFF"}:
@@ -892,6 +1039,7 @@ class TaskManager:
         verifier_ok = bool(
             isinstance(binding, dict)
             and dispatch.verify_authorization_binding(binding, key_file=self.key_file, repo_root=self.repo)
+            and binding.get("task_id") == task_id
             and binding.get("author_dispatch_id") == state.get("author_dispatch_id")
             and binding.get("verifier_dispatch_id") == state.get("verifier_dispatch_id")
             and binding.get("commit_sha") == state.get("head_sha")
@@ -978,6 +1126,8 @@ class TaskManager:
             state["strike_level"] = 0
             state["role"] = "TIER_BUILD"
             state["hmac_verified"] = False
+            state["same_error_loop"] = False
+            state["last_failure_fingerprint"] = ""
             providers = self.providers() or list(state.get("providers") or [])
             state["provider"] = self._role_provider(providers, "TIER_BUILD", None)
         if own_lock := state.get("lock"):
@@ -1058,6 +1208,10 @@ class TaskManager:
             "worktree": state.get("worktree", ""), "branch": state.get("branch", ""),
             "head_sha": state.get("head_sha", ""), "main_sha": state.get("main_sha", ""),
             "gate_attempts": state.get("gate_attempts", 0),
+            "feature": state.get("feature", ""),
+            "last_failure_fingerprint": state.get("last_failure_fingerprint", ""),
+            "failure_fingerprints": list(state.get("failure_fingerprints") or []),
+            "same_error_loop": bool(state.get("same_error_loop", False)),
             "state_path": state_path,
             "ledger_path": ledger_path,
             "provider_list": state.get("providers", []),
