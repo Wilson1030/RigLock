@@ -27,7 +27,7 @@ $env:RIGLOCK_VERSION = "v0.1.0"
 Run the POSIX shell installer:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.sh | sh
 ```
 
 The script checks `python3` and `python` for version 3.10+, stages into `mktemp -d`, verifies `.riglock-managed-install` before replacing `$HOME/.riglock/app`, and starts the setup wizard.
@@ -40,7 +40,7 @@ The script checks `python3` and `python` for version 3.10+, stages into `mktemp 
 | Release `.tar.gz` / `.zip` | Python 3.10+ & Git | Python ANSI wizard | Air-gapped or Node-free machines |
 | `git clone` + `python3 -B init.py` | Python 3.10+ & Git | Python ANSI wizard | Local hacking or custom builds |
 
-To preview without writing any files:
+To preview without writing any files (prints the planned actions only):
 
 ```sh
 npx @wilson1030/riglock init --yes --dry-run
@@ -137,6 +137,6 @@ riglock doctor
 
 Common checks and fixes:
 - **`python` fail:** Ensure Python 3.10+ is on `PATH` (`python3 --version` or `py -3 --version`).
-- **`hmac_key` fail (`UNSAFE_KEY_LOCATION`):** Your `RIGLOCK_HMAC_KEY_FILE` points inside a Git repository or `.git` directory. Unset it or move it outside any repo (default: `~/.riglock_secrets/coordinator_hmac.key`).
+- **`hmac_key` fail:** `riglock doctor` reports `HMAC key must live outside repository working tree` (or `must never live inside .git` / `task evidence`). Your `RIGLOCK_HMAC_KEY_FILE` points inside a Git repository, `.git`, or `.project/03_EVIDENCE/`. Unset it or move it outside any repo (default: `~/.riglock_secrets/coordinator_hmac.key`).
 - **`git_hook` warn:** An existing unchained `pre-commit` hook was found; run `riglock init --with-hook` to chain it, or use `riglock check` in hook-free mode.
 - **BiteLock spine (`--spine bitelock`):** If you enforce `--spine bitelock` explicitly, make sure `bitelock` is on `PATH` and `.project/RISK_POLICY.json` and a current `.project/.verified_receipt.json` exist. Otherwise, keep the default `--spine auto`.

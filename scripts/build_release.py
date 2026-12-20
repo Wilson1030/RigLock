@@ -20,6 +20,7 @@ ARCHIVE_STEM = f"riglock-v{__version__}"
 ALLOWED_ROOT_FILES: tuple[str, ...] = (
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "init.py",
     "install.sh",
     "install.ps1",

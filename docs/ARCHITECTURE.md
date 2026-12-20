@@ -69,7 +69,7 @@ One resident coordinator owns human alignment, task splitting and merge approval
 - **`single-vendor` (1 engineering provider):** Cold-start isolation enforces `author_dispatch_id != verifier_dispatch_id` within the same vendor.
 - **`gate-only` (0 providers):** LLM tiers disabled; 0-token Git and static gates remain active.
 
-Routing previews use local preset IDs. Confirm availability in the target agent before dispatching, especially the `gemini-4-flash` slot. DeepSeek retired the direct API alias `deepseek-reasoner`. Confirm that your Pi provider exposes the configured `deepseek/deepseek-reasoner` ID before using it. [Google Antigravity Models](https://antigravity.google/docs/models/) · [DeepSeek API Release Notes](https://api-docs.deepseek.com/news/news260424/)
+Routing previews use local preset IDs. Confirm availability in the target agent before dispatching, especially the `gemini-4-flash` (light) and `gemini-helium` (coding tiers) slots. DeepSeek retired the direct API alias `deepseek-reasoner`. Confirm that your Pi provider exposes the configured `deepseek/deepseek-reasoner` ID before using it. [Google Antigravity Models](https://antigravity.google/docs/models/) · [DeepSeek API Release Notes](https://api-docs.deepseek.com/news/news260424/)
 
 ### HMAC Trust Boundary & Anti-Self-Approval
 
@@ -90,7 +90,7 @@ By default, RigLock leaves `.git/hooks/` untouched (`--no-hook` / `Manual / CI o
 ### GateSpine (`--spine auto|python|bitelock`)
 
 `riglock/harnesses/spine_adapter.py` provides a pluggable execution spine:
-- **`PythonSpine` (default):** Runs `riglock/harnesses/git_gate.py` and static checks (`AST`, `SIMPLICITY_*`, anti-gaming skip/assertion guards, secret pattern checks) with 0 LLM tokens.
+- **`PythonSpine` (default):** Runs `riglock/harnesses/git_gate.py` and static checks (`AST`, `SIMPLICITY_*`, anti-gaming skip/assertion guards, banned secret/runtime filename patterns, and optional user-defined `custom_diff_rules`) with 0 LLM tokens.
 - **`BiteLockSpine` (optional):** Detects native `bitelock` on `PATH` or `~/.cargo/bin/bitelock`. In `--spine auto`, RigLock runs the Python staged guard and accepts a clean native BiteLock result when `.project/RISK_POLICY.json` exists and the native gate succeeds; missing policy or `RECEIPT_MISSING` leaves the Python result in effect. `--spine bitelock` enforces BiteLock directly.
 
 ### Strike-1 / 2 / 3 Circuit Breaker
