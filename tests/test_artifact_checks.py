@@ -124,6 +124,30 @@ class DocxCheckTests(unittest.TestCase):
             self.assertEqual(res_missing_src["status"], "fail")
             self.assertEqual([v["rule_id"] for v in res_missing_src["violations"]], ["DOCX_APPENDIX_SOURCE_MISSING"])
 
+    def test_oversized_archive_and_member_bounds_fail_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docx = _write_docx(
+                root / "big.docx", ["x" * 200],
+                extra_xml={"word/header1.xml": _doc_xml(["h" * 200])},
+            )
+            with patch.object(ac, "MAX_DOCX_XML_BYTES", 64):
+                res_xml = ac.check_docx(docx, no_cjk=True)
+            self.assertEqual(res_xml["status"], "fail")
+            self.assertEqual([v["rule_id"] for v in res_xml["violations"]], ["DOCX_INVALID"])
+            self.assertIn("read limit", res_xml["violations"][0]["detail"])
+
+            with patch.object(ac, "MAX_DOCX_UNCOMPRESSED_BYTES", 512):
+                res_total = ac.check_docx(docx)
+            self.assertEqual(res_total["status"], "fail")
+            self.assertEqual([v["rule_id"] for v in res_total["violations"]], ["DOCX_INVALID"])
+
+            with patch.object(ac, "MAX_DOCX_ARCHIVE_BYTES", 8):
+                res_archive = ac.check_docx(docx)
+            self.assertEqual(res_archive["status"], "fail")
+            self.assertEqual([v["rule_id"] for v in res_archive["violations"]], ["DOCX_INVALID"])
+            self.assertIn("size limit", res_archive["violations"][0]["detail"])
+
 
 class CsvCheckTests(unittest.TestCase):
     def test_missing_and_empty_csv(self):

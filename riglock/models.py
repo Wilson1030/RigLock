@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -130,6 +132,28 @@ def _probe(orca: str, agent: str) -> dict | None:
     return {agent: _safe_entries(_entries(_object(output.stdout[start:]), agent, agent))}
 
 
+def _is_public_address(address: str) -> bool:
+    """Reject loopback, private, link-local, multicast, reserved, and metadata addresses."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (ip.is_private or ip.is_loopback or ip.is_link_local
+                                 or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def _resolves_only_to_public(host: str, port: int) -> bool:
+    """Resolve a catalog host and require every answered address to be publicly routable."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    addresses = {info[4][0] for info in infos}
+    return bool(addresses) and all(_is_public_address(address) for address in addresses)
+
+
 def _fetch_catalog(url: str) -> dict | None:
     import threading
     from http.client import HTTPException
@@ -147,6 +171,9 @@ def _fetch_catalog(url: str) -> dict | None:
         try:
             parsed = urlsplit(url)
             if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username is not None:
+                return
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if not _resolves_only_to_public(parsed.hostname, port):
                 return
             opener = build_opener(ProxyHandler({}), _NoRedirect())
             with opener.open(url, timeout=PROBE_TIMEOUT) as response:

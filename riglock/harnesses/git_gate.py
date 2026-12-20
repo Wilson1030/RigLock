@@ -33,7 +33,10 @@ from typing import Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key, validate_task_id
+from riglock.dispatch import (
+    DispatchError, apply_windows_key_acl, decode_hmac_key, record_mac, resolve_hmac_key_file,
+    validate_hmac_key, validate_task_id,
+)
 try:
     from riglock.harnesses.run_check import compute_input_digest, sha256_text
 except ImportError:
@@ -205,7 +208,7 @@ def _expected_pre_commit_bytes() -> bytes:
         'case "$BRANCH" in\n'
         '  task/*) [ "${PED_HOOK_IN_WORKTREE:-0}" = "1" ] || exit 0 ;;\n'
         'esac\n'
-        f'"{py_posix}" "{gate_posix}" pre-commit-check --repo "$(git rev-parse --show-toplevel)"\n'
+        f'{shlex.quote(py_posix)} {shlex.quote(gate_posix)} pre-commit-check --repo "$(git rev-parse --show-toplevel)"\n'
     ).encode("utf-8")
 
 
@@ -1174,13 +1177,9 @@ def _create_coordinator_key(path: Path) -> None:
         temporary = Path(handle.name)
     try:
         if os.name == "nt":
-            system32 = Path(os.environ["SystemRoot"]) / "System32"
-            identity = sh([str(system32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"], DEPT).stdout
-            sid = re.search(r"S-1-(?:\d+-)+\d+", identity)
-            if not sid:
-                raise GateError("Could not identify the coordinator account for the HMAC key ACL.")
-            sh([str(system32 / "icacls.exe"), str(temporary), "/inheritance:r", "/grant:r",
-                f"*{sid.group()}:F"], DEPT)
+            problem = apply_windows_key_acl(temporary)
+            if problem:
+                raise GateError(f"Could not restrict the coordinator HMAC key ACL: {problem}")
         temporary.write_text(secrets.token_hex(32), encoding="ascii")
         try:
             os.link(temporary, path)
@@ -1203,17 +1202,11 @@ def coordinator_hmac_key(repo: Path, override: str = "", *, create: bool = False
         raise GateError("Could not provision or read the external coordinator HMAC key.") from exc
     if encoded_key is None:
         raise GateError("External coordinator HMAC key is unavailable. Restore it or re-spawn the task.")
-    return bytes.fromhex(encoded_key.decode("ascii"))
-
-
-def _record_mac(key: bytes, kind: str, payload: dict) -> str:
-    canonical = json.dumps({"kind": kind, "payload": payload}, sort_keys=True, separators=(",", ":"),
-                           ensure_ascii=False, allow_nan=False).encode("utf-8")
-    return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+    return decode_hmac_key(encoded_key)
 
 
 def _signed_record(key: bytes, kind: str, payload: dict) -> dict:
-    return {**payload, "hmac_sha256": _record_mac(key, kind, payload)}
+    return {**payload, "hmac_sha256": record_mac(key, kind, payload)}
 
 
 def _verify_record(key: bytes, kind: str, record: object, path: Path, rule: str) -> dict:
@@ -1221,7 +1214,7 @@ def _verify_record(key: bytes, kind: str, record: object, path: Path, rule: str)
     signature = payload.pop("hmac_sha256", None)
     if isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature):
         try:
-            if hmac.compare_digest(signature, _record_mac(key, kind, payload)):
+            if hmac.compare_digest(signature, record_mac(key, kind, payload)):
                 return record
         except (ValueError, UnicodeError):
             pass

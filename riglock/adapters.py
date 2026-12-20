@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -351,6 +352,11 @@ def install_host_adapter(
     }
 
 
+def _double_quote_escape(value: str) -> str:
+    """Escape a value for a POSIX double-quoted string that also expands variables."""
+    return re.sub(r'([\\"$`])', r"\\\1", value)
+
+
 def build_riglock_hook_block(*, with_orig: bool = False) -> str:
     """Build the fenced POSIX shell wrapper snippet for RigLock pre-commit checks."""
     pkg_posix = PACKAGE_ROOT.as_posix()
@@ -373,12 +379,12 @@ def build_riglock_hook_block(*, with_orig: bool = False) -> str:
     lines.extend([
         'REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
         'if [ -n "${PYTHONPATH:-}" ]; then',
-        f'  PYTHONPATH="{pkg_posix}{sep}$PYTHONPATH"',
+        f'  PYTHONPATH="{_double_quote_escape(pkg_posix)}{sep}$PYTHONPATH"',
         'else',
-        f'  PYTHONPATH="{pkg_posix}"',
+        f'  PYTHONPATH="{_double_quote_escape(pkg_posix)}"',
         'fi',
         'export PYTHONPATH',
-        f'"{py_posix}" -B -m riglock pre-commit --repo "$REPO_ROOT" || exit $?',
+        f'{shlex.quote(py_posix)} -B -m riglock pre-commit --repo "$REPO_ROOT" || exit $?',
         HOOK_END,
     ])
     return "\n".join(lines)
