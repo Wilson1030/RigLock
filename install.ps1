@@ -143,12 +143,21 @@ function Assert-RigLockZipEntries {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
         foreach ($entry in $zip.Entries) {
-            $name = $entry.FullName -replace '/', '\'
-            if ([string]::IsNullOrWhiteSpace($name)) { continue }
-            if ([System.IO.Path]::IsPathRooted($name) -or $name.Contains(':')) {
+            $raw = $entry.FullName
+            if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+            if ([System.IO.Path]::IsPathRooted($raw) -or $raw.Contains(':') -or $raw.StartsWith('/') -or $raw.StartsWith('\')) {
                 throw "Unsafe archive entry path: $($entry.FullName)"
             }
-            $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($destRoot, $name))
+            # Zip entries use '/' separators; treat '\' the same on every platform.
+            $parts = @()
+            foreach ($part in @($raw -split '[\\/]')) {
+                if ($part -eq '' -or $part -eq '.') { continue }
+                if ($part -eq '..') { throw "Unsafe archive entry path: $($entry.FullName)" }
+                $parts += $part
+            }
+            if ($parts.Count -eq 0) { continue }
+            $relative = $parts -join [System.IO.Path]::DirectorySeparatorChar
+            $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($destRoot, $relative))
             if (-not $full.StartsWith($destPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
                 throw "Archive entry escapes extraction root: $($entry.FullName)"
             }

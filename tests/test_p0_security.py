@@ -264,9 +264,6 @@ class InstallerSupplyChainTests(unittest.TestCase):
             archive = base / "riglock-v0.1.0.zip"
             with zipfile.ZipFile(archive, "w") as zf:
                 zf.writestr("riglock-v0.1.0/init.py", "print('ok')\n")
-            unsafe_zip = base / "unsafe.zip"
-            with zipfile.ZipFile(unsafe_zip, "w") as zf:
-                zf.writestr("../evil.txt", "boom")
             good = base / "good.txt"
             good.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  riglock-v0.1.0.zip\n", encoding="utf-8")
             bad = base / "bad.txt"
@@ -288,7 +285,11 @@ class InstallerSupplyChainTests(unittest.TestCase):
             self.assertNotEqual(_hash_proc(bad).returncode, 0)
             safe_entries = _zip_proc(archive, base / "extract")
             self.assertEqual(safe_entries.returncode, 0, safe_entries.stderr)
-            self.assertNotEqual(_zip_proc(unsafe_zip, base / "extract2").returncode, 0)
+            for i, entry_name in enumerate(("../evil.txt", "..\\evil.txt", "/abs.txt", "riglock-v0.1.0/../../evil.txt")):
+                unsafe_zip = base / f"unsafe{i}.zip"
+                with zipfile.ZipFile(unsafe_zip, "w") as zf:
+                    zf.writestr(entry_name, "boom")
+                self.assertNotEqual(_zip_proc(unsafe_zip, base / f"extract{i}").returncode, 0, entry_name)
 
 
 if __name__ == "__main__":
