@@ -50,20 +50,20 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.1.0.tar.gz` (macOS/Linux) or `riglock-v0.1.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.1.0).
+Download `riglock-v0.2.0.tar.gz` (macOS/Linux) or `riglock-v0.2.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.0).
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.1.0.tar.gz && cd riglock-v0.1.0
+tar -xzf riglock-v0.2.0.tar.gz && cd riglock-v0.2.0
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.1.0.zip
-Expand-Archive .\riglock-v0.1.0.zip -DestinationPath .
-cd riglock-v0.1.0
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.0.zip
+Expand-Archive .\riglock-v0.2.0.zip -DestinationPath .
+cd riglock-v0.2.0
 .\install.ps1
 ```
 

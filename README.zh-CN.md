@@ -50,20 +50,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.1.0) 下载 `riglock-v0.1.0.tar.gz`（macOS/Linux）或 `riglock-v0.1.0.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.0) 下载 `riglock-v0.2.0.tar.gz`（macOS/Linux）或 `riglock-v0.2.0.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.1.0.tar.gz && cd riglock-v0.1.0
+tar -xzf riglock-v0.2.0.tar.gz && cd riglock-v0.2.0
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.1.0.zip
-Expand-Archive .\riglock-v0.1.0.zip -DestinationPath .
-cd riglock-v0.1.0
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.0.zip
+Expand-Archive .\riglock-v0.2.0.zip -DestinationPath .
+cd riglock-v0.2.0
 .\install.ps1
 ```
 
