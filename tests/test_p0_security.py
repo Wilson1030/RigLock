@@ -3,18 +3,36 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from riglock.adapters import contained_owned_path, install_host_adapter, load_owned_install_state
-from riglock.dispatch import DispatchError, create_worktree
+from riglock.adapters import (
+    _double_quote_escape,
+    build_riglock_hook_block,
+    contained_owned_path,
+    install_host_adapter,
+    load_owned_install_state,
+)
+from riglock.dispatch import (
+    DispatchError,
+    create_worktree,
+    decode_hmac_key,
+    ensure_hmac_key,
+    sign_record,
+    validate_hmac_key,
+    verify_record,
+)
 from riglock.harnesses import git_gate
 from riglock.lifecycle import run_uninstall
 from riglock.solver import solve_tiers
@@ -64,6 +82,76 @@ class AdapterLifecycleContainmentTests(unittest.TestCase):
             except (OSError, NotImplementedError):
                 return
             self.assertIsNone(contained_owned_path(str(link), root.resolve()))
+
+
+def _posix_sh() -> str | None:
+    sh_bin = shutil.which("sh")
+    if not sh_bin and os.name == "nt":
+        git_exec = subprocess.check_output(["git", "--exec-path"], encoding="utf-8").strip()
+        sh_bin = str(Path(git_exec).parents[2] / "bin" / "sh.exe")
+    return sh_bin if sh_bin and Path(sh_bin).is_file() else None
+
+
+class HmacEnvelopeTests(unittest.TestCase):
+    def test_dispatch_and_git_gate_share_key_derivation_and_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "secrets" / "hmac.key"
+            ensure_hmac_key(key_file)
+            key = decode_hmac_key(validate_hmac_key(key_file))
+            payload = {"task_id": "t1", "commit_sha": "a" * 40}
+
+            canonical = json.dumps(
+                {"kind": "spawn", "payload": payload}, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            ).encode("utf-8")
+            self.assertEqual(sign_record(payload, key_file=key_file, kind="spawn"),
+                             hmac.new(key, canonical, hashlib.sha256).hexdigest())
+
+            signed = git_gate._signed_record(key, "spawn", payload)
+            self.assertTrue(verify_record(payload, signed["hmac_sha256"], key_file=key_file, kind="spawn"))
+            self.assertFalse(verify_record(payload, signed["hmac_sha256"], key_file=key_file, kind="gate"))
+            self.assertEqual(git_gate._verify_record(key, "spawn", signed, key_file, "RULE")["task_id"], "t1")
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACL hardening only applies on Windows")
+    def test_windows_key_creation_is_owner_only_and_reuse_warns_when_weakened(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "secrets" / "hmac.key"
+            ensure_hmac_key(key_file)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                validate_hmac_key(key_file)
+            self.assertEqual(caught, [])
+            subprocess.run(["icacls", str(key_file), "/grant", "*S-1-1-0:F"], capture_output=True, check=True)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                validate_hmac_key(key_file)
+            self.assertTrue(any("ACL" in str(item.message) for item in caught))
+
+
+class HookQuotingTests(unittest.TestCase):
+    def test_install_and_python_paths_are_shell_quoted(self) -> None:
+        sh_bin = _posix_sh()
+        hostile_install = Path('/tmp/ri glock $(touch pwn) `x` \'q\' "d"')
+        hostile_python = Path('/tmp/py thon $(id) "q" \'s\'')
+        with patch.object(sys, "executable", str(hostile_python)), \
+                patch("riglock.adapters.PACKAGE_ROOT", hostile_install), \
+                patch.object(git_gate, "__file__", str(hostile_install / "git_gate.py")):
+            block = build_riglock_hook_block()
+            gate_hook = git_gate._expected_pre_commit_bytes().decode("utf-8")
+
+        self.assertIn(shlex.quote(hostile_python.as_posix()), block)
+        self.assertIn(f'PYTHONPATH="{_double_quote_escape(hostile_install.as_posix())}', block)
+        gate_path = Path(str(hostile_install / "git_gate.py")).resolve().as_posix()
+        self.assertIn(shlex.quote(gate_path), gate_hook)
+        self.assertNotIn(f'"{hostile_python.as_posix()}"', block)
+        if not sh_bin:
+            self.skipTest("POSIX shell unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in (("riglock_hook", block), ("gate_hook", gate_hook)):
+                path = Path(tmp) / name
+                path.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+                syntax = subprocess.run([sh_bin, "-n", str(path)], capture_output=True, text=True, check=False)
+                self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
 
 class DispatchTaskIdTests(unittest.TestCase):
@@ -224,11 +312,8 @@ class MergeAuditTests(GitGateHarness):
 
 class InstallerSupplyChainTests(unittest.TestCase):
     def test_install_sh_verifies_checksum_before_extraction(self) -> None:
-        sh_bin = shutil.which("sh")
-        if not sh_bin and os.name == "nt":
-            git_exec = subprocess.check_output(["git", "--exec-path"], encoding="utf-8").strip()
-            sh_bin = str(Path(git_exec).parents[2] / "bin" / "sh.exe")
-        if not sh_bin or not Path(sh_bin).is_file():
+        sh_bin = _posix_sh()
+        if not sh_bin:
             self.skipTest("POSIX shell unavailable")
         script = (REPO_ROOT / "install.sh").read_text(encoding="utf-8").split("# Check if running")[0]
         with tempfile.TemporaryDirectory() as tmp:

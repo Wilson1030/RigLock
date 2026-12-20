@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from riglock.cli import main
-from riglock.models import _probe, model_identity
+from riglock.models import _fetch_catalog, _is_public_address, _probe, _resolves_only_to_public, model_identity
 from riglock.solver import solve_tiers
 
 REPO = Path(__file__).resolve().parents[1]
@@ -88,6 +88,26 @@ class TestModels(unittest.TestCase):
                 fetch.assert_not_called()
             status, out, _ = self.model_command("check", "--json", "--no-cache", "--catalog-url", url)
             self.assertEqual((status, json.loads(out)), (0, {"updates": []}))
+
+    def test_catalog_url_rejects_non_public_and_metadata_addresses(self) -> None:
+        blocked = ("127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+                   "224.0.0.1", "0.0.0.0", "::1", "fe80::1", "fc00::1", "ff02::1", "::ffff:127.0.0.1")
+        for address in blocked:
+            with self.subTest(address=address):
+                self.assertFalse(_is_public_address(address))
+                self.assertFalse(_resolves_only_to_public(address, 80))
+        self.assertTrue(_is_public_address("93.184.216.34"))
+        self.assertIsNone(_fetch_catalog("http://169.254.169.254/latest/meta-data/"))
+        self.assertIsNone(_fetch_catalog("http://127.0.0.1:9/models"))
+
+        mixed = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))]
+        with patch("riglock.models.socket.getaddrinfo", return_value=mixed):
+            self.assertFalse(_resolves_only_to_public("catalog.example", 443))
+        with patch("riglock.models.socket.getaddrinfo", return_value=mixed[:1]):
+            self.assertTrue(_resolves_only_to_public("catalog.example", 443))
+        with patch("riglock.models.socket.getaddrinfo", side_effect=OSError("dns failure")):
+            self.assertFalse(_resolves_only_to_public("catalog.example", 443))
 
     def test_cache_hit_expiry_and_no_cache(self) -> None:
         args = ("--json", "--catalog-url", "https://example.invalid/models")

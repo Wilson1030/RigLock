@@ -23,6 +23,9 @@ RGB_RE = re.compile(r"\brgba?\(([^()]*)\)", re.IGNORECASE)
 CSS_CHANNEL_RE = re.compile(r"[+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:e[+-]?[0-9]+)?%?", re.IGNORECASE)
 CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.DOTALL)
 STYLE_TAG_RE = re.compile(r"<style[^>]*>(.*?)</style>", re.IGNORECASE | re.DOTALL)
+MAX_DOCX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_DOCX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 16 * 1024 * 1024
 
 
 def _viol(rule_id: str, file_path: Path | str, detail: str, fix_hint: str) -> dict:
@@ -38,20 +41,37 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_docx_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
+    """Read one archive member, refusing to decompress past ``limit`` bytes."""
+    with zf.open(info, "r") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f".docx member {info.filename} exceeds the {limit}-byte read limit")
+    return data
+
+
 def _extract_docx_text(docx_path: Path) -> tuple[str, str]:
     """Extract readable text from word/document.xml and headers/footers in a .docx archive."""
+    if docx_path.stat().st_size > MAX_DOCX_ARCHIVE_BYTES:
+        raise ValueError(f".docx archive exceeds the {MAX_DOCX_ARCHIVE_BYTES}-byte size limit")
     parts: dict[str, str] = {}
     w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     inline_text = {w + "tab": "\t", w + "br": "\n", w + "cr": "\n"}
+    budget = MAX_DOCX_UNCOMPRESSED_BYTES
     with zipfile.ZipFile(docx_path, "r") as zf:
+        members = {info.filename: info for info in zf.infolist()}
         xml_names = sorted(
-            n for n in zf.namelist()
+            n for n in members
             if n == "word/document.xml" or re.fullmatch(r"word/(header|footer|footnotes|endnotes)\d*\.xml", n)
         )
         if "word/document.xml" not in xml_names:
             raise ValueError("Missing word/document.xml inside .docx archive")
         for name in xml_names:
-            root = ET.fromstring(zf.read(name))
+            if budget <= 0:
+                raise ValueError(f".docx XML parts expand beyond the {MAX_DOCX_UNCOMPRESSED_BYTES}-byte limit")
+            data = _read_docx_member(zf, members[name], min(MAX_DOCX_XML_BYTES, budget))
+            budget -= len(data)
+            root = ET.fromstring(data)
             parts[name] = "\n".join(
                 "".join((elem.text or "") if elem.tag == w + "t" else inline_text.get(elem.tag, "")
                         for elem in paragraph.iter())
@@ -94,7 +114,7 @@ def check_docx(
 
     try:
         text, body = _extract_docx_text(docx_path)
-    except (zipfile.BadZipFile, ET.ParseError, ValueError) as exc:
+    except (zipfile.BadZipFile, ET.ParseError, OSError, ValueError) as exc:
         violations.append(_viol("DOCX_INVALID", docx_path, f"Unreadable .docx: {exc}", "Rebuild a valid .docx archive."))
         return {"status": "fail", "check": "docx", "violations": violations}
 

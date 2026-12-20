@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -9,11 +10,17 @@ import os
 import re  # CHANGED
 import secrets
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Any
 
 DEFAULT_HMAC_KEY_FILE = Path.home() / ".riglock_secrets" / "coordinator_hmac.key"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Windows principals that can always take ownership of a file regardless of its ACL.
+_WINDOWS_PRIVILEGED_PRINCIPALS = {
+    "builtin\\administrators", "nt authority\\system", "nt authority\\administrators",
+    "owner rights", "creator owner",
+}
 
 
 class DispatchError(RuntimeError):
@@ -34,8 +41,21 @@ def validate_task_id(task_id: str) -> str:
     return task_id
 
 
-def _canonical_json(payload: dict[str, Any]) -> bytes:
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+def _canonical_json(kind: str, payload: dict[str, Any]) -> bytes:
+    envelope = {"kind": kind, "payload": payload}
+    return json.dumps(
+        envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+
+
+def record_mac(key: bytes, kind: str, payload: dict[str, Any]) -> str:
+    """Sign a kind-tagged canonical JSON payload with raw 32-byte HMAC key material."""
+    return hmac.new(key, _canonical_json(kind, payload), hashlib.sha256).hexdigest()
+
+
+def decode_hmac_key(encoded_key: bytes) -> bytes:
+    """Turn the stored 64-char hex key file content into 32-byte key material."""
+    return bytes.fromhex(encoded_key.decode("ascii"))
 
 
 def resolve_hmac_key_file(key_file: Path | str | None = None) -> Path:
@@ -130,6 +150,75 @@ def assert_key_outside_repo(key_path: Path, repo_root: Path | None = None) -> No
         )
 
 
+@functools.lru_cache(maxsize=1)
+def _windows_account() -> tuple[str, str] | None:
+    """Return the current Windows account as (SID, DOMAIN\\user), if identifiable."""
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    proc = subprocess.run(
+        [str(system32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    sid = re.search(r"S-1-(?:\d+-)+\d+", proc.stdout)
+    account = re.search(r'"([^"]+)"', proc.stdout)
+    if proc.returncode != 0 or not sid:
+        return None
+    return sid.group(), account.group(1) if account else ""
+
+
+def apply_windows_key_acl(key_path: Path) -> str | None:
+    """Restrict a Windows file ACL to the current account only; return a failure reason."""
+    account = _windows_account()
+    if account is None:
+        return "could not identify the current Windows account"
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    proc = subprocess.run(
+        [str(system32 / "icacls.exe"), str(key_path), "/inheritance:r", "/grant:r", f"*{account[0]}:F"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout).strip() or "icacls.exe failed"
+    return None
+
+
+def _windows_acl_principals(key_path: Path) -> set[str] | None:
+    """Return the principals cited in a Windows file's ACL, or None if unreadable."""
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    proc = subprocess.run(
+        [str(system32 / "icacls.exe"), str(key_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    prefix = re.compile(r"^" + re.escape(str(key_path)) + r"\s+", re.IGNORECASE)
+    principals = set()
+    for line in proc.stdout.splitlines():
+        match = re.match(r"(.+?):((?:\([^)]*\))+)$", prefix.sub("", line.strip()))
+        if match:
+            principals.add(match.group(1).strip().lower())
+    return principals or None
+
+
+def _warn_on_weak_windows_acl(key_path: Path) -> None:
+    """Warn when a reused Windows key file is readable by anyone but its owner."""
+    principals = _windows_acl_principals(key_path)
+    account = _windows_account()
+    if principals is None or account is None:
+        warnings.warn(
+            f"Could not verify the Windows ACL on the Coordinator HMAC key {key_path}. "
+            "Restrict it to your account with: icacls <path> /inheritance:r /grant:r <account>:F",
+            RuntimeWarning, stacklevel=3,
+        )
+        return
+    allowed = {account[0].lower(), account[1].lower()} | _WINDOWS_PRIVILEGED_PRINCIPALS
+    unexpected = sorted(p for p in principals if p not in allowed)
+    if unexpected:
+        warnings.warn(
+            f"Windows ACL on the Coordinator HMAC key {key_path} also grants access to {unexpected}. "
+            "Restrict it to your account with: icacls <path> /inheritance:r /grant:r <account>:F",
+            RuntimeWarning, stacklevel=3,
+        )
+
+
 def validate_hmac_key(key_path: Path, repo_root: Path | None = None) -> bytes | None:  # CHANGED
     """Validate the key boundary and return its ASCII hex bytes if it exists."""
     assert_key_outside_repo(key_path, repo_root=repo_root)
@@ -143,11 +232,13 @@ def validate_hmac_key(key_path: Path, repo_root: Path | None = None) -> bytes | 
         raise DispatchError("UNREADABLE_HMAC_KEY", f"Could not read external HMAC key: {key_path}") from exc
     if not re.fullmatch(rb"[0-9a-fA-F]{64}", encoded):
         raise DispatchError("INVALID_HMAC_KEY", f"Invalid format for the external HMAC key at {key_path}. Expected 32 hex-encoded bytes.")
+    if os.name == "nt":
+        _warn_on_weak_windows_acl(key_path)
     return encoded
 
 
 def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> Path:
-    """Atomically create the Coordinator HMAC-SHA256 key (0o600 on POSIX) outside any repo."""
+    """Atomically create the Coordinator HMAC-SHA256 key (0o600 on POSIX, owner-only ACL on Windows) outside any repo."""
     location = resolve_hmac_key_file(key_file)
     repo = Path(repo_root) if repo_root is not None else None
     key_path = location.resolve()
@@ -158,6 +249,13 @@ def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | 
         fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
+                if os.name == "nt":
+                    problem = apply_windows_key_acl(tmp_path)
+                    if problem:
+                        raise DispatchError(
+                            "INSECURE_HMAC_KEY",
+                            f"Could not restrict the Windows ACL on {key_path}: {problem}",
+                        )
                 handle.write(token_bytes)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -178,26 +276,28 @@ def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | 
     return key_path
 
 
-def _load_hmac_secret(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> bytes:
+def load_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | None = None) -> bytes:
+    """Return the raw 32-byte Coordinator HMAC key, creating the key file if absent."""
     key_path = resolve_hmac_key_file(key_file)
     repo = Path(repo_root) if repo_root is not None else None
-    secret = validate_hmac_key(key_path, repo)  # CHANGED
-    if secret is None:
+    encoded = validate_hmac_key(key_path, repo)  # CHANGED
+    if encoded is None:
         ensure_hmac_key(key_path, repo_root=repo)
-        secret = validate_hmac_key(key_path, repo)
-    if secret is None:
+        encoded = validate_hmac_key(key_path, repo)
+    if encoded is None:
         raise DispatchError("UNREADABLE_HMAC_KEY", f"External HMAC key is unavailable: {key_path}")
-    return secret
+    return decode_hmac_key(encoded)
 
 
 def sign_record(
     payload: dict[str, Any],
     key_file: Path | str | None = None,
     repo_root: Path | str | None = None,
+    *,
+    kind: str = "dispatch",
 ) -> str:
-    """Sign a canonical JSON payload with the Coordinator HMAC-SHA256 key."""
-    secret = _load_hmac_secret(key_file, repo_root=repo_root)
-    return hmac.new(secret, _canonical_json(payload), hashlib.sha256).hexdigest()
+    """Sign a kind-tagged canonical JSON payload with the Coordinator HMAC-SHA256 key."""
+    return record_mac(load_hmac_key(key_file, repo_root=repo_root), kind, payload)
 
 
 def verify_record(
@@ -205,11 +305,13 @@ def verify_record(
     signature: str,
     key_file: Path | str | None = None,
     repo_root: Path | str | None = None,
+    *,
+    kind: str = "dispatch",
 ) -> bool:
     """Verify a Coordinator HMAC-SHA256 signature in constant time."""
-    if not signature:
+    if not isinstance(signature, str) or not signature:
         return False
-    expected = sign_record(payload, key_file=key_file, repo_root=repo_root)
+    expected = sign_record(payload, key_file=key_file, repo_root=repo_root, kind=kind)
     return hmac.compare_digest(expected, signature)
 
 
@@ -308,7 +410,7 @@ def authorize_verification(
         "commit_sha": commit_sha,
         "verdict": norm_verdict,
     }
-    sig = sign_record(payload, key_file=key_file, repo_root=repo_root)
+    sig = sign_record(payload, key_file=key_file, repo_root=repo_root, kind="verification")
     return {
         **payload,
         "approved": norm_verdict == "PASS",
@@ -342,4 +444,6 @@ def verify_authorization_binding(
         "commit_sha": binding.get("commit_sha"),
         "verdict": verdict,
     }
-    return verify_record(payload, str(binding.get("hmac", "")), key_file=key_file, repo_root=repo_root)
+    return verify_record(
+        payload, str(binding.get("hmac", "")), key_file=key_file, repo_root=repo_root, kind="verification"
+    )
