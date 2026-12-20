@@ -316,6 +316,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_inv_check = inv_sub.add_parser("check", help="Check all invariants against repository files")
     p_inv_check.add_argument("--repo", default=".")
     p_inv_check.add_argument("--json", action="store_true")
+
+    p_queue = sub.add_parser("queue", help="Closed-loop state-machine queue over a confirmed snapshot")
+    queue_sub = p_queue.add_subparsers(dest="queue_command", required=True)
+    p_queue_run = queue_sub.add_parser("run", help="Run the readiness queue (manifest-tier 2-shot ladder)")
+    p_queue_run.add_argument("--repo", default=".", help="Target Git repository")
+    p_queue_run.add_argument("--snapshot", default=None, help="Snapshot path (default: <repo>/.project/SNAPSHOT.json)")
+    p_queue_run.add_argument("--manifest", default=None, help="User manifest path (tier routing source)")
+    p_queue_run.add_argument("--executor", default="", help="Deterministic worker executor: path/to/module.py::function")
+    p_queue_run.add_argument("--goal", default="", help="Goal line included in the prompt")
+    p_queue_run.add_argument("--max-tokens", type=int, default=4000, help="Prompt token cap")
+    p_queue_run.add_argument("--max-bytes", type=int, default=16384, help="Prompt byte cap")
+    p_queue_run.add_argument("--json", action="store_true", help="Emit JSON result")
+    p_queue_status = queue_sub.add_parser("status", help="Read the persisted queue report")
+    p_queue_status.add_argument("--repo", default=".", help="Target Git repository")
+    p_queue_status.add_argument("--json", action="store_true", help="Emit JSON result")
+
+    p_skeleton = sub.add_parser("skeleton", help="Scaffold a project skeleton (single python-lib skeleton)")
+    skel_sub = p_skeleton.add_subparsers(dest="skeleton_command", required=True)
+    p_skel_init = skel_sub.add_parser("init", help="Copy the python-lib skeleton into --target")
+    p_skel_init.add_argument("--target", required=True, help="Destination directory")
+    p_skel_init.add_argument("--skeleton", default="python-lib", choices=["python-lib"])
+    p_skel_init.add_argument("--force", action="store_true", help="Overwrite conflicting skeleton files")
+    p_skel_init.add_argument("--json", action="store_true", help="Emit JSON result")
+
+    p_bench = sub.add_parser("benchmark", help="Step 11 reproducible multi-feature closed-loop benchmark")
+    p_bench.add_argument("--json", action="store_true", help="Emit JSON result")
+    p_bench.add_argument("--keep", action="store_true", help="Keep the temporary benchmark repository")
     return parser
 
 
@@ -504,6 +531,55 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = check_invariants(args.repo)
         _emit_json(out)
         return 0 if out["status"] == "pass" else 1
+
+    if args.command == "queue":
+        from riglock.tasks.queue import QueueRunner, load_executor, queue_status, render_queue_text
+
+        if args.queue_command == "status":
+            out = queue_status(args.repo)
+            if args.json:
+                _emit_json(out)
+            else:
+                print(render_queue_text(out), end="")
+            return 0 if out.get("status") == "pass" else 1
+        executor = None
+        if args.executor:
+            try:
+                executor = load_executor(args.executor)
+            except (ValueError, OSError) as exc:
+                print(json.dumps({"status": "fail", "code": "EXECUTOR_INVALID", "error": str(exc)},
+                                 indent=2, ensure_ascii=False))
+                return 1
+        runner = QueueRunner(
+            args.repo, snapshot_path=args.snapshot, manifest_path=args.manifest,
+            executor=executor, goal=args.goal, max_tokens=args.max_tokens, max_bytes=args.max_bytes,
+        )
+        out = runner.run()
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_queue_text(out), end="")
+        return 0 if out.get("status") == "pass" else 1
+
+    if args.command == "skeleton":
+        from riglock.tasks.skeleton import init_skeleton, render_skeleton_text
+
+        out = init_skeleton(args.target, skeleton=args.skeleton, force=args.force)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_skeleton_text(out), end="")
+        return 0 if out.get("status") == "ok" else 1
+
+    if args.command == "benchmark":
+        from riglock.tasks.benchmark import render_benchmark_text, run_step11_benchmark
+
+        out = run_step11_benchmark(keep=args.keep)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_benchmark_text(out), end="")
+        return 0 if out.get("status") == "pass" else 1
 
     if args.command == "detect":
         from riglock.detect import detect_environment

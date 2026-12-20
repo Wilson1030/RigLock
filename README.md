@@ -199,7 +199,12 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
 | `riglock bootstrap` | Initialize `.riglock/baseline.json` and infer a starter `.project/FEATURE_MAP.json` from recent `git log` churn/reverts and import fan-in (`--repo`, `--force`, `--json`) |
 | `riglock demo` | Run a zero-key offline end-to-end walkthrough in a temporary repo (`--keep-dir`, `--json`) |
-| `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt`, `gate`, `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
+| `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt`, `gate` (includes the same-gate boundary crash probe), `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
+| `riglock render` | Render the 6 derived contract docs from the single contract source (`--repo`, `--out-dir`, `--check` fails on any 1-byte drift, `--json`) |
+| `riglock confirm` | Validate closure and write the immutable `riglock-snapshot-v1` confirmation snapshot (`--repo`, `--out`, `--timeout`, `--json`) |
+| `riglock queue <run\|status>` | Closed-loop state-machine queue over a confirmed snapshot: deterministic ready batches from `prerequisites` + single-path write locks, manifest-tier 2-shot ladder (Shot 1 `TIER_BUILD`/`TIER_BUILD_LIGHT`, Shot 2 only when `TIER_CORE`/`TIER_AUDIT` is enabled), rollback plus transitive dependents with 0 model calls, local-only merge and `riglock render --check` finalization (`--repo`, `--manifest`, `--executor path.py::func`, `--max-tokens`, `--max-bytes`, `--json`) |
+| `riglock skeleton init` | Copy the single `python-lib` skeleton (`src/` + `tests/` layout, `.project/FEATURE_MAP.json`, `.riglock/baseline.json`) into `--target` (`--force`, `--json`) |
+| `riglock benchmark` | Run the reproducible Step 11 multi-feature closed-loop benchmark with deterministic mock workers and zero API keys (`--json`, `--keep`) |
 | `riglock ci-verify` | Remote CI hard gate verifying risk escalation, AST assertion preservation, invariants, ratchet, and `riglock-proof-v1` envelope (`--base`, `--head`, `--proof`, `--json`) |
 | `riglock ratchet <init\|check>` | Maintain and enforce the monotonic architectural baseline at `.riglock/baseline.json` (import cycles, public API signatures, max cyclomatic complexity) |
 | `riglock invariant <add\|verify\|check>` | Add self-verifying portable rules under `.riglock/invariants/<id>.json` (`red_example` must fail, `green_example` must pass) and check repo files |
@@ -214,7 +219,26 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 
-Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `ci-verify`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `render`, `confirm`, `queue`, `skeleton`, `benchmark`, `ci-verify`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+
+## Closed-Loop Queue Benchmark (Step 11)
+
+`riglock benchmark --json` runs a deterministic multi-feature queue on the `python-lib` skeleton with mock workers (no API keys). Features: `alpha`/`beta` proven on Shot 1 in the same ready batch, `gamma` failed Shot 1 and was rescued on Shot 2 by the stronger manifest tier (`TIER_CORE`), `delta` failed both shots and was rolled back, and its dependent `epsilon` was marked `incomplete` with `0` model calls.
+
+Measured on this repository's benchmark sample:
+
+| Metric | Measured |
+| :--- | :--- |
+| `human_interventions` | `0` |
+| `coordinator_tokens` | `0` |
+| `max_prompt_bytes` | `5055` (cap `16384`) |
+| `max_calls_per_feature` | `2` |
+| `immutable_prefix_byte_identical` | `true` |
+| Un-sliced repo prompt bytes (baseline) | `22681` |
+| RigLock capped prompt bytes (max / mean) | `5055` / `3420` |
+| Prompt-byte ratio, baseline vs RigLock (max / mean) | `4.49x` / `6.63x` |
+
+These are measured sample ratios on the benchmark repository only; no KV-Cache discount or larger-repository multiplier is claimed.
 
 ## Works With BiteLock
 

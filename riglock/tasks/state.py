@@ -737,6 +737,54 @@ class TaskManager:
             })
         return failures
 
+    def _boundary_probe_failures(self, worktree: Path, state: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Same-gate type-driven boundary crash probe over the feature's locked public interfaces."""
+        from riglock.tasks import boundary as _boundary
+
+        feature = str(state.get("feature") or "").strip()
+        interfaces: list[str] = []
+        default_file: str | None = None
+        public: Any = None
+        snapshot_path = worktree / ".project" / "SNAPSHOT.json"
+        if snapshot_path.is_file():
+            try:
+                snapshot_data = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                snapshot_data = {}
+            if isinstance(snapshot_data, dict):
+                public = snapshot_data.get("public_interfaces")
+        if not isinstance(public, dict):
+            fmap_path = worktree / ".project" / "FEATURE_MAP.json"
+            try:
+                fmap = json.loads(fmap_path.read_text(encoding="utf-8")) if fmap_path.is_file() else {}
+            except (OSError, json.JSONDecodeError):
+                fmap = {}
+            raw_features = fmap.get("features") if isinstance(fmap, dict) else {}
+            public = {
+                str(fid): list(feat.get("public_interfaces") or [])
+                for fid, feat in (raw_features.items() if isinstance(raw_features, Mapping) else [])
+                if isinstance(feat, Mapping) and isinstance(feat.get("public_interfaces"), list)
+            }
+            if feature and isinstance(raw_features, Mapping) and isinstance(raw_features.get(feature), Mapping):
+                owned = [str(p) for p in (raw_features[feature].get("owned_files") or []) if str(p).endswith(".py")]
+                default_file = owned[0] if owned else None
+        if feature:
+            interfaces = [str(x) for x in (public.get(feature) or []) if str(x).strip()]
+        else:
+            for fid in sorted(public):
+                interfaces.extend(str(x) for x in (public.get(fid) or []) if str(x).strip())
+        if not interfaces:
+            return []
+        result = _boundary.run_boundary_probe(worktree, interfaces, default_file=default_file)
+        if result.get("status") == "pass":
+            return []
+        return [{
+            "name": "boundary_probe",
+            "cmd": "riglock task gate (boundary crash probe)",
+            "exit_code": 1,
+            "tail": "\n".join(result.get("violations") or [])[-3000:],
+        }]
+
     def _prepare_worktree(self, state: dict[str, Any]) -> tuple[Path, str, str]:
         task_id = state["task_id"]
         worktree = self._confined_worktree(task_id, state.get("worktree", ""))
@@ -981,6 +1029,11 @@ class TaskManager:
                 "exit_code": 1,
                 "tail": "\n".join(v.get("detail", "") for v in rat_res["violations"][:10])[-3000:],
             })
+        boundary_failures = self._boundary_probe_failures(worktree, state)
+        state["boundary_probe_passed"] = not boundary_failures
+        if boundary_failures:
+            ok = False
+            checks.extend(boundary_failures)
         # Confirmed closed-loop snapshots hard-lock the contract, source signatures, and rendered docs.
         snapshot_path = worktree / ".project" / "SNAPSHOT.json"
         if snapshot_path.is_file():
