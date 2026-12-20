@@ -955,6 +955,17 @@ class TestItem6Renderer(unittest.TestCase):
                 "class_shadow": ("def add(a: int, b: int) -> int:\n    return a + b\n\nclass add:  # noqa\n    pass\n", "PUBLIC_SIGNATURE_REBOUND"),
                 "import_shadow": ("def add(a: int, b: int) -> int:\n    return a + b\n\nfrom math import add\n", "PUBLIC_SIGNATURE_REBOUND"),
                 "delete_symbol": ("def add(a: int, b: int) -> int:\n    return a + b\n\ndel add\n", "PUBLIC_SIGNATURE_REBOUND"),
+                "if_block_def_shadow": (
+                    "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+                    "if True:\n    def add(a: int, b: int, extra: int = 0) -> int:\n        return a + b + extra\n",
+                    "PUBLIC_SIGNATURE_DUPLICATE",
+                ),
+                "try_block_def_shadow": (
+                    "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+                    "try:\n    def add(a: int, b: int, extra: int = 0) -> int:\n        return a + b + extra\n"
+                    "except Exception:\n    pass\n",
+                    "PUBLIC_SIGNATURE_DUPLICATE",
+                ),
             }
             for label, (source, expected_rule) in variants.items():
                 with self.subTest(variant=label):
@@ -1025,6 +1036,71 @@ class TestItem6Renderer(unittest.TestCase):
                 with self.assertRaises(TaskError) as ctx:
                     mgr.merge("t-dup")
                 self.assertEqual(ctx.exception.code, "SNAPSHOT_LOCK_VIOLATION")
+                self.assertEqual(_git(repo, "rev-parse", "HEAD"), main_before)
+            finally:
+                git_gate.WORKTREE_ROOT = old_attr
+
+    def test_gate_and_merge_block_control_flow_nested_def_shadowing(self) -> None:
+        if_shadow = (
+            "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+            "if True:\n    def add(a: int, b: int, extra: int = 0) -> int:\n        return a + b + extra\n"
+        )
+        try_shadow = (
+            "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+            "try:\n    def add(a: int, b: int, extra: int = 0) -> int:\n        return a + b + extra\n"
+            "except Exception:\n    pass\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _prepared_repo(tmp, implemented=True)
+            confirm = snapshot.build_confirmation_snapshot(repo, timeout=90.0)
+            self.assertEqual(confirm["status"], "pass", confirm.get("violations"))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "confirm contract")
+
+            old_attr = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-nested", paths=["app.py"], author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                (wt / "app.py").write_text(if_shadow, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "if-block nested def shadowing")
+
+                res = mgr.gate("t-nested", dispatch_id="d1")
+                self.assertEqual(res["status"], "fail")
+                self.assertIn(
+                    "public_signature_lock", [c["name"] for c in res.get("checks") or []]
+                )
+                state = mgr.load("t-nested")
+                self.assertFalse(state.get("public_signatures_passed"))
+                tail = "\n".join(
+                    c["tail"] for c in state["checks"] if c["name"] == "public_signature_lock"
+                )
+                self.assertIn("PUBLIC_SIGNATURE_DUPLICATE", tail)
+                self.assertIn("add", tail)
+
+                # Simulate a gate bypass with a try-block nested def and pinned head_sha.
+                (wt / "app.py").write_text(APP_IMPL, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "restore exact signature")
+                gated = mgr.gate("t-nested", dispatch_id="d1")
+                self.assertNotEqual(gated.get("status"), "fail", gated)
+                self.assertEqual(gated.get("state"), "ready_to_merge")
+                main_before = _git(repo, "rev-parse", "HEAD")
+
+                (wt / "app.py").write_text(try_shadow, encoding="utf-8")
+                _git(wt, "add", "app.py")
+                _git(wt, "commit", "-m", "try-block nested def after gate")
+                st = mgr.load("t-nested")
+                st["head_sha"] = _git(wt, "rev-parse", "HEAD")
+                st["main_sha"] = main_before
+                mgr.save(st)
+                with self.assertRaises(TaskError) as ctx:
+                    mgr.merge("t-nested")
+                self.assertEqual(ctx.exception.code, "SNAPSHOT_LOCK_VIOLATION")
+                self.assertIn("PUBLIC_SIGNATURE_DUPLICATE", json.dumps(ctx.exception.extra or {}))
                 self.assertEqual(_git(repo, "rev-parse", "HEAD"), main_before)
             finally:
                 git_gate.WORKTREE_ROOT = old_attr

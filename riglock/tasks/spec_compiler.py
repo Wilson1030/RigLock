@@ -656,6 +656,7 @@ def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) 
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == item["name"]
             ]
             module_bindings = _collect_module_bindings(tree).get(item["name"], [])
+            def_bindings = [kind for kind in module_bindings if kind.startswith("def@")]
             other_bindings = [kind for kind in module_bindings if not kind.startswith("def@")]
             if other_bindings:
                 violations.append(_violation(
@@ -664,11 +665,11 @@ def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) 
                     f"({', '.join(other_bindings[:4])}); shadowing or reassignment is forbidden.",
                     feature=fid,
                 ))
-            if len(matching) > 1:
-                lines = ", ".join(str(node.lineno) for node in matching)
+            if len(def_bindings) > 1 or len(matching) > 1:
+                lines = ", ".join(kind.split("@", 1)[1] for kind in def_bindings)
                 violations.append(_violation(
                     "PUBLIC_SIGNATURE_DUPLICATE",
-                    f"Locked public symbol '{item['name']}' in '{rel}' is defined {len(matching)} times "
+                    f"Locked public symbol '{item['name']}' in '{rel}' is defined {len(def_bindings)} times "
                     f"at module scope (lines {lines}); duplicate definitions are forbidden.",
                     feature=fid,
                 ))
