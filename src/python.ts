@@ -34,6 +34,7 @@ function buildPythonEnv(): NodeJS.ProcessEnv {
     PYTHONUTF8: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONDONTWRITEBYTECODE: "1",
+    RIGLOCK_PARENT_PID: process.env.RIGLOCK_PARENT_PID || String(process.ppid),
     PYTHONPATH: process.env.PYTHONPATH
       ? `${PACKAGE_ROOT}${sep}${process.env.PYTHONPATH}`
       : PACKAGE_ROOT,

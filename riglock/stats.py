@@ -170,11 +170,20 @@ def _collect_guardrails(
                     data["gate_retries"] = max(0, data["gate_attempts"] - 1)
                 raw_records.append((data, _archive_timestamp(fpath, data), "archive"))
 
-    try:  # Phase 2 task ledgers live outside the repo but remain attributable per repo.
+    prompt_events = 0
+    prompt_bytes = 0
+    try:  # Phase 2/3 task ledgers live outside the repo but remain attributable per repo.
         from riglock.tasks.ledger import iter_ledger_records
 
         for row in iter_ledger_records(repo):
-            if str(row.get("event") or "") not in {"", "gate"}:
+            ev = str(row.get("event") or "")
+            if ev == "prompt":
+                dt = _parse_utc(row.get("ts") or row.get("timestamp"))
+                if cutoff is None or (dt is not None and dt >= cutoff):
+                    prompt_events += 1
+                    prompt_bytes += _nonneg_int(row.get("prompt_bytes", 0))
+                continue
+            if ev not in {"", "gate"}:
                 continue  # Only gate attempts carry authoritative per-run strike_level values.
             raw_records.append((row, _parse_utc(row.get("ts") or row.get("timestamp")), "task_ledger"))
     except Exception:
@@ -227,7 +236,7 @@ def _collect_guardrails(
     today_utc = now_utc.date()
     day_counts = [0] * bucket_days
 
-    gate_runs = blocked_runs = violations_caught = blind_verifications = blind_blocked = 0
+    gate_runs = blocked_runs = violations_caught = blind_verifications = blind_blocked = same_error_loops = 0
     strikes = {"strike_1": 0, "strike_2": 0, "strike_3": 0}
 
     for row, dt in records:
@@ -272,6 +281,9 @@ def _collect_guardrails(
             elif lvl >= 3:
                 strikes["strike_3"] += 1
 
+        if row.get("same_error_loop") is True:
+            same_error_loops += 1
+
         spawn_b = row.get("spawn_binding") if isinstance(row.get("spawn_binding"), dict) else {}
         verif_b = row.get("verifier_binding") if isinstance(row.get("verifier_binding"), dict) else {}
         author = str(row.get("author_dispatch_id") or spawn_b.get("author_dispatch_id") or "").strip()
@@ -289,6 +301,9 @@ def _collect_guardrails(
         "strikes": strikes,
         "blind_verifications": blind_verifications,
         "blind_blocked": blind_blocked,
+        "same_error_loops": same_error_loops,
+        "prompt_events": prompt_events,
+        "prompt_bytes": prompt_bytes,
         "daily_runs": day_counts,
         "telemetry_source": str(t_path) if (t_path and t_path.is_file()) else None,
     }

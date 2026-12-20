@@ -26,8 +26,10 @@ DEFAULT_FIELDS: dict[str, Any] = {
     "mutation_reason": "",
     "verdict": "",
     "oracle_direct": False,
+    "failure_fingerprint": "",
+    "same_error_loop": False,
 }
-NON_RUN_EVENTS = {"init", "approve", "abort", "lock_release", "stale_lock"}
+NON_RUN_EVENTS = {"init", "approve", "abort", "lock_release", "stale_lock", "prompt"}
 
 
 def state_root(explicit: str | Path | None = None) -> Path:
