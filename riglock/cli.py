@@ -256,6 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="Task ID (positional alternative to --task)")
     tp_prompt.add_argument("--goal", default="", help="Task goal included in Part 1")
     tp_prompt.add_argument("--max-tokens", type=int, default=8000, help="Hard estimated token budget (default: 8000)")
+    tp_prompt.add_argument("--max-bytes", type=int, default=None, help="Hard UTF-8 byte cap for the assembled prompt")
     tp_prompt.add_argument("--json", action="store_true", help="Emit JSON payload instead of Markdown text")
 
     tp_prove = task_common("prove", task_required=False)
@@ -281,6 +282,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_rat_check = rat_sub.add_parser("check", help="Check current repo metrics against .riglock/baseline.json")
     p_rat_check.add_argument("--repo", default=".")
     p_rat_check.add_argument("--json", action="store_true")
+
+    p_render = sub.add_parser("render", help="Render the 6 derived contract docs (deterministic single source)")
+    p_render.add_argument("--repo", default=".", help="Target Git repository")
+    p_render.add_argument("--out-dir", default=None, help="Output directory (default: <repo>/.project)")
+    p_render.add_argument("--check", action="store_true", help="Compare rendered bytes against files on disk")
+    p_render.add_argument("--json", action="store_true", help="Emit JSON result")
+
+    p_confirm = sub.add_parser("confirm", help="Validate closure and write the immutable confirmation snapshot")
+    p_confirm.add_argument("--repo", default=".", help="Target Git repository")
+    p_confirm.add_argument("--out", default=None, help="Snapshot output path (default: <repo>/.project/SNAPSHOT.json)")
+    p_confirm.add_argument("--timeout", type=float, default=60.0, help="Per-command RED verification timeout (seconds)")
+    p_confirm.add_argument("--json", action="store_true", help="Emit JSON result")
 
     p_inv = sub.add_parser("invariant", help="Self-compiling portable invariants (.riglock/invariants/)")
     inv_sub = p_inv.add_subparsers(dest="invariant_command", required=True)
@@ -351,7 +364,9 @@ def _run_task_command(args: argparse.Namespace) -> int:
                                   "error": "Provide <task_id> or --task <task_id>."},
                                  indent=2, ensure_ascii=False))
                 return 2
-            out = build_task_prompt(manager, task_id, goal=args.goal, max_tokens=args.max_tokens)
+            out = build_task_prompt(
+                manager, task_id, goal=args.goal, max_tokens=args.max_tokens, max_bytes=args.max_bytes
+            )
             if args.json:
                 print(json.dumps(out, indent=2, ensure_ascii=False))
             else:
@@ -435,6 +450,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = check_ratchet(args.repo)
         _emit_json(out)
         return 0 if out["status"] == "pass" else 1
+
+    if args.command == "render":
+        from riglock.tasks import renderer
+
+        out = renderer.check_docs(args.repo, args.out_dir) if args.check else renderer.render_and_write(args.repo, args.out_dir)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(renderer.render_text(out), end="")
+        return 0 if out.get("status") in {"ok", "pass"} else 1
+
+    if args.command == "confirm":
+        from riglock.tasks import snapshot
+
+        out = snapshot.build_confirmation_snapshot(args.repo, out_path=args.out, timeout=args.timeout)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(snapshot.render_confirmation_text(out), end="")
+        return 0 if out.get("status") == "pass" else 1
 
     if args.command == "invariant":
         from riglock.tasks.invariants import add_invariant, check_invariants, verify_invariants

@@ -153,8 +153,36 @@ class FeatureMapError(ValueError):
         return _violation(self.rule_id, self.file, 0, str(self), f"Fix {self.rule_id} in {self.file}.")
 
 
+def _is_valid_fast_test_cmd_shape(value: object) -> bool:
+    """fast_test_cmd is either a string or an argv array of non-empty strings."""
+    if isinstance(value, str):
+        return True
+    return isinstance(value, list) and all(isinstance(part, str) for part in value)
+
+
+def _display_fast_test_cmd(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return " ".join(str(part) for part in value)
+    return ""
+
+
+def _has_fast_test_cmd(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return bool(value) and all(isinstance(part, str) and part.strip() for part in value)
+    return False
+
+
 def _has_behavioral_requirements(feat: dict) -> bool:
-    """Return True when a feature declares behavioral requirements requiring fast_test_cmd."""
+    """Return True when a feature declares behavioral requirements requiring fast_test_cmd.
+
+    A feature that declares acceptance artifacts (fast_test_cmd, acceptance test files, or locked
+    public interfaces) is behavioral even when risk_tier is "fast" and "behavioral" is omitted.
+    An explicit "behavioral": false still opts out.
+    """
     if feat.get("behavioral") is False:
         return False
     if feat.get("behavioral") is True:
@@ -165,6 +193,17 @@ def _has_behavioral_requirements(feat: dict) -> bool:
         val = feat.get(key)
         if isinstance(val, list) and any(str(x).strip() for x in val):
             return True
+    if _has_fast_test_cmd(feat.get("fast_test_cmd")):
+        return True
+    for key in ("acceptance_tests", "acceptance_test"):
+        val = feat.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+        if isinstance(val, list) and any(isinstance(x, str) and x.strip() for x in val):
+            return True
+    interfaces = feat.get("public_interfaces")
+    if isinstance(interfaces, list) and any(isinstance(x, str) and x.strip() for x in interfaces):
+        return True
     return False
 
 
@@ -204,12 +243,18 @@ def _validate_feature_entry(repo: Path, fid: str, feat: object, cache: dict | No
             violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                                          f"Feature '{fid}' field '{list_key}' must be a list.",
                                          f"Set '{list_key}' to a JSON array in feature '{fid}'."))
+    if strict and "gotchas" in feat:
+        violations.append(_violation(
+            "FEATURE_MAP_GOTCHAS_FORBIDDEN", FEATURE_MAP_REL, 1,
+            f"Feature '{fid}' declares 'gotchas', which must not enter the closed-loop contract.",
+            "Move enforceable items into 'invariants' or acceptance commands and keep the rest in 'unmeasured'.",
+        ))
     fast_test_cmd = feat.get("fast_test_cmd")
-    if fast_test_cmd is not None and not isinstance(fast_test_cmd, str):
+    if fast_test_cmd is not None and not _is_valid_fast_test_cmd_shape(fast_test_cmd):
         violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
-                                     f"Feature '{fid}' field 'fast_test_cmd' must be a string.",
-                                     f"Set 'fast_test_cmd' to a non-empty test command string in feature '{fid}'."))
-    elif strict and _has_behavioral_requirements(feat) and not (isinstance(fast_test_cmd, str) and fast_test_cmd.strip()):
+                                     f"Feature '{fid}' field 'fast_test_cmd' must be a string or an argv array of strings.",
+                                     f"Set 'fast_test_cmd' to a non-empty test command string or argv array in feature '{fid}'."))
+    elif strict and _has_behavioral_requirements(feat) and not _has_fast_test_cmd(fast_test_cmd):
         violations.append(_violation(
             "FEATURE_MAP_MISSING_FAST_TEST_CMD", FEATURE_MAP_REL, 1,
             f"Feature '{fid}' has behavioral requirements but is missing a non-empty 'fast_test_cmd'.",
@@ -227,6 +272,12 @@ def validate_feature_map(repo: Path, *, strict: bool = False) -> list[dict]:
         violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
                                      f"Unsupported version '{data.get('version')}' (expected 1).",
                                      "Set \"version\": 1 in FEATURE_MAP.json."))
+    if strict and "gotchas" in data:
+        violations.append(_violation(
+            "FEATURE_MAP_GOTCHAS_FORBIDDEN", FEATURE_MAP_REL, 1,
+            "Root 'gotchas' must not enter the closed-loop contract.",
+            "Move enforceable items into 'invariants' or acceptance commands and keep the rest in 'unmeasured'.",
+        ))
     features = data.get("features")
     if not isinstance(features, dict) or not features:
         violations.append(_violation("FEATURE_MAP_SCHEMA", FEATURE_MAP_REL, 1,
@@ -583,7 +634,7 @@ def build_feature_slice(
                 f"Feature '{feature_id}' not found in {FEATURE_MAP_REL} (strict/closed-loop mode).",
             )
         fast_cmd = feat.get("fast_test_cmd")
-        if _has_behavioral_requirements(feat) and not (isinstance(fast_cmd, str) and fast_cmd.strip()):
+        if _has_behavioral_requirements(feat) and not _has_fast_test_cmd(fast_cmd):
             raise FeatureMapError(
                 "FEATURE_MAP_MISSING_FAST_TEST_CMD",
                 f"Feature '{feature_id}' has behavioral requirements but is missing a non-empty 'fast_test_cmd'.",
@@ -628,7 +679,7 @@ def _render_feature(repo: Path, feature_id: str, feat: dict, max_lines: int) -> 
         f"- **Summary**: {feat.get('summary', '')}",
         f"- **Risk Tier**: {feat.get('risk_tier', 'standard')}",
         f"- **Owned Files**: {', '.join(feat.get('owned_files', [])) or 'none'}",
-        f"- **Fast Test Cmd**: `{feat.get('fast_test_cmd', '')}`",
+        f"- **Fast Test Cmd**: `{_display_fast_test_cmd(feat.get('fast_test_cmd'))}`",
         f"- **Shared Locks**: {', '.join(feat.get('shared_locks', [])) or 'none'}",
     ]
     for label, key in (("Prerequisites", "prerequisites"), ("Invariants", "invariants"), ("Gotchas", "gotchas")):

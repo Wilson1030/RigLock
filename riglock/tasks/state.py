@@ -664,6 +664,79 @@ class TaskManager:
         except git_gate.GateError as exc:
             raise TaskError("PATH_ESCAPE", str(exc)) from exc
 
+    def _verify_snapshot_locks(self, worktree: Path) -> list[dict[str, Any]]:
+        """Return hard-failure check rows for confirmed snapshot locks (empty when absent/clean)."""
+        snapshot_path = worktree / ".project" / "SNAPSHOT.json"
+        if not snapshot_path.is_file():
+            return []
+        from riglock.tasks import renderer as _renderer
+        from riglock.tasks import snapshot as _snapshot_mod
+        from riglock.tasks import spec_compiler as _spec_compiler
+
+        failures: list[dict[str, Any]] = []
+        snapshot_obj: Mapping[str, Any] | None = None
+        snap_check = _snapshot_mod.verify_snapshot_file(snapshot_path)
+        if snap_check.get("status") != "pass":
+            failures.append({
+                "name": "snapshot_integrity",
+                "cmd": "riglock confirm (verify snapshot)",
+                "exit_code": 1,
+                "tail": str(snap_check.get("error") or "snapshot integrity check failed")[-3000:],
+            })
+        else:
+            snapshot_obj = snap_check.get("snapshot")
+            recorded_map_sha = str(
+                ((snapshot_obj or {}).get("feature_map") or {}).get("sha256") or ""
+            )
+            fmap_path = worktree / ".project" / "FEATURE_MAP.json"
+            try:
+                raw_map = (
+                    fmap_path.read_bytes()
+                    if fmap_path.is_file() and not fmap_path.is_symlink() else b""
+                )
+            except OSError:
+                raw_map = b""
+            if recorded_map_sha:
+                candidates = {hashlib.sha256(raw_map).hexdigest() if raw_map else ""}
+                if b"\r\n" in raw_map:
+                    # Git on Windows may check LF text out as CRLF (core.autocrlf=true).
+                    candidates.add(hashlib.sha256(raw_map.replace(b"\r\n", b"\n")).hexdigest())
+                if recorded_map_sha not in candidates:
+                    failures.append({
+                        "name": "snapshot_contract_lock",
+                        "cmd": "riglock confirm (lock FEATURE_MAP.json)",
+                        "exit_code": 1,
+                        "tail": (
+                            "FEATURE_MAP.json changed after confirmation: "
+                            f"expected {recorded_map_sha[:12]}, got "
+                            f"{hashlib.sha256(raw_map).hexdigest()[:12] if raw_map else '(missing)'}."
+                        ),
+                    })
+            sig_res = _spec_compiler.verify_public_signature_lock(worktree, snapshot_obj or {})
+            if sig_res.get("status") != "pass":
+                details = [
+                    f"[{v.get('rule_id')}] {v.get('reason')}" for v in (sig_res.get("violations") or [])
+                ]
+                failures.append({
+                    "name": "public_signature_lock",
+                    "cmd": "riglock confirm (lock public_interfaces)",
+                    "exit_code": 1,
+                    "tail": "\n".join(details[:10])[-3000:] or "public signature drift",
+                })
+        render_res = _renderer.check_docs(worktree)
+        if render_res.get("status") != "pass":
+            drift_rows = [
+                f"{item.get('file')} [{item.get('reason')}] {item.get('detail', '')}".strip()
+                for item in (render_res.get("drift") or [])
+            ]
+            failures.append({
+                "name": "rendered_docs",
+                "cmd": "riglock render --check",
+                "exit_code": 1,
+                "tail": "\n".join(drift_rows[:10])[-3000:] or "rendered docs byte drift",
+            })
+        return failures
+
     def _prepare_worktree(self, state: dict[str, Any]) -> tuple[Path, str, str]:
         task_id = state["task_id"]
         worktree = self._confined_worktree(task_id, state.get("worktree", ""))
@@ -908,6 +981,27 @@ class TaskManager:
                 "exit_code": 1,
                 "tail": "\n".join(v.get("detail", "") for v in rat_res["violations"][:10])[-3000:],
             })
+        # Confirmed closed-loop snapshots hard-lock the contract, source signatures, and rendered docs.
+        snapshot_path = worktree / ".project" / "SNAPSHOT.json"
+        if snapshot_path.is_file():
+            try:
+                snapshot_failures = self._verify_snapshot_locks(worktree)
+            except Exception as exc:  # pragma: no cover - defensive hard-fail
+                snapshot_failures = [{
+                    "name": "snapshot_locks",
+                    "cmd": "riglock snapshot lock check",
+                    "exit_code": 1,
+                    "tail": str(exc)[-3000:],
+                }]
+            failed_names = {row["name"] for row in snapshot_failures}
+            state["snapshot_locks_checked"] = True
+            state["rendered_docs_checked"] = True
+            state["rendered_docs_passed"] = "rendered_docs" not in failed_names
+            state["snapshot_integrity_passed"] = "snapshot_integrity" not in failed_names
+            state["public_signatures_passed"] = "public_signature_lock" not in failed_names
+            if snapshot_failures:
+                ok = False
+                checks.extend(snapshot_failures)
         mutation, mutation_reason = ("SKIP", "gate checks failed")
         if ok:
             mutation, mutation_reason = self._run_mutation(
@@ -966,7 +1060,7 @@ class TaskManager:
             payload.update({"status": "fail", "code": "GATE_FAILED", "error": error,
                             "mutation": mutation, "mutation_reason": mutation_reason,
                             "failure_fingerprint": fingerprint, "same_error_loop": same_error_loop,
-                            "log_path": str(log_path)})
+                            "checks": checks, "log_path": str(log_path)})
             return payload
 
         state["same_error_loop"] = False
@@ -1260,6 +1354,13 @@ class TaskManager:
             raise TaskError("HEAD_MOVED", "HEAD moved since the gate; re-run the gate.")
         if state.get("main_sha") and main_sha != state["main_sha"]:
             raise TaskError("MAIN_MOVED", "Main moved since the gate; re-run the gate.")
+        snapshot_failures = self._verify_snapshot_locks(worktree)
+        if snapshot_failures:
+            raise TaskError(
+                "SNAPSHOT_LOCK_VIOLATION",
+                "Confirmed snapshot locks failed: " + ", ".join(f["name"] for f in snapshot_failures),
+                checks=snapshot_failures,
+            )
         if not _clean(self.repo):
             raise TaskError("MAIN_DIRTY", "Main worktree is dirty; refusing to merge.")
 
