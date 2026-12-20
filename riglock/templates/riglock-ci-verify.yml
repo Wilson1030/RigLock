@@ -1,0 +1,36 @@
+# Reusable RigLock CI Hard Gate workflow template.
+# Copy this file to your repository's .github/workflows/riglock-ci-verify.yml
+# to enforce non-downgradable risk checks, AST assertion preservation,
+# portable invariants, architectural ratchet, and Proof Envelopes on PRs.
+
+name: RigLock CI Verify
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  riglock-ci-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run RigLock CI hard gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROOF_PATH: .riglock/proof.json
+        run: |
+          if [ -f "$PROOF_PATH" ]; then
+            python -m riglock ci-verify --base "$BASE_SHA" --head "$HEAD_SHA" --proof "$PROOF_PATH" --json
+          else
+            python -m riglock ci-verify --base "$BASE_SHA" --head "$HEAD_SHA" --json
+          fi

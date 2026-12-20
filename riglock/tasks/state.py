@@ -641,7 +641,7 @@ class TaskManager:
     def init(
         self, task_id: str, *, risk: str | None = None, paths: list[str] | None = None,
         provider: str | None = None, author_dispatch_id: str | None = None,
-        feature: str = "", offline: bool = False,
+        feature: str = "", offline: bool = False, spec_tests: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         task_id = dispatch.validate_task_id(task_id)
         if not _git(self.repo, "rev-parse", "--git-dir", check=False).returncode == 0:
@@ -654,15 +654,31 @@ class TaskManager:
             if key not in seen_paths:
                 seen_paths.add(key)
                 clean_paths.append(norm)
+        spec_test_hashes: dict[str, str] = {}
+        if spec_tests:
+            from riglock.tasks import proof
+
+            base_rev = _main_sha(self.repo)
+            try:
+                spec_test_hashes = proof.compute_spec_test_hashes(self.repo, spec_tests, revision=base_rev)
+            except FileNotFoundError:
+                try:
+                    spec_test_hashes = proof.compute_spec_test_hashes(self.repo, spec_tests)
+                except (ValueError, FileNotFoundError) as exc:
+                    raise TaskError("INVALID_SPEC_TEST", str(exc)) from exc
+            except ValueError as exc:
+                raise TaskError("INVALID_SPEC_TEST", str(exc)) from exc
         with self._guard():
             return self._init_locked(
                 task_id, risk=risk, clean_paths=clean_paths, provider=provider,
                 author_dispatch_id=author_dispatch_id, feature=str(feature or "").strip(), offline=offline,
+                spec_test_hashes=spec_test_hashes,
             )
 
     def _init_locked(
         self, task_id: str, *, risk: str | None, clean_paths: list[str],
         provider: str | None, author_dispatch_id: str | None, feature: str, offline: bool,
+        spec_test_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if self._state_path(task_id).exists():
             raise TaskError("TASK_EXISTS", f"Task {task_id} already exists; abort it before re-initializing.")
@@ -696,6 +712,9 @@ class TaskManager:
                 "lock_waiting_on": [], "gate_attempts": 0, "prev_dispatch_ids": [],
                 "providers": providers, "checks": [], "head_sha": "", "main_sha": "",
                 "feature": feature,
+                "spec_test_hashes": dict(spec_test_hashes or {}),
+                "assertion_preserved": True,
+                "assertion_issues": [],
                 "last_failure_fingerprint": "", "failure_fingerprints": [],
                 "same_error_loop": False,
                 "offline": bool(offline), "created_at": _now(), "updated_at": _now(),
@@ -782,17 +801,57 @@ class TaskManager:
         state["provider"] = str(state_provider).strip().lower()
 
         worktree, head, main_sha = self._prepare_worktree(state)
+        from riglock.tasks import invariants, proof, ratchet
+
+        spec_hashes = state.get("spec_test_hashes") or {}
+        if spec_hashes:
+            spec_intact, spec_violations = proof.verify_spec_test_hashes(worktree, spec_hashes, head_sha=head)
+            if not spec_intact:
+                raise TaskError(
+                    "SPEC_TEST_MODIFIED",
+                    f"Hash-locked spec test file(s) modified: {[v['file'] for v in spec_violations]}",
+                    violations=spec_violations,
+                )
+
         policy, commands = self._load_policy(main_sha)
         revision = f"{main_sha}..{head}"
         totals = git_gate._numstat_totals(worktree, revision)
         decision = git_gate.classify(worktree, policy, totals, revision)
         computed_risk, protected = self._risk_from_decision(state, decision, policy, risk, main_sha)
+
+        assert_res = proof.check_assertion_preservation(worktree, main_sha, head)
+        state["assertion_preserved"] = assert_res["assertion_preserved"]
+        state["assertion_issues"] = assert_res["issues"]
+        if not assert_res["assertion_preserved"]:
+            computed_risk = "high"
+            protected = True
+
         state["risk"] = computed_risk
         state["head_sha"], state["main_sha"] = head, main_sha
         state["gate_attempts"] = int(state.get("gate_attempts", 0)) + 1
         attempt = state["gate_attempts"]
 
         ok, checks, log_path = self._run_checks(worktree, commands, timeout, attempt, allow_env=allow_env)
+        inv_res = invariants.check_invariants(worktree)
+        state["invariants_passed"] = (inv_res["status"] == "pass")
+        if inv_res["status"] != "pass":
+            ok = False
+            checks.append({
+                "name": "invariants",
+                "cmd": "riglock invariant check",
+                "exit_code": 1,
+                "tail": "\n".join(v.get("detail", "") for v in inv_res["violations"][:10])[-3000:],
+            })
+        rat_res = ratchet.check_ratchet(worktree)
+        state["ratchet_passed"] = (rat_res["status"] == "pass")
+        if rat_res["status"] != "pass":
+            ok = False
+            checks.append({
+                "name": "ratchet",
+                "cmd": "riglock ratchet check",
+                "exit_code": 1,
+                "tail": "\n".join(v.get("detail", "") for v in rat_res["violations"][:10])[-3000:],
+            })
         mutation, mutation_reason = ("SKIP", "gate checks failed")
         if ok:
             mutation, mutation_reason = self._run_mutation(
@@ -1026,6 +1085,17 @@ class TaskManager:
             raise TaskError("NOT_READY", f"Task {task_id} is {state.get('state')}, not ready_to_merge.")
 
         worktree, head, main_sha = self._prepare_worktree(state)
+        spec_hashes = state.get("spec_test_hashes") or {}
+        if spec_hashes:
+            from riglock.tasks import proof
+
+            spec_intact, spec_violations = proof.verify_spec_test_hashes(worktree, spec_hashes, head_sha=head)
+            if not spec_intact:
+                raise TaskError(
+                    "SPEC_TEST_MODIFIED",
+                    f"Hash-locked spec test file(s) modified: {[v['file'] for v in spec_violations]}",
+                    violations=spec_violations,
+                )
         if state.get("head_sha") and head != state["head_sha"]:
             raise TaskError("HEAD_MOVED", "HEAD moved since the gate; re-run the gate.")
         if state.get("main_sha") and main_sha != state["main_sha"]:
@@ -1217,6 +1287,11 @@ class TaskManager:
             "head_sha": state.get("head_sha", ""), "main_sha": state.get("main_sha", ""),
             "gate_attempts": state.get("gate_attempts", 0),
             "feature": state.get("feature", ""),
+            "spec_test_hashes": dict(state.get("spec_test_hashes") or {}),
+            "assertion_preserved": bool(state.get("assertion_preserved", True)),
+            "assertion_issues": list(state.get("assertion_issues") or []),
+            "invariants_passed": bool(state.get("invariants_passed", True)),
+            "ratchet_passed": bool(state.get("ratchet_passed", True)),
             "last_failure_fingerprint": state.get("last_failure_fingerprint", ""),
             "failure_fingerprints": list(state.get("failure_fingerprints") or []),
             "same_error_loop": bool(state.get("same_error_loop", False)),
