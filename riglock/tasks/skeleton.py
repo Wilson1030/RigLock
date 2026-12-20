@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from pathlib import Path
+import os
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SKELETON_SCHEMA = "riglock-skeleton-v1"
@@ -20,6 +21,51 @@ def _remap(rel: str) -> str:
         if rel.startswith(prefix):
             return replacement + rel[len(prefix):]
     return rel
+
+
+def _is_link(path: Path) -> bool:
+    """True for symlinks and Windows junctions (never write through either)."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    checker = getattr(os.path, "isjunction", None)
+    if callable(checker):
+        try:
+            return bool(checker(path))
+        except OSError:
+            return True
+    return False
+
+
+def _unsafe_link_paths(dest_root: Path, rels: Sequence[str]) -> list[str]:
+    """Return any symlink/junction component (or escaping parent) blocking a target path."""
+    unsafe: list[str] = []
+    try:
+        root_resolved = dest_root.resolve()
+    except OSError:
+        root_resolved = dest_root
+    for rel in rels:
+        current = dest_root
+        parts = PurePosixPath(rel).parts
+        for part in parts:
+            current = current / part
+            if _is_link(current):
+                try:
+                    label = current.relative_to(dest_root).as_posix()
+                except ValueError:
+                    label = str(current)
+                unsafe.append(label)
+                break
+        else:
+            parent = dest_root / PurePosixPath(rel).parent
+            try:
+                if parent.exists() and not parent.resolve().is_relative_to(root_resolved):
+                    unsafe.append(PurePosixPath(rel).parent.as_posix())
+            except OSError:
+                unsafe.append(PurePosixPath(rel).as_posix())
+    return sorted({item for item in unsafe if item and item != "."})
 
 
 def list_skeletons() -> list[str]:
@@ -63,11 +109,21 @@ def init_skeleton(
         return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_DIRECTORY",
                 "error": f"Target exists and is not a directory: {dest_root}"}
     files = _iter_skeleton_files(source_root)
+    unsafe = _unsafe_link_paths(dest_root, [rel for rel, _ in files])
+    if unsafe:
+        return {
+            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
+            "error": (
+                "Refusing to write through symlink/junction path(s): "
+                + ", ".join(unsafe[:5])
+            ),
+            "target": str(dest_root), "unsafe": unsafe, "files": [],
+        }
     conflicts: list[str] = []
     for rel, src in files:
         dest = dest_root / rel
-        if dest.is_symlink():
-            conflicts.append(rel)
+        if _is_link(dest):
+            unsafe.append(rel)
             continue
         if dest.is_file():
             try:
@@ -75,6 +131,12 @@ def init_skeleton(
                     conflicts.append(rel)
             except OSError:
                 conflicts.append(rel)
+    if unsafe:
+        return {
+            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
+            "error": "Refusing to write through symlink/junction path(s): " + ", ".join(unsafe[:5]),
+            "target": str(dest_root), "unsafe": sorted(set(unsafe)), "files": [],
+        }
     if conflicts and not force:
         return {
             "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_EMPTY",
@@ -86,6 +148,17 @@ def init_skeleton(
         dest_root.mkdir(parents=True, exist_ok=True)
         for rel, src in files:
             dest = dest_root / rel
+            parent = dest.parent
+            while True:
+                if _is_link(dest) or _is_link(parent):
+                    return {
+                        "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
+                        "error": f"Refusing to write through symlink/junction path: {rel}",
+                        "target": str(dest_root), "unsafe": [rel], "files": written,
+                    }
+                if parent == dest_root or parent.parent == parent:
+                    break
+                parent = parent.parent
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(src.read_bytes())
             written.append(rel)

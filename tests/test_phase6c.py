@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -259,6 +260,80 @@ class TestBoundaryCrashProbe(unittest.TestCase):
         for value in ('"../etc/passwd"', "a\\r\\nb", "10 ** 9", "[[]]", "{}", "set()", "False", "True"):
             self.assertIn(value, driver)
 
+    def test_boundary_probe_fails_closed_on_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "spin_mod.py").write_text(
+                "def spin(a: int) -> int:\n"
+                "    while True:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            result = boundary.run_boundary_probe(
+                work, ["spin_mod.py:def spin(a: int) -> int"], timeout=1.0,
+            )
+            self.assertEqual(result["status"], "fail", result)
+            self.assertTrue(result["executed"])
+            self.assertTrue(result.get("timeout"))
+            self.assertTrue(result["violations"])
+            self.assertIn("timed out", " ".join(result["violations"]).lower())
+
+    def test_boundary_probe_fails_closed_on_hard_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "die_mod.py").write_text(
+                "import os\n\n"
+                "def die(a: int) -> int:\n"
+                "    os._exit(1)\n",
+                encoding="utf-8",
+            )
+            result = boundary.run_boundary_probe(work, ["die_mod.py:def die(a: int) -> int"])
+            self.assertEqual(result["status"], "fail", result)
+            self.assertTrue(result["executed"])
+            self.assertEqual(result["crashes"], [])
+            joined = " ".join(result["violations"]).lower()
+            self.assertTrue(
+                "exit" in joined or "result" in joined or "probe" in joined, result["violations"]
+            )
+
+    def test_boundary_probe_isolated_from_stdout_noise_still_reports_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "noisy_mod.py").write_text(
+                "import sys\n\n"
+                "def noisy(a: int) -> int:\n"
+                "    sys.stdout.write('NOISE')\n"
+                "    return a\n\n"
+                "def boom(values: list) -> int:\n"
+                "    return values[3]\n",
+                encoding="utf-8",
+            )
+            interfaces = [
+                "noisy_mod.py:def noisy(a: int) -> int",
+                "noisy_mod.py:def boom(values: list) -> int",
+            ]
+            result = boundary.run_boundary_probe(work, interfaces)
+            self.assertEqual(result["status"], "fail", result)
+            self.assertTrue(result["executed"])
+            self.assertIn("IndexError", {row["exception"] for row in result["crashes"]})
+            self.assertGreater(result["calls"], 0)
+
+    def test_boundary_probe_isolated_from_stdout_noise_without_crashes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "noisy_only.py").write_text(
+                "import sys\n\n"
+                "def noisy(a: int) -> int:\n"
+                "    sys.stdout.write('NOISE')\n"
+                "    return a\n",
+                encoding="utf-8",
+            )
+            result = boundary.run_boundary_probe(work, ["noisy_only.py:def noisy(a: int) -> int"])
+            self.assertEqual(result["status"], "pass", result)
+            self.assertTrue(result["executed"])
+            self.assertEqual(result["crashes"], [])
+            self.assertGreater(result["calls"], 0)
+
 
 class TestBoundaryGateIntegration(unittest.TestCase):
     def _repo_with_crashy_add(self, tmp: Path) -> Path:
@@ -305,6 +380,36 @@ class TestBoundaryGateIntegration(unittest.TestCase):
                 res2 = mgr.gate("t-boundary", dispatch_id="d1", timeout=90.0)
                 self.assertNotEqual(res2.get("status"), "fail", res2)
                 self.assertNotIn("boundary_probe", [c["name"] for c in res2.get("checks", [])])
+            finally:
+                git_gate.WORKTREE_ROOT = old_root
+
+    def test_gate_fails_closed_when_boundary_probe_child_hard_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = self._repo_with_crashy_add(tmp)
+            old_root = git_gate.WORKTREE_ROOT
+            git_gate.WORKTREE_ROOT = tmp / "worktrees"
+            try:
+                mgr = TaskManager(repo, state_root=tmp / "state", hmac_key_file=tmp / "secrets" / "hmac.key")
+                init = mgr.init("t-hardexit", paths=["src/python_lib/addmod.py"],
+                                author_dispatch_id="d1", feature="add")
+                wt = Path(init["worktree"])
+                (wt / "src" / "python_lib" / "addmod.py").write_text(
+                    "import os\n\n"
+                    "def add(a: int, b: int) -> int:\n"
+                    "    os._exit(1)\n",
+                    encoding="utf-8",
+                )
+                _git(wt, "add", ".")
+                _git(wt, "commit", "-m", "boundary probe hard exit")
+                res = mgr.gate("t-hardexit", dispatch_id="d1", timeout=90.0)
+                self.assertEqual(res["status"], "fail", res)
+                checks = mgr.load("t-hardexit")["checks"]
+                probe_rows = [c for c in checks if c["name"] == "boundary_probe"]
+                self.assertEqual(len(probe_rows), 1, checks)
+                self.assertNotEqual(probe_rows[0]["exit_code"], 0)
+                self.assertTrue(probe_rows[0]["tail"].strip())
+                self.assertTrue(res.get("failure_fingerprint"))
             finally:
                 git_gate.WORKTREE_ROOT = old_root
 
@@ -466,29 +571,54 @@ class TestQueueClosedLoop(unittest.TestCase):
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["code"], "SNAPSHOT_TAMPERED")
 
-    def test_queue_finalization_refuses_delivery_on_one_byte_render_drift(self) -> None:
+    def test_queue_finalization_refuses_delivery_on_real_one_byte_disk_drift(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = _build_repo(Path(td), ["add"])
+            head_before = _git(repo, "rev-parse", "HEAD")
+            doc = repo / ".project" / "PROJECT.md"
+            original = doc.read_bytes()
+            doc.write_bytes(original + b" ")
+            self.assertEqual(renderer.check_docs(repo)["status"], "fail")
+
             executor = _impl_writer({("add", 1): "return a + b"})
-            original = renderer.check_docs
-
-            def drifted(repo_arg, out_dir=None):
-                payload = original(repo_arg, out_dir)
-                payload["status"] = "fail"
-                payload["drift"] = [{"file": "PROOF.md", "reason": "byte_diff", "detail": "1 byte drift"}]
-                return payload
-
-            renderer.check_docs = drifted  # type: ignore[assignment]
-            try:
-                report = queue.QueueRunner(
-                    repo, manifest_path=repo / "manifest.json", executor=executor, goal="drift",
-                ).run()
-            finally:
-                renderer.check_docs = original  # type: ignore[assignment]
+            report = queue.QueueRunner(
+                repo, manifest_path=repo / "manifest.json", executor=executor, goal="real disk drift",
+            ).run()
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["delivery"], "refused")
             self.assertEqual(report["finalization"]["render_check"]["status"], "fail")
+            drift_files = [row.get("file") for row in report["finalization"]["render_check"]["drift"]]
+            self.assertIn("PROJECT.md", drift_files)
             self.assertEqual(report["finalization"]["merge"]["status"], "skipped")
+            # The drifted bytes are not silently overwritten and no merge commit is created.
+            self.assertEqual(doc.read_bytes(), original + b" ")
+            self.assertEqual(_git(repo, "rev-parse", "HEAD"), head_before)
+
+    def test_queue_finalization_refuses_proof_doc_drift_too(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            doc = repo / ".project" / "PROOF.md"
+            doc.write_bytes(doc.read_bytes() + b"!")
+            executor = _impl_writer({("add", 1): "return a + b"})
+            report = queue.QueueRunner(
+                repo, manifest_path=repo / "manifest.json", executor=executor, goal="proof drift",
+            ).run()
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(report["delivery"], "refused")
+            drift_files = [row.get("file") for row in report["finalization"]["render_check"]["drift"]]
+            self.assertIn("PROOF.md", drift_files)
+
+    def test_queue_finalization_clean_rerender_still_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            executor = _impl_writer({("add", 1): "return a + b"})
+            report = queue.QueueRunner(
+                repo, manifest_path=repo / "manifest.json", executor=executor, goal="clean",
+            ).run()
+            self.assertEqual(report["status"], "pass", report.get("finalization"))
+            self.assertEqual(report["delivery"], "ready")
+            self.assertEqual(report["finalization"]["render_check"]["status"], "pass")
+            self.assertEqual(report["finalization"]["merge"]["status"], "committed")
 
 
 class TestTightenedTemplatesAndSkeleton(unittest.TestCase):
@@ -586,6 +716,80 @@ class TestTightenedTemplatesAndSkeleton(unittest.TestCase):
                 rc = cli.main(["skeleton", "init", "--target", str(Path(td) / "cli-lib"), "--json"])
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(buf.getvalue())["skeleton"], "python-lib")
+
+    def test_skeleton_force_refuses_symlink_file_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            target = base / "lib"
+            self.assertEqual(skeleton.init_skeleton(target)["status"], "ok")
+            outside = base / "outside.py"
+            outside.write_text("KEEP = 1\n", encoding="utf-8")
+            link = target / "src" / "python_lib" / "__init__.py"
+            link.unlink()
+            try:
+                os.symlink(outside, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation unavailable on this host (no SeCreateSymbolicLinkPrivilege)")
+            out = skeleton.init_skeleton(target, force=True)
+            self.assertEqual(out["status"], "fail", out)
+            self.assertEqual(out["code"], "TARGET_SYMLINK_UNSAFE")
+            self.assertTrue(out.get("unsafe"))
+            # Never write through the link into the outside file.
+            self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP = 1\n")
+            self.assertTrue(link.is_symlink())
+
+    def test_skeleton_force_refuses_symlink_or_junction_parent_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            target = base / "lib"
+            self.assertEqual(skeleton.init_skeleton(target)["status"], "ok")
+            outside = base / "outside_tests"
+            outside.mkdir()
+            shutil.rmtree(target / "tests")
+            linked = False
+            if os.name == "nt":
+                proc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(target / "tests"), str(outside)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                )
+                linked = proc.returncode == 0
+            else:
+                try:
+                    os.symlink(outside, target / "tests")
+                    linked = True
+                except (OSError, NotImplementedError):
+                    linked = False
+            if not linked:
+                self.skipTest("junction/symlink creation unavailable on this host")
+            out = skeleton.init_skeleton(target, force=True)
+            self.assertEqual(out["status"], "fail", out)
+            self.assertEqual(out["code"], "TARGET_SYMLINK_UNSAFE")
+            self.assertIn("tests", " ".join(out.get("unsafe") or []))
+            # The outside directory must not receive skeleton files through the link.
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_skeleton_force_refuses_link_at_exact_destination_path(self) -> None:
+        if os.name != "nt":
+            self.skipTest("junction coverage is Windows-specific; POSIX symlink test covers this path")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            target = base / "lib"
+            self.assertEqual(skeleton.init_skeleton(target)["status"], "ok")
+            outside = base / "outside_dir"
+            outside.mkdir()
+            link = target / "src" / "python_lib" / "__init__.py"
+            link.unlink()
+            proc = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            if proc.returncode != 0:
+                self.skipTest("junction creation unavailable on this host")
+            out = skeleton.init_skeleton(target, force=True)
+            self.assertEqual(out["status"], "fail", out)
+            self.assertEqual(out["code"], "TARGET_SYMLINK_UNSAFE")
+            self.assertIn("src/python_lib/__init__.py", " ".join(out.get("unsafe") or []))
+            self.assertEqual(list(outside.iterdir()), [])
 
     def test_package_files_allowlist_covers_new_modules_skeletons_and_templates(self) -> None:
         pkg = json.loads((PROJECT_ROOT / "package.json").read_text(encoding="utf-8"))

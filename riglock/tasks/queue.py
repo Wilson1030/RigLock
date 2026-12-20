@@ -13,6 +13,7 @@ rolled back immediately with no second call. No model name is hardcoded here.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -416,12 +417,79 @@ class QueueRunner:
         entry["rolled_back"] = self._rollback(owned)
 
     # --- finalization --------------------------------------------------
+    def _locked_doc_drift(self) -> list[dict[str, Any]]:
+        """Compare on-disk rendered docs against the confirmed snapshot's locked doc hashes."""
+        locked = self.snapshot.get("rendered_docs") if isinstance(self.snapshot, Mapping) else None
+        if not isinstance(locked, Mapping) or not locked:
+            return []
+        out_dir = self.repo / renderer.DEFAULT_OUT_DIR_REL
+        drift: list[dict[str, Any]] = []
+        for name in renderer.RENDERED_DOC_NAMES:
+            entry = locked.get(name)
+            expected_sha = str(entry.get("sha256") or "") if isinstance(entry, Mapping) else ""
+            if not expected_sha:
+                continue
+            path = out_dir / name
+            try:
+                actual = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
+            except OSError:
+                actual = b""
+            candidates = {hashlib.sha256(actual).hexdigest()} if actual else {""}
+            if b"\r\n" in actual:
+                candidates.add(hashlib.sha256(actual.replace(b"\r\n", b"\n")).hexdigest())
+            if expected_sha not in candidates:
+                drift.append({
+                    "file": name,
+                    "reason": "locked_doc_drift",
+                    "detail": f"Disk bytes differ from confirmed snapshot hash {expected_sha[:12]}.",
+                })
+        return drift
+
     def _finalize(self, proven: list[str]) -> dict[str, Any]:
+        # 1) Pre-write drift detection: never overwrite drifted locked docs. Both the
+        #    deterministic renderer check and the snapshot's locked doc hashes must be clean.
+        pre_check = renderer.check_docs(self.repo)
+        pre_drift = list(pre_check.get("drift") or [])
+        locked_drift = self._locked_doc_drift()
+        if pre_drift or locked_drift:
+            return {
+                "status": "fail",
+                "pre_write_drift": True,
+                "render": {"status": "skipped", "out_dir": pre_check.get("out_dir")},
+                "render_check": {"status": "fail", "drift": pre_drift + locked_drift},
+                "merge": {"status": "skipped", "pushed": False, "features": []},
+            }
+        # 2) Clean locked docs are re-rendered from the final contract + proof state.
         render = renderer.render_and_write(self.repo)
         check = renderer.check_docs(self.repo)
+        post_drift = list(check.get("drift") or [])
+        # 3) Explicit post-write byte verification against the deterministic render.
+        if render.get("status") == "ok":
+            try:
+                expected = renderer.render_docs(self.repo)
+            except Exception as exc:  # pragma: no cover - defensive
+                post_drift.append({"file": "*", "reason": "render_error", "detail": str(exc)})
+            else:
+                out_dir = self.repo / renderer.DEFAULT_OUT_DIR_REL
+                for name in renderer.RENDERED_DOC_NAMES:
+                    path = out_dir / name
+                    try:
+                        actual = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+                    except OSError:
+                        actual = None
+                    if actual is None:
+                        post_drift.append({"file": name, "reason": "missing",
+                                           "detail": "Rendered doc missing after write."})
+                        continue
+                    if actual != expected[name] and actual.replace(b"\r\n", b"\n") != expected[name]:
+                        post_drift.append({
+                            "file": name, "reason": "post_write_byte_diff",
+                            "detail": "Post-write bytes differ from the deterministic render.",
+                        })
+        post_ok = check.get("status") == "pass" and not post_drift
         merge: dict[str, Any] = {"status": "skipped", "pushed": False, "features": []}
         is_git = (self.repo / ".git").exists()
-        if render.get("status") == "ok" and check.get("status") == "pass" and proven and is_git:
+        if render.get("status") == "ok" and post_ok and proven and is_git:
             files = sorted({rel for fid in proven for rel in (self.features[fid].get("owned_files") or [])})
             docs = [f".project/{name}" for name in renderer.RENDERED_DOC_NAMES]
             add = _git(self.repo, "add", "--", *(files + docs))
@@ -432,7 +500,7 @@ class QueueRunner:
             elif staged.returncode == 0:
                 merge = {"status": "noop", "pushed": False, "features": proven}
             else:
-                commit = _git(self.repo, "commit", "--no-verify", "-m",
+                commit = _git(self.repo, "commit", "-m",
                               f"riglock queue: merge {len(proven)} proven feature(s)")
                 if commit.returncode != 0:
                     merge = {"status": "failed", "pushed": False, "features": proven,
@@ -440,15 +508,12 @@ class QueueRunner:
                 else:
                     sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
                     merge = {"status": "committed", "pushed": False, "features": proven, "sha": sha}
-        ok = (
-            render.get("status") == "ok"
-            and check.get("status") == "pass"
-            and merge.get("status") != "failed"
-        )
+        ok = render.get("status") == "ok" and post_ok and merge.get("status") != "failed"
         return {
             "status": "pass" if ok else "fail",
+            "pre_write_drift": False,
             "render": {"status": render.get("status"), "out_dir": render.get("out_dir")},
-            "render_check": {"status": check.get("status"), "drift": check.get("drift") or []},
+            "render_check": {"status": "pass" if post_ok else "fail", "drift": post_drift},
             "merge": merge,
         }
 

@@ -8,15 +8,22 @@ Only uncaught crash exceptions (``KeyError``, ``IndexError``,
 ``ZeroDivisionError``, ``AttributeError``, ``RecursionError``,
 ``UnboundLocalError``) are flagged as gate failures. Contract rejections
 (``ValueError``, ``TypeError``) and normal return values are NOT failures.
+
+The probe fails CLOSED: a timeout, a non-zero child exit, a hard exit, or a
+missing/unparseable result is reported as ``status = fail`` (never silently
+passed). Driver results are written to a dedicated temp result file instead of
+stdout, so user ``print()`` output can never corrupt the verdict.
 """
 
 from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -71,6 +78,7 @@ FALLBACK = ["", 0, [], {}]
 def main():
     root = sys.argv[1]
     specs = json.loads(sys.argv[2])
+    result_path = sys.argv[3]
     for extra in (root + "/src", root):
         if extra not in sys.path:
             sys.path.insert(0, extra)
@@ -110,7 +118,8 @@ def main():
                         "exception": name,
                         "args": repr(args)[:120],
                     })
-    print(json.dumps({"calls": calls, "crashes": crashes}))
+    with open(result_path, "w", encoding="utf-8") as handle:
+        json.dump({"calls": calls, "crashes": crashes}, handle)
 
 
 main()
@@ -192,28 +201,53 @@ def run_boundary_probe(
     if not specs:
         return {
             "status": "pass", "executed": False, "interfaces": 0, "calls": 0,
-            "crashes": [], "violations": [],
+            "crashes": [], "violations": [], "errors": [], "timeout": False,
         }
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-B", "-c", _DRIVER, str(root), json.dumps(specs, ensure_ascii=False)],
-            cwd=str(root), shell=False, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=timeout, env=scrubbed_env(),
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {
-            "status": "pass", "executed": False, "interfaces": len(specs), "calls": 0,
-            "crashes": [], "violations": [], "note": f"probe did not run: {type(exc).__name__}",
-        }
+    handle, raw_result_path = tempfile.mkstemp(prefix="riglock_boundary_", suffix=".json")
+    os.close(handle)
+    result_path = Path(raw_result_path)
+    errors: list[str] = []
+    timed_out = False
+    returncode: int | None = None
     data: dict[str, Any] = {}
-    lines = [line for line in (proc.stdout or "").splitlines() if line.strip()]
-    if lines:
+    try:
         try:
-            parsed = json.loads(lines[-1])
-            if isinstance(parsed, dict):
-                data = parsed
-        except ValueError:
-            data = {}
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", _DRIVER, str(root), json.dumps(specs, ensure_ascii=False),
+                 str(result_path)],
+                cwd=str(root), shell=False, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout, env=scrubbed_env(),
+            )
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            errors.append(f"boundary probe timed out after {timeout}s")
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"boundary probe launch failed: {type(exc).__name__}: {exc}")
+        if returncode is not None and returncode != 0:
+            errors.append(f"boundary probe child exited with code {returncode}")
+        raw = ""
+        try:
+            raw = result_path.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                errors.append(f"boundary probe result is not valid JSON: {exc}")
+            else:
+                if isinstance(parsed, dict) and isinstance(parsed.get("crashes"), list):
+                    data = parsed
+                else:
+                    errors.append("boundary probe result is malformed")
+        elif not errors:
+            errors.append("boundary probe produced no result")
+    finally:
+        try:
+            result_path.unlink()
+        except OSError:
+            pass
     crashes = [
         row for row in (data.get("crashes") or [])
         if isinstance(row, dict) and str(row.get("exception")) in CRASH_TYPES
@@ -223,11 +257,14 @@ def run_boundary_probe(
         f"for args {row.get('args', '')} ({row.get('file', '')})"
         for row in crashes
     ]
+    violations.extend(errors)
     return {
-        "status": "fail" if crashes else "pass",
-        "executed": True,
+        "status": "fail" if (crashes or errors) else "pass",
+        "executed": bool(returncode is not None or timed_out),
         "interfaces": len(specs),
         "calls": int(data.get("calls", 0) or 0),
         "crashes": crashes,
         "violations": violations,
+        "errors": errors,
+        "timeout": timed_out,
     }

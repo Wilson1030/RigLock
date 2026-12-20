@@ -238,7 +238,7 @@ Measured on this repository's benchmark sample:
 | RigLock capped prompt bytes (max / mean) | `5055` / `3420` |
 | Prompt-byte ratio, baseline vs RigLock (max / mean) | `4.49x` / `6.63x` |
 
-These are measured sample ratios on the benchmark repository only; no KV-Cache discount or larger-repository multiplier is claimed.
+These are measured sample ratios on the benchmark repository only; absolute byte counts vary slightly by OS and temp-path length (a Windows run measured `max_prompt_bytes=5191`, baseline `22721`, mean `3454`, ratios `4.38x`/`6.58x`) while the four hard criteria and `immutable_prefix_byte_identical` hold identically. No KV-Cache discount or larger-repository multiplier is claimed.
 
 ## Works With BiteLock
 
