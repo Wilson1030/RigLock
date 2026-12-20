@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from riglock.cli import main
-from riglock.models import _probe
+from riglock.models import _probe, model_identity
 from riglock.solver import solve_tiers
 
 REPO = Path(__file__).resolve().parents[1]
@@ -121,6 +121,58 @@ class TestModels(unittest.TestCase):
             self.assertEqual(_probe("orca", "codex"), {"codex": [{"id": "gpt-6.8-sol", "efforts": []}]})
             self.assertNotIn("OPENAI_API_KEY", run.call_args.kwargs["env"])
             self.assertNotIn("ANTHROPIC_API_KEY", run.call_args.kwargs["env"])
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 5.0)  # CHANGED
+
+    def test_unversioned_and_multi_version_model_upgrades(self) -> None:  # CHANGED
+        self.assertEqual(model_identity("gemini-helium"), ("", "gemini-helium", ()))
+        self.assertEqual(model_identity("gemini-helium-2.1"), ("", "gemini-helium", (2, 1)))
+        self.assertEqual(model_identity("gemini-4-hydrogen-2"), ("", "gemini-hydrogen", (4, 2)))
+        cases = (
+            ("gemini-helium", ("gemini-helium", "gemini-helium-2.1", "gemini-4-neon-9"), "gemini-helium-2.1"),
+            ("gemini-4-hydrogen-2", ("gemini-4-hydrogen-2.1", "gemini-4-hydrogen-3", "gemini-4-neon-9"), "gemini-4-hydrogen-3"),
+            ("gemini-helium-2.1", ("gemini-helium-2.2", "gemini-helium-3"), "gemini-helium-3"),
+        )
+        for current, candidates, expected in cases:
+            with self.subTest(current=current):
+                self.manifest.write_text(json.dumps({"model_tiers": {"TIER_BUILD": {
+                    "provider": "gemini", "agent": "gemini", "model": current, "effort": "high"}}}), encoding="utf-8")
+                self.catalog.write_text(json.dumps({"providers": {"gemini": [
+                    {"id": candidate, "efforts": ["high"]} for candidate in candidates
+                ]}}), encoding="utf-8")
+                status, out, err = self.model_command("check", "--json", "--offline", "--catalog", str(self.catalog))
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual([u["new"] for u in json.loads(out)["updates"]], [expected])
+
+    def test_failed_probe_and_fetch_are_not_cached(self) -> None:  # CHANGED
+        url = "https://example.invalid/models"
+        with (
+            patch("riglock.models.shutil.which", return_value="orca"),
+            patch("riglock.models._probe", return_value=None) as probe,
+            patch("riglock.models._fetch_catalog", return_value=None) as fetch,
+            patch("riglock.models.time.time", return_value=300_000.0),
+        ):
+            for _ in range(2):
+                status, out, _ = self.model_command("check", "--json", "--catalog-url", url)
+                self.assertEqual((status, json.loads(out)), (0, {"updates": []}))
+            self.assertEqual((probe.call_count, fetch.call_count), (2, 2))
+        with (
+            patch("riglock.models.shutil.which", return_value="orca"),
+            patch("riglock.models._probe", return_value={"codex": []}) as probe,
+            patch("riglock.models.time.time", return_value=300_000.0),
+        ):
+            for _ in range(2):
+                self.model_command("check", "--json")
+            self.assertEqual(probe.call_count, 1)
+
+    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:  # CHANGED
+        with (
+            patch("riglock.models.shutil.which", return_value="orca"),
+            patch("riglock.models._probe", return_value={"codex": ["gpt-6.8-sol"]}) as probe,
+        ):
+            status, _, err = self.command("reconfigure", "--target-dir", str(self.workspace), "--yes", "--dry-run")
+            self.assertEqual(status, 0, err)
+            self.assertEqual(probe.call_count, 1)
+        self.assertFalse((self.root / "state" / "riglock" / "models").exists())
 
     def test_startup_is_notice_only_without_approval(self) -> None:
         catalog = ("--offline", "--catalog", str(self.catalog))
