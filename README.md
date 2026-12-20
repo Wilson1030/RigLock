@@ -1,5 +1,7 @@
 # RigLock
 
+English | [简体中文](./README.zh-CN.md)
+
 Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock is a local-first orchestration and guardrail layer: it routes work across 8 deterministic tiers based on the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks via `riglock check` with **zero forced Git hooks** (run manually or in CI, or opt in to pre-commit chaining with `--with-hook`). It runs on your machine with zero telemetry by default.
 
 [![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)

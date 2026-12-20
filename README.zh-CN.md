@@ -1,0 +1,217 @@
+# RigLock
+
+[English](./README.md) | 简体中文
+
+写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 是一套本地优先的编排与护栏层：它根据你已经订阅的模型服务商，把任务确定性地路由到 8 个层级；强制执行冷启动独立验证（写代码的派发不能自己批准自己）；并通过 `riglock check` 运行零 Token 静态检查，**不强制安装任何 Git Hook**（可以手动跑、放进 CI，也可以用 `--with-hook` 主动接入 pre-commit 链）。所有流程都在本机运行，默认零遥测。
+
+[![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
+[![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+https://github.com/user-attachments/assets/093bf743-50d0-4e1d-b059-e7f89d7c39f4
+
+这段 40 秒的演示视频展示了安装方式、五步配置向导、需经所有者确认的模型更新，以及本地 Strike-1 修复后通过零 Token 门禁的完整过程。
+
+## 安装
+
+环境要求：**Python 3.10+** 和 **Git**。Node.js 18+ 为可选项，用于运行基于 `@clack/prompts` 的交互式终端界面；如果没有安装 Node.js，RigLock 会自动回退到零依赖的 Python ANSI 向导。
+
+使用 Node.js 18+ 一键初始化：
+
+```sh
+npx @wilson1030/riglock init
+```
+
+macOS / Linux 一键安装：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Wilson1030/riglock/main/install.sh | sh
+```
+
+Windows（PowerShell 5.1+ 或 7+）一键安装：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Wilson1030/RigLock/main/install.ps1 | Out-String | iex"
+```
+
+在写入任何文件前，可以先运行 `riglock init --yes --dry-run`（或 `python3 -B init.py --yes --dry-run`）预览将要改动的内容。Windows、macOS、Linux、与 Husky 共存以及升级说明请参考 [docs/INSTALL.md](docs/INSTALL.md)。
+
+交互式初始化在应用配置后，会提供两个默认选“否”的可选项：安装可选的 BiteLock 二进制文件，或在 GitHub 上给项目点 Star。这两个操作在联网访问 GitHub 前都需要你明确同意。使用 `--yes`、`--dry-run` 或在非交互式终端下运行时，都不会弹出这两个提示。
+
+<details>
+<summary>手动下载校验压缩包，或从源码克隆运行</summary>
+
+从 [GitHub Releases](https://github.com/Wilson1030/riglock/releases/tag/v0.1.0) 下载 `riglock-v0.1.0.tar.gz`（macOS/Linux）或 `riglock-v0.1.0.zip`（Windows）以及 `SHA256SUMS.txt`。
+
+```sh
+# macOS / Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+tar -xzf riglock-v0.1.0.tar.gz && cd riglock-v0.1.0
+./install.sh
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash -Algorithm SHA256 .\riglock-v0.1.0.zip
+Expand-Archive .\riglock-v0.1.0.zip -DestinationPath .
+cd riglock-v0.1.0
+.\install.ps1
+```
+
+也可以直接克隆仓库运行，不需要 npm 依赖：
+
+```sh
+git clone https://github.com/Wilson1030/riglock.git
+cd riglock
+python3 -B init.py
+```
+
+</details>
+
+## 支持的宿主与 Agent
+
+| 宿主 / Agent | 托管入口文件 | 状态与清单 | Skills 目录 |
+| :--- | :--- | :--- | :--- |
+| **xAI Grok** (`grok`) | `AGENTS.md` | `.riglock/manifest.json` | `.agents/skills/` |
+| **Orca** | `SOUL.md` + `dept/CHARTER.md` | `dept/manifest.json` | `dept/skills/` |
+| **Claude Code** | `CLAUDE.md` | `.riglock/manifest.json` | `.claude/skills/` |
+| **Codex CLI** | `AGENTS.md` | `.riglock/manifest.json` | `.agents/skills/` |
+| **Cursor** | `.cursor/rules/riglock.mdc` | `.riglock/manifest.json` | — |
+| **Gemini / Antigravity** | `AGENTS.md` | `.riglock/manifest.json` | `.agents/skills/` |
+| **DeepSeek / Pi** | `AGENTS.md` | `.riglock/manifest.json` | `.agents/skills/` |
+| **Generic** | `AGENTS.md` | `.riglock/manifest.json` | — |
+
+仓库里原有的宿主配置文件（`AGENTS.md`、`CLAUDE.md`、`.cursor/rules/riglock.mdc` 以及已有的 skills）会自动保留，除非显式传入 `--force`。
+
+## 订阅降级矩阵
+
+RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，具体运行模式取决于可用工程类服务商的数量。Grok 可用时默认负责外部调研层，只有在它是唯一配置的服务商时才算作工程类服务商。输入顺序不会影响最终路由方案。
+
+| 工程类服务商数量 | 路由模式 | 验证边界 |
+| :--- | :--- | :--- |
+| **3+**（例如 Anthropic + OpenAI + Gemini + DeepSeek） | `full-heterogeneous` | 跨厂商盲审 + 独立的轻量构建与侦察层 |
+| **2**（例如 OpenAI + Gemini） | `dual-vendor` | 保留跨厂商盲审；轻量构建与侦察层共用 |
+| **1**（单一服务商） | `single-vendor` | 强制冷启动隔离（`author_dispatch_id != verifier_dispatch_id`） |
+| **0**（无 LLM 服务商） | `gate-only` | 启用零 Token 的确定性 Git 与静态质量门禁 |
+
+![RigLock 第 3 步确定性分层路由预览](assets/wizard.png)
+
+## 架构概览
+
+当前代码实现的是 **PED 6.0**。RigLock 的安装包和发布归档使用各自的版本号：新生成的 manifest 会在 `ped_version` 中记录架构版本，在 `version` 中记录包版本；升级时会保留用户原有的 manifest。
+
+关于单角色路由、重复派发检测、紧凑源码切片、固定版本审查交接以及可选的按模型统计，详见 [PED 6.0 工作流](docs/ARCHITECTURE.md#ped-60-workflow)。
+
+![RigLock 端到端执行与治理流程](assets/architecture.svg)
+
+### 常驻协调器与 8 层分级架构
+
+每条编排工作流只有一个常驻协调器（`TIER_ORCHESTRATE`），负责和开发者对齐需求与验收标准、拆分互不冲突的子任务、安排共享改动的顺序，并掌握 HMAC 签名和最终合并权限。运行目标是**每个任务 2–4 轮协调器交互**。机械检查和修复诊断全部由本地脚本以零 LLM Token 完成，因此协调器可以直接派发 Worker，不需要额外的 LLM 中间管理层。Worker 按需启动，只拿任务相关的最小上下文，并在一次性的隔离 Git worktree 中运行。`gate-only` 模式不需要协调器。
+
+| 层级 | 职责 | 并发规则 | Token 与审批边界 |
+| :--- | :--- | :--- | :--- |
+| `TIER_ORCHESTRATE` | 与人类对齐范围、定义验收标准、派发任务、签署凭证并批准合并。 | 每条工作流仅一个常驻协调器。 | 将需求对齐与合并权限集中在一个会话内，位于 Worker 的 worktree 之外。 |
+| `TIER_RECON` | 调研陌生仓库或检索笔记库上下文，返回关键发现。 | 只读；任务独立时可并行。 | 为构建者提供聚焦的上下文切片，避免重复探索。 |
+| `TIER_BUILD_LIGHT` | 修改文档、配置、JSON/YAML 或格式调整；执行受限的 Strike-1 局部修复。 | 互不重叠的编辑可并行；修复任务在同一通道内紧跟失败检查执行。 | 使用精简的门禁诊断信息，在可用时优先选用低成本模型。 |
+| `TIER_BUILD` | 在确定性上下文切片完成后，实现明确范围内的代码改动。 | 文件与契约互不重叠时可并行。 | 限制实现阶段的上下文体积；作者不能独立验证自己的派发。 |
+| `TIER_CORE` | 修改共享 Schema、公开 API 或紧耦合的核心逻辑。 | 对共享契约强制串行。 | 避免冲突修改和反复集成返工。 |
+| `TIER_VERIFY` | 依据审计简报，从冷启动独立复测高风险候选改动。 | 在候选改动通过门禁后运行；相互独立且已锁定版本的候选可并行验证。 | 即使在单厂商模式下也强制要求 `author_dispatch_id != verifier_dispatch_id`。 |
+| `TIER_AUDIT` | 锁定高风险红测、质疑前置假设，或执行冷启动 Strike-2 救援。 | 按需触发；救援在同一任务 Strike-1 之后执行。 | 仅在风险高或反复失败时动用更深层推理；高风险路径下救援作者仍需独立验证者复核。 |
+| `TIER_RESEARCH_EXTERNAL` | 在明确需要时收集外部资料与证据。 | 按需触发；独立问题可并行。 | 将外部调研上下文隔离在默认工程路径之外。 |
+
+本地门禁通过后，低风险的 Oracle-Direct 路径只需要确定性证据即可由协调器批准；高风险路径则会追加一名冷启动验证者，并在合并到 `main` 前于外部协调器的 HMAC 边界校验签名证据。如果门禁失败，紧凑的 Strike-1 修复或冷启动 Strike-2 救援必须重新通过门禁；触发 Strike-3 则停止自动重试。更多关于宿主、worktree 和 Hook 契约的细节，见 [RigLock 架构文档](docs/ARCHITECTURE.md)。
+
+## 核心工程设计
+
+### 1. 冷启动防自审与协调器 HMAC 信任边界
+
+写代码的人已经带入了实现时的假设，很难像旁观者一样挑刺。RigLock 的流程会把验证交给另一个冷启动派发，只要发现 `author_dispatch_id == verifier_dispatch_id` 就直接拒绝通过结果。协调器使用 HMAC-SHA256 对派发元数据和验收结论绑定签名，密钥存放在所有 Git 仓库和 worktree 之外，Worker 无法改动或提交它。即使不通过 Orca 运行，RigLock 也会强制执行这条路径边界。
+
+### 2. 零 Token 护栏优先与可选的 BiteLock Rust 核心
+
+对暂存区改动运行 `riglock check`，可以零 Token 拦截诸如未使用导入等确定性违规。本地检查脚本还支持检测 Python 循环导入、预设的架构边界，以及 CSV、DOCX 和 UI Token 的产物契约。对于符合条件的 Python 改动，变异探测（mutation probe）会在临时副本中改写变动逻辑并运行指定测试，检验测试是否真能抓住回归。加上 `--spine auto` 后，只要本机存在 BiteLock 二进制文件、策略和凭证，RigLock 就会自动切换到原生 Rust 门禁。详见[与 BiteLock 配合使用](#与-bitelock-配合使用)。
+
+### 3. 盲测上下文消融审计与可选每周膨胀检查
+
+[`context-ablation-audit` 技能](riglock/templates/skills/context-ablation-audit/SKILL.md.tmpl)用来检验写给 Agent 的指令到底值不值得占 Prompt 空间：
+
+1. 用本地脚本清点文档、规则和技能的精确字节数，区分重复信息、可机械强制的规则和需要主观判断的指导。
+2. 把能机械检查的要求挪进 lint、类型检查、CI 或测试，删掉只是复述代码或类型的文字。
+3. 在跑代表性任务前先定好评分标准和删减规则，对比 A（完整指令）、B（仅领域指令）和 C（极简根指令），把输出匿名交给独立验证者评审，并结合自动化探针打分。
+4. 删掉缺失后仍满足删减规则的段落，保留删除后会引发回归的精简指导，并把重复出现的错误沉淀为自动检查。
+
+仓库所有者还可以安排每周一次的零 Token 清点，对比基线标记文档膨胀并在超标时触发审计。清点本身完全在本地运行、可单独使用；盲测评估只在你实际执行时才会调用模型。
+
+### 4. Strike-1 / Strike-2 / Strike-3 熔断与受限复用
+
+触发 Strike-1 时，当前 Worker 会拿到一段精简 JSON（包含出错文件、行号、原因和修复提示）并获得一次本地修复机会。如果再次失败，任务会转交给冷启动的 `TIER_AUDIT` 派发做定向救援。触发 Strike-3 则停止自动重试，把失败现场交回协调器或开发者处理，防止卡死的任务无限烧额度。
+
+### 5. 按需加载技能与零 Token AST 上下文切片
+
+技能正文平时都留在磁盘上，不常驻 Prompt：在 Orca（`dept/skills/`）里，连摘要都不会放进常驻 Prompt（0 常驻 Token），直到协调器显式挂载；在 Claude Code、Codex 和 Grok（`.claude/skills/`、`.agents/skills/`）里，宿主只在启动时索引一行 frontmatter 摘要用于意图匹配，命中后才按需加载完整的 `SKILL.md`。针对 Python 项目，`context_slice.py` 会从 `.project/FEATURE_MAP.json` 定位受影响的功能，通过 AST 提取相关符号骨架，并在配置的 Token 预算内查找反向调用方，让 Worker 不用把整个模块塞进 Prompt 就能直接动手。
+
+### 6. 感知订阅的层级降级与零强制 Hook
+
+路由求解器会根据已确认的服务商自动分配 8 个层级：3 家及以上支持专职通道；2 家共享轻量构建和侦察能力，同时保持跨厂商验证；1 家则在同厂商内保持作者与验证者派发隔离；0 家则只启用本地门禁。RigLock 不安装任何 Agent 运行时 Hook；你可以手动或在 CI 中运行 `riglock check`，也可以通过 `--with-hook` 主动接入 Git pre-commit 链。
+
+### 7. 需经所有者确认的启动模型更新
+
+启动时，`init`（已有 manifest 时）、`reconfigure` 和 `doctor` 会检查 `manifest.json` 中已配置的服务商。RigLock 只会推荐同一系列的新版本模型，并保留每个层级原本的推理强度（effort）设置。交互式运行支持“全部更新 / 选择更新 / 跳过”，自动化环境只打印提示。你也可以随时运行 `riglock models` 检查或批准更新，或用 `--offline` 跳过服务商探测和公开目录请求。
+
+### 8. 极致优化与 Token 瘦身
+
+挂载 `extreme-optimization` 可以执行一次可量化的专项优化：定位性能瓶颈（`100x-speed`）、清理死代码与多余抽象（`delete-half`）、把历史 Bug 修复转成属性测试（`bugs-to-property-tests`）、证明不变量或构造反例（`prove-or-break-invariants`），或用确定性脚本和 AST 切片压低 Token 消耗（`cut-token-burn`）。
+
+按需运行 `riglock audit-check` 可检查 Agent 文档与代码行数预算：用 `--write-baseline <file>` 记录本地源码基线，再用 `--baseline <file>` 做对比；传入 `--telemetry <file>` 可结合本地合并记录查看近期的 Strike 率、延迟和 Token 消耗。未超阈值时静默退出，超标时输出 JSON 建议并以退出码 2 返回。你可以手动执行，也可以接入自己的定时任务。
+
+## 内置技能（按需加载）
+
+技能正文永远不会常驻在 Prompt 里。在 **Orca**（`dept/skills/`）中，技能在协调器显式挂载或所有者调用前产生 **0 常驻 Token**（连摘要也不加载）。在 **Claude Code / Codex / Grok**（`.claude/skills/`、`.agents/skills/`）中，宿主启动时只读取一行 frontmatter 摘要以便自动发现，匹配到任务时才加载完整的 `SKILL.md`。
+
+- **自定义技能小贴士**：工程与审计类技能建议放在 `dept/skills/`（零摘要开销）；如果你希望某些领域或设计类技能（比如前端 UI/UX 规范）不用点名就能被自动匹配，可以放在宿主的原生技能目录（`.agents/skills/` 或 `.claude/skills/`）。
+
+| 技能 | 适用场景 |
+| :--- | :--- |
+| `context-ablation-audit` | 对 Agent 指令做 A/B/C 盲测评估，并将可强制执行的规则迁移到 lint 和测试中。 |
+| `interrogate` | 在动手写代码前拷问需求文档或代码路径，暴露矛盾点、缺失证据和薄弱的验收条件。 |
+| `compound-and-correct` | 把反复踩坑的错误沉淀为确定性测试或静态检查，避免后续再犯。 |
+| `deep-trace` | 在修改代码前顺着调用图和数据流追查根因。 |
+| `laziness-refactor` | 找出最小可行改动范围，避免顺手做需求之外的重构。 |
+| `feature-map-builder` | 构建并校验 `FEATURE_MAP.json`，为零 Token AST 上下文切片提供索引。 |
+| `project-intake` | 执行前向所有者完整复述范围、约束与验收标准，确认无偏差后再开工。 |
+| `obsidian-vault-lookup` | 按需检索本地 Obsidian 笔记库中的相关资料。 |
+| `extreme-optimization` | 按需执行一次性能优化、代码瘦身、回归测试、不变量验证或降 Token 专项任务。 |
+
+## 常用命令
+
+| 命令 | 用途 |
+| :--- | :--- |
+| `riglock init` | 运行 5 步配置向导（支持 `--yes`、`--dry-run`、`--with-hook`、`--no-hook`、`--preset auto\|dual\|single\|gate-only`、`--theme blue\|purple`、`--no-color`、`--force`） |
+| `riglock reconfigure` | 预加载现有 `manifest.json` 并重新运行配置向导 |
+| `riglock check` | 手动或在 CI 中运行零 Token 暂存区检查（`riglock pre-commit` 的一等别名，支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
+| `riglock doctor` | 检查 Python、Git、护栏模式 / Hook 包装、manifest 结构、HMAC 密钥与检查核心状态 |
+| `riglock models check` | 列出已配置层级可用的同系列新模型（支持 `--json`、`--offline`、`--catalog`、`--catalog-url`、`--ttl-hours`、`--no-cache`） |
+| `riglock models update` | 交互式批准模型更新，或显式使用 `--yes --tiers TIER_VERIFY`（或 `--tiers all`）；支持同样的目录与离线参数 |
+| `riglock upgrade` | 更新生成的规则与技能模板，同时保留 `manifest.json` |
+| `riglock uninstall` | 原样恢复原有的 pre-commit Hook 字节内容与权限，仅移除 RigLock 托管的文件与忽略项 |
+| `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
+| `riglock demo` | 在隔离的临时仓库中运行零 Token 门禁演示（违规 -> 拦截 -> 修复 -> 通过） |
+| `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
+
+CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+
+## 与 BiteLock 配合使用
+
+RigLock 的 Git Hook 默认以 `--spine auto` 运行，由内置的零依赖 Python 暂存区检查决定提交能否通过。当 `PATH`（或 `~/.cargo/bin/bitelock`）中安装了 [BiteLock](https://github.com/Wilson1030/bitelock) 且仓库存在 `.project/RISK_POLICY.json` 时，RigLock 会自动委托给原生 Rust 门禁并采信干净的原生结果；如果缺少策略文件、缺少凭证（`RECEIPT_MISSING`）或出现其他原生错误，则会回退以 Python 检查结果为准。如需强制执行 BiteLock 的策略和凭证门禁，传入 `--spine bitelock` 即可。
+
+## 隐私与安全
+
+- **100% 本地运行，默认零遥测**：所有环境探测、路由求解、模板渲染和门禁检查均在本机完成，无任何外发网络请求。本地合并遥测默认关闭，仅在显式设置 `RIGLOCK_TELEMETRY=1` 或传入 `--telemetry` 时开启。
+- **绝不读取 API Key**：`detect` 只检查环境变量名是否存在（`key in source`），不读取其值，并在探测 CLI 版本的子进程中剔除已知的密钥与 Token 环境变量。
+- **仓库外的 HMAC 边界**：协调器派发签名使用的 HMAC-SHA256 密钥保存在仓库之外（`~/.riglock_secrets/coordinator_hmac.key`），在 POSIX 系统上以 `0600` 权限创建。如果检测到密钥路径位于任何 Git 仓库或 worktree 内部，RigLock 会在写入文件前直接失败退出（fail-closed）。
+- **零强制 Git Hook 与无侵入式链式调用**：默认的 `--yes` 和推荐的交互式配置不会改动 `.git/hooks/`（仅手动或 CI 运行 `riglock check`）。当你通过 `--with-hook` 主动启用时，Hook 目录通过 `git rev-parse --git-path hooks` 解析，兼容 `.husky`、Lefthook 和 linked worktree。原有的 Hook 会连同原始权限按字节完整备份到 `pre-commit.riglock.orig`，先于 RigLock 检查执行，并在 `uninstall` 时原样还原。
+
+## 许可证
+
+[MIT](LICENSE)。
