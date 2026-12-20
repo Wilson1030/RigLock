@@ -21,6 +21,14 @@ https://github.com/user-attachments/assets/093bf743-50d0-4e1d-b059-e7f89d7c39f4
 
 ```sh
 npx @wilson1030/riglock init
+# 或全局安装
+npm install -g @wilson1030/riglock
+```
+
+可以先运行零 Key 离线演示（在临时 Git 仓库中完成 `bootstrap`、高风险升级拦截、防自审拒绝、生成 `riglock-proof-v1` 证明包以及 `ci-verify` 校验，全程不到 5 秒）：
+
+```sh
+npx @wilson1030/riglock demo
 ```
 
 macOS / Linux 一键安装：
@@ -189,27 +197,37 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | :--- | :--- |
 | `riglock init` | 运行 5 步配置向导（支持 `--yes`、`--dry-run`、`--with-hook`、`--no-hook`、`--preset auto\|dual\|single\|gate-only`、`--theme blue\|purple`、`--no-color`、`--force`） |
 | `riglock reconfigure` | 预加载现有 `manifest.json` 并重新运行配置向导 |
-| `riglock check` | 手动或在 CI 中运行零 Token 暂存区检查（`riglock pre-commit` 的一等别名，支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
+| `riglock bootstrap` | 初始化 `.riglock/baseline.json`，并根据近期 `git log` 变更/回滚热点和导入扇入生成初始 `.project/FEATURE_MAP.json`（支持 `--repo`、`--force`、`--json`） |
+| `riglock demo` | 在临时仓库中运行零 Key 离线端到端治理演示（支持 `--keep-dir`、`--json`） |
+| `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`、`gate`、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
+| `riglock ci-verify` | 远端 CI 硬门禁：校验风险升级、AST 断言保留、不变量、架构棘轮和 `riglock-proof-v1` 证明包（支持 `--base`、`--head`、`--proof`、`--json`） |
+| `riglock ratchet <init\|check>` | 维护并检查 `.riglock/baseline.json` 单调架构基线（循环导入、公开 API 签名、最大圈复杂度） |
+| `riglock invariant <add\|verify\|check>` | 添加并自验证可移植规则到 `.riglock/invariants/<id>.json`（`red_example` 必挂，`green_example` 必过），并检查仓库文件 |
+| `riglock mcp` | 零依赖 stdio JSON-RPC 2.0 MCP 服务，暴露 4 个原子工具：`acquire_scope`、`get_sliced_context`、`verify_change`、`record_invariant`（支持 `--repo`） |
+| `riglock stats` | 查看本地 ROI 账本：零 Token 护栏、Token/缓存统计、上下文预算以及基于 HMAC 校验账本的实证校准（按 `(provider, role, risk)` 分组，无真实成本记录时 `cost_per_verified_pr` 严格保持 `null`） |
+| `riglock check` | 手动或在 CI 中运行零 Token 暂存区检查（`riglock pre-commit` 的别名，支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 | `riglock doctor` | 检查 Python、Git、护栏模式 / Hook 包装、manifest 结构、HMAC 密钥与检查核心状态 |
 | `riglock models check` | 列出已配置层级可用的同系列新模型（支持 `--json`、`--offline`、`--catalog`、`--catalog-url`、`--ttl-hours`、`--no-cache`） |
 | `riglock models update` | 交互式批准模型更新，或显式使用 `--yes --tiers TIER_VERIFY`（或 `--tiers all`）；支持同样的目录与离线参数 |
 | `riglock upgrade` | 更新生成的规则与技能模板，同时保留 `manifest.json` |
 | `riglock uninstall` | 原样恢复原有的 pre-commit Hook 字节内容与权限，仅移除 RigLock 托管的文件与忽略项 |
 | `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
-| `riglock demo` | 在隔离的临时仓库中运行零 Token 门禁演示（违规 -> 拦截 -> 修复 -> 通过） |
 | `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 
-CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`ci-verify`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
 
 ## 与 BiteLock 配合使用
 
 RigLock 的 Git Hook 默认以 `--spine auto` 运行，由内置的零依赖 Python 暂存区检查决定提交能否通过。当 `PATH`（或 `~/.cargo/bin/bitelock`）中安装了 [BiteLock](https://github.com/Wilson1030/bitelock) 且仓库存在 `.project/RISK_POLICY.json` 时，RigLock 会自动委托给原生 Rust 门禁并采信干净的原生结果；如果缺少策略文件、缺少凭证（`RECEIPT_MISSING`）或出现其他原生错误，则会回退以 Python 检查结果为准。如需强制执行 BiteLock 的策略和凭证门禁，传入 `--spine bitelock` 即可。
 
-## 隐私与安全
+## 隐私、安全与边界
 
 - **100% 本地运行，默认零遥测**：所有环境探测、路由求解、模板渲染和门禁检查均在本机完成，无任何外发网络请求。本地合并遥测默认关闭，仅在显式设置 `RIGLOCK_TELEMETRY=1` 或传入 `--telemetry` 时开启。
-- **绝不读取 API Key**：`detect` 只检查环境变量名是否存在（`key in source`），不读取其值，并在探测 CLI 版本的子进程中剔除已知的密钥与 Token 环境变量。
+- **Prompt 目录隔离与子进程环境变量清洗**：`riglock task prompt` 只读取任务 worktree 内的常规文件（拒绝外部符号链接和联接点）；门禁与验证子进程通过环境变量白名单清洗运行，剥离密钥与 Token 变量。
+- **绝不读取 API Key**：`detect` 只检查环境变量名是否存在（`key in source`），不读取其值。
 - **仓库外的 HMAC 边界**：协调器派发签名使用的 HMAC-SHA256 密钥保存在仓库之外（`~/.riglock_secrets/coordinator_hmac.key`），在 POSIX 系统上以 `0600` 权限创建。如果检测到密钥路径位于任何 Git 仓库或 worktree 内部，RigLock 会在写入文件前直接失败退出（fail-closed）。
+- **远端合并权限边界**：RigLock 不替代 GitHub 分支保护。远端合并权限依赖仓库所有者在受保护分支上将 `riglock ci-verify` 配置为必需检查（required check）。
+- **不做源码密钥内容扫描**：RigLock **不会**扫描源代码中的密钥内容（硬编码 Key、Token 或凭据）。如需密钥内容扫描，请在你的 CI 必需检查中接入专门的扫描工具（如 gitleaks 或 GitHub secret scanning）。
 - **零强制 Git Hook 与无侵入式链式调用**：默认的 `--yes` 和推荐的交互式配置不会改动 `.git/hooks/`（仅手动或 CI 运行 `riglock check`）。当你通过 `--with-hook` 主动启用时，Hook 目录通过 `git rev-parse --git-path hooks` 解析，兼容 `.husky`、Lefthook 和 linked worktree。原有的 Hook 会连同原始权限按字节完整备份到 `pre-commit.riglock.orig`，先于 RigLock 检查执行，并在 `uninstall` 时原样还原。
 
 ## 许可证

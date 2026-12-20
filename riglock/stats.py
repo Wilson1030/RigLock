@@ -406,6 +406,8 @@ def collect_stats(
     t_path = Path(telemetry).resolve() if telemetry is not None else None
     dirs = [Path(d).resolve() for d in log_dirs] if log_dirs else None
 
+    from riglock.tasks.calibrate import calibrate_from_ledger
+
     return {
         "repo": repo_path.name or str(repo_path),
         "repo_path": str(repo_path),
@@ -414,6 +416,7 @@ def collect_stats(
         "guardrails": _collect_guardrails(repo_path, t_path, days, cutoff),
         "tokens": _collect_tokens(dirs, cutoff),
         "context_diet": _collect_context_diet(repo_path, max_doc_bytes),
+        "calibration": calibrate_from_ledger(repo_path, cutoff=cutoff),
     }
 
 
@@ -510,6 +513,26 @@ def render_terminal(stats: dict[str, Any], theme: str = "blue", no_color: bool =
         row(f"  Docs: {_fmt_num(c['agent_doc_bytes'])} / {_fmt_num(c['max_doc_bytes'])} B  {color}{_bar(pct, 16, ascii_mode)}{rst} {pct:5.1f}%   LOC: {c['source_loc']}")
     else:
         row(f"  {dim}n/a (not a git repository or inventory unavailable){rst}")
+
+    cal = stats.get("calibration")
+    if isinstance(cal, dict):
+        row()
+        row(f"{bold}EMPIRICAL CALIBRATION{rst}")
+        if cal.get("has_calibration_data"):
+            cost_val = f"${cal['cost_per_verified_pr']:.4f}" if cal.get("cost_per_verified_pr") is not None else "n/a"
+            row(
+                f"  Tasks: {bold}{cal['tasks_total']}{rst}   Verified merges: {green}{cal['verified_merges']}{rst}   "
+                f"Cost/PR: {cost_val}   Rejected HMAC: {cal.get('rejected_hmac_records', 0)}"
+            )
+            for grp in (cal.get("groups") or [])[:4]:
+                fpy = f"{grp['first_pass_yield'] * 100:.0f}%" if grp.get("first_pass_yield") is not None else "n/a"
+                loop = f"{grp['same_error_loop_rate'] * 100:.0f}%" if grp.get("same_error_loop_rate") is not None else "n/a"
+                lbl = _sanitize_label(f"{grp['provider']}/{grp['role']}/{grp['risk']}", ascii_mode)[:30]
+                row(f"  {dim}{lbl:<30}{rst} n={grp['tasks_total']} fpy={fpy} loop={loop}")
+            for rec in (cal.get("recommendations") or [])[:2]:
+                row(f"  {yellow}*{rst} {_sanitize_label(rec['reason'], ascii_mode)[:56]}")
+        else:
+            row(f"  {dim}n/a (no HMAC-verified task ledger records in window){rst}")
 
     lines.append(f"{accent}{bl}{hz * (w - 2)}{br}{rst}")
     return "\n".join(lines)
