@@ -198,6 +198,20 @@ def bootstrap_repo(
 ) -> dict[str, Any]:
     """Initialize ratchet baseline and starter .project/FEATURE_MAP.json safely."""
     root = Path(repo).expanduser().resolve()
+    if not root.exists():
+        return {
+            "status": "fail",
+            "code": "INVALID_REPO",
+            "repo": str(root),
+            "error": f"Repository path does not exist: {root}",
+        }
+    if not root.is_dir():
+        return {
+            "status": "fail",
+            "code": "INVALID_REPO",
+            "repo": str(root),
+            "error": f"Repository path is not a directory: {root}",
+        }
     baseline_path = root / ratchet.BASELINE_REL
     feature_map_path = root / FEATURE_MAP_REL
 
@@ -246,6 +260,10 @@ def bootstrap_repo(
 
 def render_bootstrap_text(result: dict[str, Any]) -> str:
     """Format a concise human-readable summary of a bootstrap run."""
+    if result.get("status") != "ok":
+        code = result.get("code", "BOOTSTRAP_ERROR")
+        err = result.get("error", "Bootstrap failed.")
+        return f"RigLock bootstrap failed [{code}]: {err}"
     lines = [f"RigLock bootstrap: {result['repo']}"]
     lines.append(f"  Generated: {', '.join(result['generated']) if result['generated'] else 'none'}")
     lines.append(f"  Preserved: {', '.join(result['preserved']) if result['preserved'] else 'none'}")

@@ -331,7 +331,6 @@ def serve_stdio(
     manifest: str | Path | None = None,
 ) -> int:
     """Run the newline-delimited JSON-RPC 2.0 MCP server loop on stdin/stdout."""
-    in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
     err_stream = stderr if stderr is not None else sys.stderr
     server = RigLockMCPServer(
@@ -341,7 +340,16 @@ def serve_stdio(
         manifest=manifest,
     )
 
-    for raw_line in in_stream:
+    if stdin is not None:
+        raw_lines = stdin
+    else:
+        buf = getattr(sys.stdin, "buffer", None)
+        if buf is not None:
+            raw_lines = (raw.decode("utf-8", errors="replace") for raw in buf)
+        else:
+            raw_lines = sys.stdin
+
+    for raw_line in raw_lines:
         line = raw_line.strip()
         if not line:
             continue

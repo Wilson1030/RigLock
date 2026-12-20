@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -41,6 +43,30 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
     return proc
+
+
+def _rmtree_force(path: Path) -> None:
+    """Remove a directory tree including read-only .git/objects files on Windows."""
+    if not path.exists():
+        return
+
+    def _make_writable_and_retry(func: Any, target: str, _exc: Any) -> None:
+        try:
+            parent = os.path.dirname(target)
+            if parent:
+                os.chmod(parent, os.stat(parent).st_mode | stat.S_IWUSR | stat.S_IRUSR)
+        except OSError:
+            pass
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_make_writable_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_make_writable_and_retry)
 
 
 def run_offline_demo(*, keep_dir: bool = False) -> dict[str, Any]:
@@ -246,7 +272,7 @@ def run_offline_demo(*, keep_dir: bool = False) -> dict[str, Any]:
         else:
             os.environ["RIGLOCK_WORKTREE_ROOT"] = old_wt_env
         if not keep_dir:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+            _rmtree_force(tmp_root)
 
 
 def render_demo_text(result: dict[str, Any]) -> str:

@@ -73,7 +73,7 @@ def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _configure_utf8_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if callable(reconf):
             try:
@@ -556,7 +556,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit_json(out)
         else:
             print(render_bootstrap_text(out))
-        return 0
+        return 0 if out.get("status") == "ok" else 1
 
     if args.command == "mcp":
         from riglock.tasks.mcp_server import serve_stdio

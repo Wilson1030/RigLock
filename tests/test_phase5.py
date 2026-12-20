@@ -119,6 +119,28 @@ class TestPhase5Bootstrap(unittest.TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertIn(".riglock/baseline.json", data["generated"])
 
+    def test_bootstrap_invalid_repo_returns_structured_error(self) -> None:
+        missing = self.tmp / "does_not_exist"
+        file_path = self.tmp / "not_a_dir.txt"
+        file_path.write_text("hello\n", encoding="utf-8")
+
+        for bad_target in (missing, file_path):
+            with self.subTest(target=bad_target.name):
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-m", "riglock", "bootstrap", "--repo", str(bad_target), "--json"],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(proc.stderr.strip(), "")
+                payload = json.loads(proc.stdout)
+                self.assertEqual(payload["status"], "fail")
+                self.assertEqual(payload["code"], "INVALID_REPO")
+        self.assertFalse(missing.exists())
+
 
 class TestPhase5MCPServer(unittest.TestCase):
     def setUp(self) -> None:
@@ -299,6 +321,63 @@ class TestPhase5MCPServer(unittest.TestCase):
         self.assertEqual(second["error"]["code"], -32700)
         self.assertIn("parse error", err_buf.getvalue().lower())
 
+    def test_python_cli_mcp_handles_non_ascii_utf8_stdin(self) -> None:
+        goal_text = "中文目标：添加辅助函数 🚀"
+        payload = (
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "acquire_scope",
+                    "arguments": {
+                        "task_id": "mcp-utf8-t1",
+                        "paths": ["src/core.py"],
+                        "risk": "fast",
+                        "provider": "openai",
+                        "author_dispatch_id": "d-utf8",
+                        "offline": True,
+                    },
+                },
+            }, ensure_ascii=False)
+            + "\n"
+            + json.dumps({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_sliced_context",
+                    "arguments": {"task_id": "mcp-utf8-t1", "goal": goal_text, "max_tokens": 2000},
+                },
+            }, ensure_ascii=False)
+            + "\n"
+        ).encode("utf-8")
+
+        env = {k: v for k, v in os.environ.items() if k not in {"PYTHONUTF8", "PYTHONIOENCODING"}}
+        env["PYTHONUTF8"] = "0"
+        proc = subprocess.run(
+            [
+                sys.executable, "-B", "-m", "riglock", "mcp",
+                "--repo", str(self.repo),
+                "--state-root", str(self.state_root),
+                "--hmac-key-file", str(self.key_file),
+            ],
+            input=payload,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        acq = json.loads(lines[0])
+        ctx = json.loads(lines[1])
+        self.assertFalse(acq["result"]["isError"], acq["result"]["content"][0]["text"])
+        self.assertFalse(ctx["result"]["isError"], ctx["result"]["content"][0]["text"])
+        ctx_data = json.loads(ctx["result"]["content"][0]["text"])
+        self.assertIn(goal_text, ctx_data["prompt"])
+
 
 class TestPhase5Calibrate(unittest.TestCase):
     def setUp(self) -> None:
@@ -384,6 +463,28 @@ class TestPhase5DemoAndNodeCLI(unittest.TestCase):
         self.assertEqual(
             step_names,
             ["bootstrap", "high_risk_escalation", "self_approval_rejected", "independent_verify_and_ci", "ledger_and_stats"],
+        )
+
+    def test_offline_demo_removes_temp_dir_completely(self) -> None:
+        tmp_base = Path(tempfile.gettempdir())
+        before = {p.name for p in tmp_base.glob("riglock_offline_demo_*")}
+        res = run_offline_demo(keep_dir=False)
+        self.assertEqual(res["status"], "pass")
+        after = {p.name for p in tmp_base.glob("riglock_offline_demo_*")}
+        leaked = sorted(after - before)
+        self.assertEqual(leaked, [], f"Leaked demo temp directories: {leaked}")
+
+    def test_package_json_includes_ci_verify_template(self) -> None:
+        pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        files = pkg.get("files", [])
+        self.assertTrue(
+            any(
+                entry == "riglock/templates/riglock-ci-verify.yml"
+                or entry.endswith("*.yml")
+                or entry.endswith("*.yaml")
+                for entry in files
+            ),
+            f"package.json files allowlist does not include riglock-ci-verify.yml: {files}",
         )
 
     def test_node_cli_forwarding_bootstrap_demo_mcp(self) -> None:

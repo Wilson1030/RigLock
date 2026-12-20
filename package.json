@@ -28,6 +28,7 @@
     "riglock/**/*.py",
     "riglock/**/*.tmpl",
     "riglock/**/*.example",
+    "riglock/templates/riglock-ci-verify.yml",
     "LICENSE",
     "README.md"
   ],
