@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_HMAC_KEY_FILE = Path.home() / ".riglock_secrets" / "coordinator_hmac.key"
+TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class DispatchError(RuntimeError):
@@ -21,6 +22,16 @@ class DispatchError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def validate_task_id(task_id: str) -> str:
+    """Reject task ids that could escape or alias task-scoped paths."""
+    if not isinstance(task_id, str) or not TASK_ID_RE.fullmatch(task_id) or ".." in task_id:
+        raise DispatchError(
+            "INVALID_TASK_ID",
+            f"Task id must match {TASK_ID_RE.pattern} and contain no '..': {task_id!r}",
+        )
+    return task_id
 
 
 def _canonical_json(payload: dict[str, Any]) -> bytes:
@@ -226,6 +237,7 @@ def create_worktree(
     key_file: Path | str | None = None,
 ) -> dict[str, Any]:
     """Create an isolated native git worktree and signed dispatch record."""
+    task_id = validate_task_id(task_id)
     root = Path(repo_root).resolve()
     base_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
     branch_name = branch or f"riglock/{task_id}"

@@ -33,7 +33,7 @@ from typing import Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
+from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key, validate_task_id
 try:
     from riglock.harnesses.run_check import compute_input_digest, sha256_text
 except ImportError:
@@ -292,7 +292,44 @@ def main_json(repo: Path, rel: str, revision: str = "main") -> dict:
     return data
 
 
+def require_task_id(task: str) -> str:
+    try:
+        return validate_task_id(task)
+    except DispatchError as exc:
+        raise GateError(str(exc), [make_violation("INVALID_TASK_ID", str(task), 0, str(exc),
+                                                  "Use a task id matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.")]) from exc
+
+
+def _inside_root(root: Path, path: Path, label: str) -> Path:
+    """Resolve path and refuse anything that escapes root, symlinks included."""
+    try:
+        root_res, resolved = root.resolve(), path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise GateError(f"cannot resolve {label}: {path}") from exc
+    if resolved == root_res or not resolved.is_relative_to(root_res):
+        msg = f"{label} escapes its allowed root {root_res}: {path}"
+        raise GateError(msg, [make_violation("PATH_ESCAPE", str(path), 0, msg,
+                                             "Keep task paths confined to the control-plane root.")])
+    return resolved
+
+
+def _confine_worktree(repo: Path, task: str, worktree: Path) -> Path:
+    """Confine a task worktree to WORKTREE_ROOT/<repo>/<task> without following symlinks."""
+    repo_dir = WORKTREE_ROOT.resolve() / repo.name
+    expected = repo_dir / require_task_id(task)
+    try:
+        resolved = worktree.resolve()
+    except (OSError, RuntimeError):
+        resolved = None
+    if repo_dir.is_symlink() or worktree.is_symlink() or resolved != expected:
+        msg = f"worktree escapes its allowed root: {worktree}"
+        raise GateError(msg, [make_violation("PATH_ESCAPE", str(worktree), 0, msg,
+                                             f"Use the worktree created by spawn: {expected}")])
+    return expected
+
+
 def task_paths(repo: Path, task: str) -> dict:
+    task = require_task_id(task)
     base = repo / ACTIVE / task
     return {"active": base, "meta": base / "meta.json", "summary": base / "gate_summary.json",
             "verdict": base / "VERDICT.md", "receipt": base / "verified_receipt.json"}
@@ -332,7 +369,7 @@ def cmd_init_repo(a) -> int:
 
 
 def cmd_spawn(a) -> int:
-    repo, task = Path(a.repo).resolve(), a.task
+    repo, task = Path(a.repo).resolve(), require_task_id(a.task)
     sync_hooks(repo)
     require_locks(repo)
     if not clean(repo):
@@ -1741,7 +1778,7 @@ def _gate_read_inputs(repo: Path, worktree: Path, main_sha: str, head: str) -> t
 
 
 def cmd_gate(a) -> int:
-    repo, task = Path(a.repo).resolve(), a.task
+    repo, task = Path(a.repo).resolve(), require_task_id(a.task)
     sync_hooks(repo)
     fmt = getattr(a, "format", "text")
     p, meta = task_paths(repo, task), meta_task(repo, task)
@@ -1801,6 +1838,7 @@ def _maybe_write_audit_brief(a, repo: Path, worktree: Path, task: str, sp: Path,
 
 def remove_worktree(repo: Path, worktree: Path, task: str) -> None:
     """Drop the worktree, the branch, and anything git refused to delete (Windows locks)."""
+    worktree = _confine_worktree(repo, task, worktree)
     git(repo, "worktree", "remove", "--force", str(worktree), check=False)
     last_exc: OSError | None = None
     if worktree.exists():
@@ -1954,7 +1992,7 @@ def _require_destination(repo: Path, expected: str) -> None:
 
 
 def cmd_merge(a) -> int:
-    repo, task = Path(a.repo).resolve(), a.task
+    repo, task = Path(a.repo).resolve(), require_task_id(a.task)
     fmt = getattr(a, "format", "text")
     a.merge_audit = {"hmac_verified": False, "provenance_verified": False}
     p, meta = task_paths(repo, task), meta_task(repo, task)
@@ -1967,7 +2005,8 @@ def cmd_merge(a) -> int:
         _fail_merge("MISSING_GATE_SUMMARY", p["summary"], "no gate_summary.json; run gate first",
                     f"Run 'git_gate.py gate --repo <repo> --task {task}' before merging.")
     s = json.loads(p["summary"].read_text(encoding="utf-8"))
-    worktree = Path(meta["worktree"])
+    worktree = _confine_worktree(repo, task, Path(meta["worktree"]))
+    active = _inside_root(repo, p["active"], "task evidence")
     require_locks(repo)
     skipped_cmds = s.get("skipped_commands") or []
     if s.get("skip_commands") or (skipped_cmds and s.get("computed_mode") != "standard"):
@@ -2047,9 +2086,10 @@ def cmd_merge(a) -> int:
         risk_tier = "high"
     oracle_passed = (receipt["oracle_passed"] is True and bool(expected_cmds) and not skipped_reports
                      and all(c["verdict"] == "PASS" and c["exit_code"] == 0 for c in executed_map.values()))
-    needs_verdict = (risk_tier == "high") or (not oracle_passed)
+    touched = classify(worktree, main_policy, None, f"{receipt['main_sha']}..{receipt['head']}")
+    needs_verdict = (risk_tier == "high") or (not oracle_passed) or bool(touched["protected_hits"]) \
+        or touched["policy_or_test_modified"]
     binding = _verify_merge_binding(a, repo, p, spawn, receipt, key, needs_verdict)
-    a.merge_audit["hmac_verified"] = True
     usage = _task_usage(a)
     loc_added, loc_deleted = _numstat_totals(worktree, f"{receipt['main_sha']}..{receipt['head']}")
     _require_destination(repo, receipt["main_sha"])
@@ -2060,15 +2100,16 @@ def cmd_merge(a) -> int:
         raise GateError(msg, [make_violation("MERGE_FAILED", ".", 0, "git merge --no-ff failed.",
                                              "Inspect main repository state and resolve merge failure.")])
     merged_sha = out(repo, "rev-parse", "main")
-    archive = repo / ARCHIVE / f"{datetime.now():%Y%m%d_%H%M%S}_{s['head_sha'][:7]}_{task}"
+    archive_dir = repo / ARCHIVE / f"{datetime.now():%Y%m%d_%H%M%S}_{s['head_sha'][:7]}_{task}"
+    archive = _inside_root(repo, archive_dir, "archive")
     archive.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(p["active"], archive, ignore=shutil.ignore_patterns("ped_*"))
+    shutil.copytree(active, archive, ignore=shutil.ignore_patterns("ped_*"))
     write_signed_record(archive / "merge_audit.json", key, "merge-audit", {
         **a.merge_audit, "task_id": task, "repo_root": str(repo), "head_sha": receipt["head"],
         "merged_sha": merged_sha, "gate_hmac_sha256": receipt["hmac_sha256"],
         "spawn_binding": spawn, "verifier_binding": binding,
     })
-    shutil.rmtree(p["active"], ignore_errors=True)
+    shutil.rmtree(active, ignore_errors=True)
     if getattr(a, "warm_lane", False) or meta.get("warm_lane"):
         _reset_warm_lane(worktree, task)
     else:
@@ -2082,22 +2123,24 @@ def cmd_merge(a) -> int:
 
 
 def cmd_abort(a) -> int:
-    repo, task = Path(a.repo).resolve(), a.task
+    repo, task = Path(a.repo).resolve(), require_task_id(a.task)
     p = task_paths(repo, task)
     worktree = WORKTREE_ROOT / repo.name / task
     if p["meta"].exists():
         try:
             worktree = Path(json.loads(p["meta"].read_text(encoding="utf-8"))["worktree"])
-        except (json.JSONDecodeError, KeyError):
+        except (json.JSONDecodeError, KeyError, TypeError):
             pass
+    worktree = _confine_worktree(repo, task, worktree)
     remove_worktree(repo, worktree, task)
     clear_gate_metadata(repo, task)
+    active = _inside_root(repo, p["active"], "task evidence")
     archived = ""
-    if p["active"].exists():
-        archive = repo / ARCHIVE / f"{datetime.now():%Y%m%d_%H%M%S}_aborted_{task}"
+    if active.exists():
+        archive = _inside_root(repo, repo / ARCHIVE / f"{datetime.now():%Y%m%d_%H%M%S}_aborted_{task}", "archive")
         archive.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(p["active"], archive, ignore=shutil.ignore_patterns("ped_*"))
-        shutil.rmtree(p["active"], ignore_errors=True)
+        shutil.copytree(active, archive, ignore=shutil.ignore_patterns("ped_*"))
+        shutil.rmtree(active, ignore_errors=True)
         archived = str(archive)
     emit("ok", task, "", "aborted", f"worktree_removed={not worktree.exists()} main_clean={clean(repo)}", archived,
          fmt=getattr(a, "format", "text"))

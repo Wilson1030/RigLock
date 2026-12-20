@@ -16,6 +16,7 @@ from riglock.adapters import (
     SUPPORTED_HOSTS,
     TEMPLATES_DIR,
     chain_pre_commit_hook,
+    contained_owned_path,
     ensure_git_info_exclude,
     install_host_adapter,
     is_git_repo,
@@ -322,15 +323,18 @@ def _looks_like_riglock_file(path: Path) -> bool:
 
 
 def _prune_empty_dirs(start_dir: Path, stop_at: Path) -> None:
-    cur = start_dir
     stop_resolved = stop_at.resolve()
-    while cur.resolve() != stop_resolved and cur.is_dir():
+    cur = start_dir
+    while cur.is_dir():
+        resolved = cur.resolve()
+        if resolved == stop_resolved or not resolved.is_relative_to(stop_resolved):
+            return
         try:
             if any(cur.iterdir()):
-                break
+                return
             cur.rmdir()
         except OSError:
-            break
+            return
         cur = cur.parent
 
 
@@ -362,11 +366,15 @@ def run_uninstall(
     if state and resolved_repo is not None and is_git_repo(root) and resolve_git_toplevel(root) == resolved_repo:  # CHANGED
         hook_result, exclude_result = uninstall_git_resources(resolved_repo)
 
+    root_res = root.resolve()
+
     def _unlink_owned(path: Path) -> None:
-        if path.is_file():
-            path.unlink()
-            removed_files.append(str(path))
-            _prune_empty_dirs(path.parent, root)
+        safe = contained_owned_path(path, root_res)
+        if safe is None or not safe.is_file():
+            return
+        safe.unlink()
+        removed_files.append(str(safe))
+        _prune_empty_dirs(safe.parent, root_res)
 
     if state:
         for raw in state.get("owned_files", []):
