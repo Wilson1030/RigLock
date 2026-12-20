@@ -1,0 +1,910 @@
+"""Phase 2 task state machine: strike ladder, risk/verifier rules, write locks."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from riglock import dispatch
+from riglock.harnesses import git_gate
+from riglock.solver import solve_tiers
+import riglock.tasks.ledger as ledger
+
+SCHEMA = "riglock-task-v1"
+ACTIVE_STATES = {"approved", "strike_1", "strike_2", "gated", "ready_to_merge"}
+HARD_POLICY_FILES = {git_gate.POLICY, git_gate.VERIFY, "RISK_POLICY.json", "VERIFY_COMMANDS.json"}
+RISK_RANK = git_gate.RISK_RANK
+DEFAULT_PROVIDER = "local"
+
+
+class TaskError(RuntimeError):
+    """Actionable task state machine failure."""
+
+    def __init__(self, code: str, message: str, **extra: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
+    if check and proc.returncode != 0:
+        raise TaskError("GIT_FAILED", f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
+    return proc
+
+
+def _out(repo: Path, *args: str) -> str:
+    return _git(repo, *args).stdout.strip()
+
+
+def _main_sha(repo: Path) -> str:
+    proc = _git(repo, "rev-parse", "--verify", "main", check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return _out(repo, "rev-parse", "HEAD")
+
+
+def _pid_alive(pid: Any) -> bool:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _default_pid() -> int:
+    ppid = os.getppid()
+    return ppid if ppid > 0 else os.getpid()
+
+
+def _norm_path(raw: str) -> str:
+    path = git_gate.normalize_posix_path(str(raw))
+    if not path or path.startswith("/") or ":" in path or ".." in path.split("/"):
+        raise TaskError("INVALID_PATH", f"Task write lock paths must be relative repository paths: {raw!r}")
+    return path
+
+
+def paths_overlap(left: str, right: str) -> bool:
+    a, b = _norm_path(left), _norm_path(right)
+    if a == b:
+        return True
+    if a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/"):
+        return True
+    try:
+        return bool(git_gate.glob_match(a, b) or git_gate.glob_match(b, a))
+    except Exception:
+        return False
+
+
+def _clean(repo: Path) -> bool:
+    return _out(repo, "status", "--porcelain") == ""
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class TaskManager:
+    """Own one repository's task state directory; every mutation is ledged and HMAC-signed."""
+
+    def __init__(
+        self,
+        repo: str | Path,
+        *,
+        state_root: str | Path | None = None,
+        hmac_key_file: str | Path | None = None,
+        manifest: str | Path | None = None,
+        pid: int | None = None,
+    ) -> None:
+        self.repo = Path(repo).expanduser().resolve()
+        self.root = ledger.state_root(state_root)
+        self.key_file = hmac_key_file
+        self.manifest = Path(manifest).expanduser().resolve() if manifest else None
+        self.pid = pid
+
+    # --- storage -------------------------------------------------------
+    def _dir(self, task_id: str) -> Path:
+        return ledger.task_dir(self.repo, task_id, self.root)
+
+    def _state_path(self, task_id: str) -> Path:
+        return self._dir(task_id) / "state.json"
+
+    def load(self, task_id: str) -> dict[str, Any]:
+        dispatch.validate_task_id(task_id)
+        path = self._state_path(task_id)
+        if not path.is_file():
+            raise TaskError("TASK_NOT_FOUND", f"No task state for {task_id} in {self.repo}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise TaskError("STATE_CORRUPT", f"Could not read task state {path}: {exc}") from exc
+        if not isinstance(data, dict) or data.get("task_id") != task_id:
+            raise TaskError("STATE_CORRUPT", f"Task state does not match task id {task_id}")
+        return data
+
+    def save(self, state: dict[str, Any]) -> None:
+        state["updated_at"] = _now()
+        _write_json(self._state_path(state["task_id"]), state)
+
+    def _append_ledger(self, state: dict[str, Any], **record: Any) -> Path:
+        record.setdefault("task_id", state["task_id"])
+        record.setdefault("event", "gate")
+        record.setdefault("state", state.get("state", ""))
+        for field in ("risk", "strike_level", "role", "provider", "author_dispatch_id",
+                      "verifier_dispatch_id", "hmac_verified", "mutation", "mutation_reason"):
+            record.setdefault(field, state.get(field, ledger.DEFAULT_FIELDS[field]))
+        return ledger.append_ledger_record(
+            self.repo, state["task_id"], record, root=self.root, key_file=self.key_file
+        )
+
+    def _all_states(self) -> list[dict[str, Any]]:
+        base = ledger.repo_state_dir(self.repo, self.root)
+        if not base.is_dir():
+            return []
+        states: list[dict[str, Any]] = []
+        for path in sorted(base.glob("*/state.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and data.get("task_id"):
+                states.append(data)
+        return states
+
+    # --- locks ---------------------------------------------------------
+    def _release_lock(self, state: dict[str, Any]) -> None:
+        lock = state.get("lock")
+        if isinstance(lock, dict):
+            state["last_released_lock"] = {**lock, "released_at": _now()}
+        state["lock"] = None
+
+    def _scan_conflicts(self, task_id: str, paths: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        conflicts: list[dict[str, Any]] = []
+        stale: list[dict[str, Any]] = []
+        for other in self._all_states():
+            if other.get("task_id") == task_id:
+                continue
+            lock = other.get("lock")
+            if not isinstance(lock, dict):
+                continue
+            if not _pid_alive(lock.get("pid")):
+                if not lock.get("stale"):
+                    lock["stale"] = True
+                    lock["stale_marked_at"] = _now()
+                    other["lock"] = lock
+                    self.save(other)
+                info = {"task_id": other["task_id"], "pid": lock.get("pid"),
+                        "paths": lock.get("paths", []), "acquired_at": lock.get("acquired_at", ""),
+                        "stale": True}
+                stale.append(info)
+            overlaps = [p for p in paths if any(paths_overlap(p, q) for q in lock.get("paths", []))]
+            if overlaps:
+                conflicts.append({"task_id": other["task_id"], "paths": overlaps,
+                                  "stale": bool(lock.get("stale")), "pid": lock.get("pid")})
+        return conflicts, stale
+
+    def _acquire_lock(self, state: dict[str, Any], pid: int | None = None) -> bool:
+        conflicts, stale = self._scan_conflicts(state["task_id"], state.get("paths", []))
+        if conflicts:
+            state["lock_waiting_on"] = [c["task_id"] for c in conflicts]
+            state["lock"] = None
+            return False
+        owner_pid = pid if pid is not None else (self.pid if self.pid is not None else _default_pid())
+        state["lock"] = {
+            "paths": list(state.get("paths", [])), "pid": owner_pid,
+            "acquired_at": _now(), "stale": not _pid_alive(owner_pid),
+        }
+        state["lock_waiting_on"] = []
+        return True
+
+    def _ensure_lock(self, state: dict[str, Any]) -> None:
+        lock = state.get("lock")
+        if isinstance(lock, dict):
+            if not _pid_alive(lock.get("pid")):
+                lock["stale"] = True
+                state["lock"] = lock
+                self.save(state)
+                raise TaskError(
+                    "STALE_LOCK",
+                    f"Task lock owned by dead pid {lock.get('pid')} is stale; release explicitly with "
+                    f"`riglock task approve --task {state['task_id']} --release-stale`.",
+                    stale_locks=[self._lock_info(state)],
+                )
+            return
+        conflicts, stale = self._scan_conflicts(state["task_id"], state.get("paths", []))
+        if conflicts:
+            state["lock_waiting_on"] = [c["task_id"] for c in conflicts]
+            self.save(state)
+            detail = "stale lock" if any(c["stale"] for c in conflicts) else "write lock"
+            raise TaskError(
+                "PATH_LOCK_HELD",
+                f"Task {state['task_id']} waits at approved: {detail} held by "
+                f"{', '.join(c['task_id'] for c in conflicts)} for overlapping path(s).",
+                conflicts=conflicts, stale_locks=stale,
+            )
+        if not self._acquire_lock(state):
+            self.save(state)
+            raise TaskError("PATH_LOCK_HELD", f"Task {state['task_id']} is waiting for a write lock.")
+        self.save(state)
+
+    @staticmethod
+    def _lock_info(state: dict[str, Any]) -> dict[str, Any]:
+        lock = state.get("lock") or {}
+        return {"task_id": state.get("task_id"), "pid": lock.get("pid"),
+                "paths": lock.get("paths", []), "acquired_at": lock.get("acquired_at", ""),
+                "stale": bool(lock.get("stale"))}
+
+    def stale_locks(self) -> list[dict[str, Any]]:
+        stale: list[dict[str, Any]] = []
+        for state in self._all_states():
+            lock = state.get("lock")
+            if isinstance(lock, dict) and not _pid_alive(lock.get("pid")):
+                if not lock.get("stale"):
+                    lock["stale"] = True
+                    lock["stale_marked_at"] = _now()
+                    state["lock"] = lock
+                    self.save(state)
+                stale.append(self._lock_info(state))
+        return stale
+
+    # --- manifest / policy / risk -------------------------------------
+    def _manifest_path(self) -> Path | None:
+        if self.manifest is not None:
+            return self.manifest
+        for cand in (self.repo / ".riglock" / "manifest.json", self.repo / "dept" / "manifest.json",
+                     self.repo / ".project" / "manifest.json", self.repo / "manifest.json"):
+            if cand.is_file():
+                return cand
+        return None
+
+    def providers(self) -> list[str]:
+        path = self._manifest_path()
+        if path is None or not path.is_file():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        raw: list[Any] = []
+        if isinstance(data.get("providers"), list):
+            raw = list(data["providers"])
+        elif isinstance(data.get("model_tiers"), dict):
+            raw = [tier.get("provider") for tier in data["model_tiers"].values() if isinstance(tier, dict)]
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in raw:
+            if not isinstance(item, str):
+                continue
+            name = item.strip().lower()
+            if name and name != "none" and name not in seen:
+                seen.add(name)
+                out.append(name)
+        return out
+
+    def _role_provider(self, providers: list[str], role: str, explicit: str | None = None) -> str:
+        if explicit and str(explicit).strip():
+            return str(explicit).strip().lower()
+        if providers:
+            try:
+                tier = (solve_tiers(providers).get("tiers", {}).get(role) or {}).get("provider")
+                if tier:
+                    return str(tier).lower()
+            except Exception:
+                pass
+            return providers[-1] if role == "TIER_AUDIT" else providers[0]
+        return DEFAULT_PROVIDER
+
+    def _load_policy(self, main_sha: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        try:
+            policy = {**git_gate.DEFAULT_POLICY, **git_gate.main_json(self.repo, git_gate.POLICY, main_sha)}
+        except git_gate.GateError:
+            policy = dict(git_gate.DEFAULT_POLICY)
+        try:
+            commands = git_gate.main_json(self.repo, git_gate.VERIFY, main_sha).get("commands", [])
+        except git_gate.GateError:
+            commands = []
+        if not isinstance(commands, list) or not commands:
+            commands = list(git_gate.DEFAULT_VERIFY["commands"])
+        return policy, commands
+
+    def _risk_from_decision(self, state: dict[str, Any], decision: dict[str, Any],
+                            override: str | None = None) -> tuple[str, bool]:
+        files = set(decision.get("changed_files", []))
+        protected = bool(
+            decision.get("protected_hits") or decision.get("policy_touched")
+            or decision.get("tests_edited") or (files & HARD_POLICY_FILES)
+        )
+        computed = "high" if protected else ("standard" if decision.get("reasons") else "fast")
+        candidates = [computed, str(state.get("requested_risk") or "").lower(),
+                      str(state.get("risk") or "").lower(), str(override or "").lower()]
+        valid = [c for c in candidates if c in RISK_RANK]
+        risk = max(valid, key=lambda c: RISK_RANK[c]) if valid else "fast"
+        return risk, protected
+
+    # --- worktree ------------------------------------------------------
+    def _worktree_path(self, task_id: str) -> Path:
+        return (git_gate.WORKTREE_ROOT.resolve() / self.repo.name / task_id).resolve()
+
+    def _confined_worktree(self, task_id: str, raw: str | Path) -> Path:
+        try:
+            return git_gate._confine_worktree(self.repo, task_id, Path(raw))
+        except git_gate.GateError as exc:
+            raise TaskError("PATH_ESCAPE", str(exc)) from exc
+
+    def _prepare_worktree(self, state: dict[str, Any]) -> tuple[Path, str, str]:
+        task_id = state["task_id"]
+        worktree = self._confined_worktree(task_id, state.get("worktree", ""))
+        if not worktree.is_dir():
+            raise TaskError("WORKTREE_MISSING", f"Task worktree is missing: {worktree}")
+        if _out(worktree, "rev-parse", "--abbrev-ref", "HEAD") != state.get("branch"):
+            raise TaskError("WORKTREE_BRANCH", "Task worktree is not on the recorded task branch.")
+        if not _clean(worktree):
+            raise TaskError("WORKTREE_DIRTY", "Task worktree is dirty; commit before running the gate.")
+        main_sha = _main_sha(self.repo)
+        head = _out(worktree, "rev-parse", "HEAD")
+        if head == main_sha:
+            raise TaskError("NO_COMMITS", "Task branch has no commits; zero-commit merge is refused.")
+        if main_sha != state.get("base_sha"):
+            rebase = _git(worktree, "rebase", "main", check=False)
+            if rebase.returncode != 0:
+                _git(worktree, "rebase", "--abort", check=False)
+                raise TaskError("REBASE_FAILED", f"Rebase onto main failed: {(rebase.stderr or rebase.stdout)[-600:]}")
+            state["base_sha"] = main_sha
+            head, main_sha = _out(worktree, "rev-parse", "HEAD"), _main_sha(self.repo)
+            if not _clean(worktree):
+                raise TaskError("WORKTREE_DIRTY", "Worktree is dirty after rebase.")
+        return worktree, head, main_sha
+
+    # --- commands ------------------------------------------------------
+    def init(
+        self, task_id: str, *, risk: str | None = None, paths: list[str] | None = None,
+        provider: str | None = None, author_dispatch_id: str | None = None,
+        offline: bool = False,
+    ) -> dict[str, Any]:
+        task_id = dispatch.validate_task_id(task_id)
+        if not _git(self.repo, "rev-parse", "--git-dir", check=False).returncode == 0:
+            raise TaskError("NOT_A_REPO", f"Not a git repository: {self.repo}")
+        if self._state_path(task_id).exists():
+            raise TaskError("TASK_EXISTS", f"Task {task_id} already exists; abort it before re-initializing.")
+        worktree = self._worktree_path(task_id)
+        if worktree.exists():
+            raise TaskError("WORKTREE_EXISTS", f"Worktree already exists: {worktree}")
+        if offline:
+            self._apply_offline_push_disable()
+        base = _main_sha(self.repo)
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        _git(self.repo, "worktree", "add", "-b", f"task/{task_id}", str(worktree), base)
+        providers = self.providers()
+        clean_paths: list[str] = []
+        for raw in paths or []:
+            norm = _norm_path(raw)
+            if norm not in clean_paths:
+                clean_paths.append(norm)
+        author = (author_dispatch_id or os.environ.get("PED_DISPATCH_ID") or "").strip() or f"disp_{secrets.token_hex(4)}"
+        initial_risk = str(risk or "fast").lower()
+        state: dict[str, Any] = {
+            "schema": SCHEMA, "task_id": task_id, "repo_root": str(self.repo),
+            "branch": f"task/{task_id}", "worktree": str(worktree), "base_sha": base,
+            "state": "approved", "risk": initial_risk,
+            "requested_risk": str(risk).lower() if risk else "",
+            "strike_level": 0, "role": "TIER_BUILD",
+            "provider": self._role_provider(providers, "TIER_BUILD", provider),
+            "author_dispatch_id": author, "verifier_dispatch_id": "",
+            "verifier_provider": "", "verifier_worktree": "", "verifier_binding": None,
+            "hmac_verified": False, "mutation": "SKIP", "mutation_reason": "gate not yet run",
+            "oracle_direct": False, "paths": clean_paths, "lock": None,
+            "lock_waiting_on": [], "gate_attempts": 0, "prev_dispatch_ids": [],
+            "providers": providers, "checks": [], "head_sha": "", "main_sha": "",
+            "offline": bool(offline), "created_at": _now(), "updated_at": _now(),
+        }
+        if not self._acquire_lock(state):
+            state["state"] = "approved"
+        self.save(state)
+        self._append_ledger(state, event="init", verdict="", mutation="SKIP",
+                            mutation_reason="gate not yet run")
+        return self.summary(state)
+
+    def _apply_offline_push_disable(self) -> None:
+        existing = {line.split(maxsplit=1)[-1] for line in
+                    _git(self.repo, "config", "--local", "--get-regexp", "pushInsteadOf", check=False)
+                    .stdout.splitlines() if line.strip()}
+        for prefix in git_gate.PREFIXES:
+            if prefix not in existing:
+                _git(self.repo, "config", "--local", "--add", "url.disabled://.pushInsteadOf", prefix)
+        hook = Path(_out(self.repo, "rev-parse", "--git-path", "hooks/pre-push"))
+        if not hook.is_absolute():
+            hook = self.repo / hook
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\n# RigLock task offline lock: push disabled.\necho 'push disabled' >&2\nexit 1\n",
+                        encoding="utf-8")
+        try:
+            hook.chmod(0o755)
+        except OSError:
+            pass
+
+    def gate(
+        self, task_id: str, *, dispatch_id: str | None = None, provider: str | None = None,
+        risk: str | None = None, timeout: float = 120.0,
+        verifier_dispatch_id: str = "", verifier_provider: str = "",
+        verifier_worktree: str = "", verdict: str = "PASS",
+    ) -> dict[str, Any]:
+        state = self.load(task_id)
+        current_state = state.get("state")
+        if current_state == "halted":
+            raise TaskError("HALTED", f"Task {task_id} is halted after 3 strikes; run `riglock task approve` first.")
+        if current_state in {"merged", "aborted"}:
+            raise TaskError("TASK_CLOSED", f"Task {task_id} is already {current_state}.")
+        if current_state not in ACTIVE_STATES:
+            raise TaskError("INVALID_STATE", f"Task {task_id} cannot run the gate from state {current_state}.")
+
+        supplied = (dispatch_id or os.environ.get("PED_DISPATCH_ID") or "").strip()
+        if current_state == "strike_1":
+            original = str(state.get("author_dispatch_id") or "")
+            if supplied and original and supplied != original:
+                raise TaskError("STRIKE1_AUTHOR_ONLY",
+                                f"Strike-1: only original author dispatch id {original} may re-run the gate.")
+            current_dispatch = original or supplied
+            if not current_dispatch:
+                raise TaskError("MISSING_DISPATCH_ID", "Strike-1 requires the original author dispatch id.")
+        elif current_state == "strike_2":
+            if not supplied:
+                raise TaskError("NEW_DISPATCH_REQUIRED",
+                                "Strike-2 switched role to TIER_AUDIT; a new dispatch id is required.")
+            used = {str(state.get("author_dispatch_id") or ""), *[str(x) for x in state.get("prev_dispatch_ids", [])]}
+            if supplied in used:
+                raise TaskError("NEW_DISPATCH_REQUIRED",
+                                f"Strike-2 switched role to TIER_AUDIT; dispatch id {supplied} was already used.")
+            state.setdefault("prev_dispatch_ids", []).append(state.get("author_dispatch_id", ""))
+            state["author_dispatch_id"] = supplied
+            current_dispatch = supplied
+        else:
+            current_dispatch = supplied or str(state.get("author_dispatch_id") or "")
+            if not current_dispatch:
+                current_dispatch = f"disp_{secrets.token_hex(4)}"
+            state["author_dispatch_id"] = current_dispatch
+
+        self._ensure_lock(state)
+        providers = self.providers() or list(state.get("providers") or [])
+        state["providers"] = providers
+        state_provider = provider or state.get("provider") or self._role_provider(providers, state.get("role") or "TIER_BUILD")
+        state["provider"] = str(state_provider).strip().lower()
+
+        worktree, head, main_sha = self._prepare_worktree(state)
+        policy, commands = self._load_policy(main_sha)
+        revision = f"{main_sha}..{head}"
+        totals = git_gate._numstat_totals(worktree, revision)
+        decision = git_gate.classify(worktree, policy, totals, revision)
+        computed_risk, protected = self._risk_from_decision(state, decision, risk)
+        state["risk"] = computed_risk
+        state["head_sha"], state["main_sha"] = head, main_sha
+        state["gate_attempts"] = int(state.get("gate_attempts", 0)) + 1
+        attempt = state["gate_attempts"]
+
+        ok, checks, log_path = self._run_checks(worktree, commands, timeout, attempt)
+        mutation, mutation_reason = ("SKIP", "gate checks failed")
+        if ok:
+            mutation, mutation_reason = self._run_mutation(
+                worktree, decision.get("changed_files", []), computed_risk, policy, commands, main_sha, timeout
+            )
+            if mutation == "FAIL":
+                ok = False
+        state["checks"] = checks
+        state["mutation"], state["mutation_reason"] = mutation, mutation_reason
+
+        if not ok:
+            level = min(3, int(state.get("strike_level", 0)) + 1)
+            state["strike_level"] = level
+            if level == 1:
+                state["state"] = "strike_1"
+            elif level == 2:
+                state["state"] = "strike_2"
+                state["role"] = "TIER_AUDIT"
+                state["provider"] = self._role_provider(providers, "TIER_AUDIT", provider)
+            else:
+                state["state"] = "halted"
+                state["role"] = "TIER_AUDIT"
+                self._release_lock(state)
+            state["provider_used"] = str(state_provider).strip().lower()
+            state["hmac_verified"] = False
+            error = "Gate checks failed." if mutation != "FAIL" else f"Mutation probe failed: {mutation_reason}"
+            self.save(state)
+            self._append_ledger(state, event="gate", verdict="FAIL", risk=computed_risk,
+                                strike_level=level, role=state["role"], provider=state["provider"],
+                                author_dispatch_id=current_dispatch, verifier_dispatch_id="",
+                                hmac_verified=False, mutation=mutation, mutation_reason=mutation_reason,
+                                head_sha=head, main_sha=main_sha, error=error)
+            payload = self.summary(state)
+            payload.update({"status": "fail", "code": "GATE_FAILED", "error": error,
+                            "mutation": mutation, "mutation_reason": mutation_reason,
+                            "log_path": str(log_path)})
+            return payload
+
+        state["state"] = "ready_to_merge" if computed_risk == "fast" else "gated"
+        state["oracle_direct"] = computed_risk == "fast" and not protected
+        state["hmac_verified"] = False
+        state["verifier_dispatch_id"] = ""
+        state["verifier_provider"] = ""
+        state["verifier_worktree"] = ""
+        state["verifier_binding"] = None
+        self.save(state)
+        self._append_ledger(state, event="gate", verdict="PASS", risk=computed_risk,
+                            strike_level=state.get("strike_level", 0), role=state["role"],
+                            provider=state["provider"], author_dispatch_id=current_dispatch,
+                            verifier_dispatch_id="", hmac_verified=False, mutation=mutation,
+                            mutation_reason=mutation_reason, head_sha=head, main_sha=main_sha,
+                            oracle_direct=state["oracle_direct"])
+        if verifier_dispatch_id and computed_risk in {"standard", "high"}:
+            return self.verify(
+                task_id, verifier_dispatch_id=verifier_dispatch_id, verifier_provider=verifier_provider,
+                verifier_worktree=verifier_worktree, verdict=verdict,
+            )
+        payload = self.summary(state)
+        payload.update({"checks": checks, "log_path": str(log_path)})
+        return payload
+
+    def _run_checks(self, worktree: Path, commands: list[dict[str, Any]], timeout: float,
+                    attempt: int) -> tuple[bool, list[dict[str, Any]], Path]:
+        env = {**os.environ, "PED_REPO_ROOT": str(worktree)}
+        checks: list[dict[str, Any]] = []
+        log_lines: list[str] = []
+        ok = True
+        for item in commands:
+            name = str(item.get("name", "check"))
+            cmd = str(item.get("cmd", "")).replace("{PYTHON}", f'"{sys.executable}"')
+            if not cmd:
+                continue
+            try:
+                proc = subprocess.run(cmd, cwd=str(worktree), shell=True, capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace",
+                                      timeout=timeout, env=env)
+                rc, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            except subprocess.TimeoutExpired:
+                rc, output = 124, f"command timed out after {timeout}s"
+            tail = "\n".join(output.strip().splitlines()[-30:])[-3000:]
+            checks.append({"name": name, "cmd": cmd, "exit_code": rc, "tail": tail})
+            log_lines.append(f"$ {cmd}\nexit={rc}\n{output}")
+            if rc != 0:
+                ok = False
+                break
+        log_path = self._dir(worktree.name) / "logs" / f"gate-{attempt}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("\n\n".join(log_lines) + "\n", encoding="utf-8")
+        return ok, checks, log_path
+
+    def _run_mutation(self, worktree: Path, changed_files: list[str], risk: str, policy: dict[str, Any],
+                      commands: list[dict[str, Any]], main_sha: str, timeout: float) -> tuple[str, str]:
+        changed_py = [git_gate.normalize_posix_path(f) for f in changed_files
+                      if str(f).endswith(".py") and (worktree / str(f)).is_file()]
+        if not changed_py:
+            return "SKIP", "no Python files changed"
+        if risk not in {"standard", "high"}:
+            return "SKIP", f"risk_tier is {risk}"
+        test_cmd = git_gate._find_python_test_command(policy, commands)
+        if not test_cmd:
+            return "SKIP", "no Python test command in VERIFY_COMMANDS.json"
+        try:
+            from riglock.harnesses import mutation_probe
+        except ImportError:
+            import mutation_probe  # type: ignore
+        report = mutation_probe.run_mutation_probe(
+            repo=worktree, test_cmd=test_cmd, base=main_sha,
+            max_mutants=int(policy.get("max_mutants", 8)),
+            timeout=min(60, max(5, int(timeout))),
+        )
+        status = str(report.get("status", "FAIL"))
+        if status in {"PASS", "NO_MUTANTS_IN_DIFF"}:
+            return status, ""
+        return "FAIL", (f"mutation_probe {status}: survived={report.get('survived')} "
+                        f"tested={report.get('mutants_tested')}")
+
+    def verify(
+        self, task_id: str, *, verifier_dispatch_id: str, verifier_provider: str = "",
+        verifier_worktree: str = "", verdict: str = "PASS",
+    ) -> dict[str, Any]:
+        state = self.load(task_id)
+        if state.get("state") not in {"gated", "ready_to_merge"}:
+            raise TaskError("NOT_GATED", f"Task {task_id} must pass the gate before verification.")
+        author = str(state.get("author_dispatch_id") or "")
+        verifier = (verifier_dispatch_id or "").strip()
+        if not verifier:
+            raise TaskError("MISSING_VERIFIER", "Independent verifier dispatch id is required.")
+        if verifier == author:
+            raise TaskError("SELF_APPROVAL",
+                            f"Anti-self-approval: verifier dispatch id equals author dispatch id ({author}).")
+        provenance = str(state.get("provider") or DEFAULT_PROVIDER).lower()
+        state.setdefault("provider", provenance)
+        providers = self.providers() or list(state.get("providers") or [])
+        provider_in = (verifier_provider or "").strip().lower()
+        if len(providers) >= 2:
+            effective = provider_in or self._role_provider(providers, "TIER_VERIFY", None)
+            if effective == provenance:
+                raise TaskError("VERIFIER_PROVIDER_CONFLICT",
+                                f"Verifier provider {effective} must differ from author provider {provenance}.")
+            verifier_provider = effective
+        else:
+            verifier_provider = provider_in or provenance
+            vw = (verifier_worktree or "").strip()
+            if not vw:
+                raise TaskError("VERIFIER_WORKTREE_REQUIRED",
+                                "Single-provider tasks require a separate verifier worktree.")
+            task_wt = Path(state.get("worktree", "")).resolve()
+            verifier_wt = Path(vw).expanduser().resolve()
+            if verifier_wt == task_wt or verifier_wt.is_relative_to(task_wt):
+                raise TaskError("VERIFIER_WORKTREE_NOT_SEPARATE",
+                                "Single-provider verifier must use a separate worktree from the author.")
+        verdict_norm = (verdict or "PASS").strip().upper()
+        if verdict_norm not in {"PASS", "FAIL"}:
+            raise TaskError("INVALID_VERDICT", f"Verdict must be PASS or FAIL, got {verdict!r}.")
+        try:
+            binding = dispatch.authorize_verification(
+                task_id, author, verifier, verdict_norm, str(state.get("head_sha") or ""),
+                key_file=self.key_file, repo_root=self.repo,
+            )
+        except dispatch.DispatchError as exc:
+            raise TaskError(exc.code, str(exc)) from exc
+        if not dispatch.verify_authorization_binding(binding, key_file=self.key_file, repo_root=self.repo):
+            raise TaskError("VERIFIER_HMAC_INVALID", "Signed verifier binding failed HMAC verification.")
+        state["verifier_binding"] = binding
+        state["verifier_dispatch_id"] = verifier
+        state["verifier_provider"] = verifier_provider
+        state["verifier_worktree"] = (verifier_worktree or "").strip()
+        state["hmac_verified"] = verdict_norm == "PASS"
+        state["state"] = "ready_to_merge" if verdict_norm == "PASS" else "gated"
+        self.save(state)
+        self._append_ledger(state, event="verify", verdict=verdict_norm, risk=state.get("risk", ""),
+                            strike_level=state.get("strike_level", 0), role=state.get("role", ""),
+                            provider=state.get("provider", ""), author_dispatch_id=author,
+                            verifier_dispatch_id=verifier, hmac_verified=state["hmac_verified"],
+                            mutation=state.get("mutation", "SKIP"),
+                            mutation_reason=state.get("mutation_reason", ""),
+                            head_sha=state.get("head_sha", ""), main_sha=state.get("main_sha", ""))
+        if verdict_norm != "PASS":
+            payload = self.summary(state)
+            payload.update({"status": "fail", "code": "VERDICT_FAIL", "error": "Verifier returned FAIL."})
+            return payload
+        return self.summary(state)
+
+    def merge(
+        self, task_id: str, *, verifier_dispatch_id: str = "", verifier_provider: str = "",
+        verifier_worktree: str = "", verdict: str = "PASS", risk: str | None = None,
+    ) -> dict[str, Any]:
+        state = self.load(task_id)
+        if state.get("state") == "halted":
+            raise TaskError("HALTED", f"Task {task_id} is halted; approve before merging.")
+        if state.get("state") in {"merged", "aborted"}:
+            raise TaskError("TASK_CLOSED", f"Task {task_id} is already {state.get('state')}.")
+        if state.get("state") == "gated":
+            if not verifier_dispatch_id:
+                raise TaskError("VERIFIER_REQUIRED",
+                                "standard/high tasks cannot enter ready_to_merge or merge without an "
+                                "independent verifier signature.")
+            self.verify(task_id, verifier_dispatch_id=verifier_dispatch_id,
+                        verifier_provider=verifier_provider,
+                        verifier_worktree=verifier_worktree, verdict=verdict)
+            state = self.load(task_id)
+        if state.get("state") != "ready_to_merge":
+            raise TaskError("NOT_READY", f"Task {task_id} is {state.get('state')}, not ready_to_merge.")
+
+        worktree, head, main_sha = self._prepare_worktree(state)
+        if state.get("head_sha") and head != state["head_sha"]:
+            raise TaskError("HEAD_MOVED", "HEAD moved since the gate; re-run the gate.")
+        if state.get("main_sha") and main_sha != state["main_sha"]:
+            raise TaskError("MAIN_MOVED", "Main moved since the gate; re-run the gate.")
+        if not _clean(self.repo):
+            raise TaskError("MAIN_DIRTY", "Main worktree is dirty; refusing to merge.")
+
+        policy, commands = self._load_policy(main_sha)
+        revision = f"{main_sha}..{head}"
+        decision = git_gate.classify(worktree, policy, git_gate._numstat_totals(worktree, revision), revision)
+        computed_risk, _protected = self._risk_from_decision(state, decision, risk)
+        if RISK_RANK.get(computed_risk, 2) > RISK_RANK.get(str(state.get("risk") or "fast"), 0):
+            state["risk"] = computed_risk
+            self.save(state)
+            raise TaskError("RISK_ESCALATED", f"Risk escalated to {computed_risk}; re-run the gate.")
+
+        binding = state.get("verifier_binding")
+        verifier_ok = bool(
+            isinstance(binding, dict)
+            and dispatch.verify_authorization_binding(binding, key_file=self.key_file, repo_root=self.repo)
+            and binding.get("author_dispatch_id") == state.get("author_dispatch_id")
+            and binding.get("verifier_dispatch_id") == state.get("verifier_dispatch_id")
+            and binding.get("commit_sha") == state.get("head_sha")
+            and binding.get("verdict") == "PASS"
+        )
+        task_risk = str(state.get("risk") or "fast")
+        if task_risk in {"standard", "high"}:
+            if not verifier_ok:
+                raise TaskError("VERIFIER_REQUIRED",
+                                f"{task_risk} risk task lacks a valid independent verifier signature.")
+        elif not state.get("oracle_direct"):
+            raise TaskError("ORACLE_DIRECT_FORBIDDEN",
+                            "Oracle-Direct requires fast risk, all checks passing, and no protected edits.")
+        hmac_verified = task_risk in {"standard", "high"} and verifier_ok
+
+        merged = _git(self.repo, "merge", "--no-ff", head, "-m",
+                      f"merge: task/{task_id} ({head[:7]})", check=False)
+        if merged.returncode != 0:
+            raise TaskError("MERGE_FAILED", f"Local merge failed; main untouched.\n{(merged.stderr or merged.stdout)[-600:]}")
+        merged_sha = _out(self.repo, "rev-parse", "HEAD")
+        state["state"] = "merged"
+        state["hmac_verified"] = hmac_verified
+        state["merged_sha"] = merged_sha
+        state["merged_at"] = _now()
+        self._release_lock(state)
+        self.save(state)
+        self._append_ledger(state, event="merge", verdict="PASS", risk=task_risk,
+                            strike_level=state.get("strike_level", 0), role=state.get("role", ""),
+                            provider=state.get("provider", ""),
+                            author_dispatch_id=state.get("author_dispatch_id", ""),
+                            verifier_dispatch_id=state.get("verifier_dispatch_id", ""),
+                            hmac_verified=hmac_verified, mutation=state.get("mutation", "SKIP"),
+                            mutation_reason=state.get("mutation_reason", ""),
+                            head_sha=head, main_sha=main_sha, merged_sha=merged_sha,
+                            oracle_direct=bool(state.get("oracle_direct") and not hmac_verified))
+        payload = self.summary(state)
+        payload.update({"merged_sha": merged_sha, "hmac_verified": hmac_verified,
+                        "oracle_direct": bool(state.get("oracle_direct") and not hmac_verified)})
+        return payload
+
+    def approve(self, task_id: str, *, release_stale: bool = False, release_task: str = "",
+                pid: int | None = None) -> dict[str, Any]:
+        state = self.load(task_id)
+        released: list[str] = []
+        released_own = False
+        if release_stale:
+            targets: list[str] = []
+            if release_task:
+                targets = [release_task]
+            else:
+                own_lock = state.get("lock") or {}
+                if isinstance(own_lock, dict) and not _pid_alive(own_lock.get("pid")):
+                    targets = [task_id]
+                else:
+                    targets = list(state.get("lock_waiting_on") or [])
+            for target in targets:
+                try:
+                    other = self.load(target)
+                except TaskError:
+                    continue
+                lock = other.get("lock")
+                if isinstance(lock, dict) and not _pid_alive(lock.get("pid")):
+                    self._release_lock(other)
+                    self.save(other)
+                    self._append_ledger(other, event="lock_release", verdict="",
+                                        mutation=other.get("mutation", "SKIP"),
+                                        mutation_reason="stale lock released by human approval")
+                    released.append(target)
+                    if target == task_id:
+                        released_own = True
+            if targets and not released:
+                raise TaskError("STALE_LOCK_NOT_RELEASED",
+                                "No stale lock was found for explicit release.")
+            state = self.load(task_id)
+        if state.get("state") == "halted":
+            state["state"] = "approved"
+            state["strike_level"] = 0
+            state["role"] = "TIER_BUILD"
+            state["hmac_verified"] = False
+            providers = self.providers() or list(state.get("providers") or [])
+            state["provider"] = self._role_provider(providers, "TIER_BUILD", None)
+        if own_lock := state.get("lock"):
+            if isinstance(own_lock, dict) and not _pid_alive(own_lock.get("pid")):
+                if not release_stale:
+                    raise TaskError("STALE_LOCK", "Task lock is stale; pass --release-stale for explicit release.")
+                self._release_lock(state)
+                released.append(task_id)
+        if state.get("state") == "approved" and not state.get("lock") and not released_own:
+            self._acquire_lock(state, pid=pid)
+            state["state"] = "approved"
+        self.save(state)
+        self._append_ledger(state, event="approve", verdict="", mutation=state.get("mutation", "SKIP"),
+                            mutation_reason=state.get("mutation_reason", ""))
+        payload = self.summary(state)
+        payload["released_stale"] = released
+        return payload
+
+    def abort(self, task_id: str) -> dict[str, Any]:
+        state = self.load(task_id)
+        if state.get("state") == "merged":
+            raise TaskError("TASK_CLOSED", f"Task {task_id} is already merged.")
+        worktree: Path | None = None
+        try:
+            worktree = self._confined_worktree(task_id, state.get("worktree", ""))
+        except git_gate.GateError as exc:
+            raise TaskError("PATH_ESCAPE", str(exc)) from exc
+        if worktree is not None and worktree.exists():
+            _git(self.repo, "worktree", "remove", "--force", str(worktree), check=False)
+        _git(self.repo, "branch", "-D", str(state.get("branch") or f"task/{task_id}"), check=False)
+        self._release_lock(state)
+        state["state"] = "aborted"
+        state["aborted_at"] = _now()
+        self.save(state)
+        self._append_ledger(state, event="abort", verdict="abort", mutation=state.get("mutation", "SKIP"),
+                            mutation_reason=state.get("mutation_reason", ""))
+        return self.summary(state)
+
+    def status(self, task_id: str | None = None) -> dict[str, Any]:
+        stale = self.stale_locks()
+        payload: dict[str, Any] = {"status": "ok", "stale_locks": stale}
+        if task_id:
+            state = self.load(task_id)
+            payload.update(self.summary(state))
+        else:
+            payload["tasks"] = [self.summary(s) for s in self._all_states()]
+        return payload
+
+    def list_tasks(self) -> dict[str, Any]:
+        return self.status(None)
+
+    def summary(self, state: dict[str, Any]) -> dict[str, Any]:
+        lock = state.get("lock") if isinstance(state.get("lock"), dict) else None
+        task_id = str(state.get("task_id") or "")
+        try:
+            state_path, ledger_path = str(self._state_path(task_id)), str(self._dir(task_id) / "ledger.jsonl")
+        except Exception:
+            state_path = ledger_path = ""
+        return {
+            "status": "ok", "task_id": state.get("task_id"), "state": state.get("state"),
+            "risk": state.get("risk"), "strike_level": state.get("strike_level", 0),
+            "role": state.get("role"), "provider": state.get("provider"),
+            "author_dispatch_id": state.get("author_dispatch_id", ""),
+            "verifier_dispatch_id": state.get("verifier_dispatch_id", ""),
+            "verifier_provider": state.get("verifier_provider", ""),
+            "verifier_worktree": state.get("verifier_worktree", ""),
+            "hmac_verified": bool(state.get("hmac_verified", False)),
+            "mutation": state.get("mutation", "SKIP"),
+            "mutation_reason": state.get("mutation_reason", ""),
+            "oracle_direct": bool(state.get("oracle_direct", False)),
+            "paths": state.get("paths", []),
+            "lock": ({**lock, "stale": bool(lock.get("stale")) or not _pid_alive(lock.get("pid"))} if lock else None),
+            "lock_waiting_on": state.get("lock_waiting_on", []),
+            "worktree": state.get("worktree", ""), "branch": state.get("branch", ""),
+            "head_sha": state.get("head_sha", ""), "main_sha": state.get("main_sha", ""),
+            "gate_attempts": state.get("gate_attempts", 0),
+            "state_path": state_path,
+            "ledger_path": ledger_path,
+            "provider_list": state.get("providers", []),
+        }
+
+
+def stale_locks_report(repo: str | Path, root: str | Path | None = None) -> list[dict[str, Any]]:
+    """Report (and mark) stale task locks for a repository without releasing them."""
+    return TaskManager(repo, state_root=root).stale_locks()

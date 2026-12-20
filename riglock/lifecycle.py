@@ -225,6 +225,21 @@ def run_doctor(
                         "Hook-free mode (manual/CI via 'riglock check'; pass --with-hook to opt in)",
                     )
                 )
+        try:
+            from riglock.tasks.state import stale_locks_report
+
+            stale = stale_locks_report(root)
+            if stale:
+                summary = ", ".join(f"{s['task_id']} (pid {s.get('pid')})" for s in stale)
+                checks.append(_check_entry(
+                    "task_locks",
+                    "warn",
+                    f"Stale task write lock(s): {summary}",
+                    "Inspect with `riglock task status` and release explicitly with "
+                    "`riglock task approve --task <id> --release-stale`.",
+                ))
+        except Exception:
+            pass
 
     if manifest_path is not None:
         m_status, m_detail, m_hint = _validate_manifest(Path(manifest_path))

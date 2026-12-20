@@ -181,6 +181,60 @@ def build_parser() -> argparse.ArgumentParser:
     apply_hook_group = p_apply.add_mutually_exclusive_group()
     apply_hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=False)
     apply_hook_group.add_argument("--no-hook", dest="install_hook", action="store_false")
+
+    p_task = sub.add_parser("task", help="Phase 2 task state machine (strikes, risk, locks, ledger)")
+    task_sub = p_task.add_subparsers(dest="task_command", required=True)
+
+    def task_common(name: str, *, task_required: bool = True) -> argparse.ArgumentParser:
+        tp = task_sub.add_parser(name)
+        tp.add_argument("--repo", default=".")
+        if task_required:
+            tp.add_argument("--task", required=True)
+        else:
+            tp.add_argument("--task", default="")
+        tp.add_argument("--state-root", default=None)
+        tp.add_argument("--hmac-key-file", default=None)
+        tp.add_argument("--manifest", default=None)
+        return tp
+
+    ti = task_common("init")
+    ti.add_argument("--risk", choices=["fast", "standard", "high"], default=None)
+    ti.add_argument("--paths", nargs="*", default=[])
+    ti.add_argument("--path", action="append", default=[])
+    ti.add_argument("--provider", "--author-provider", dest="provider", default=None)
+    ti.add_argument("--author-dispatch-id", "--dispatch-id", dest="author_dispatch_id", default=None)
+    ti.add_argument("--pid", type=int, default=None)
+    ti.add_argument("--offline", action="store_true", help="Explicitly disable pushes locally; origin is untouched on normal paths")
+
+    task_common("status", task_required=False)
+    task_common("doctor", task_required=False)
+    task_common("list", task_required=False)
+
+    ta = task_common("approve")
+    ta.add_argument("--release-stale", action="store_true")
+    ta.add_argument("--release-task", default="")
+    ta.add_argument("--pid", type=int, default=None)
+    ta.add_argument("--verifier-dispatch-id", default="")
+    ta.add_argument("--verifier-provider", default="")
+    ta.add_argument("--verifier-worktree", default="")
+    ta.add_argument("--verdict", default="PASS")
+
+    for name in ("gate", "verify", "merge"):
+        tp = task_common(name)
+        if name == "verify":
+            tp.add_argument("--verifier-dispatch-id", "--dispatch-id", dest="verifier_dispatch_id", required=True)
+        else:
+            tp.add_argument("--verifier-dispatch-id", dest="verifier_dispatch_id", default="")
+        tp.add_argument("--verifier-provider", default="")
+        tp.add_argument("--verifier-worktree", default="")
+        tp.add_argument("--verdict", default="PASS")
+        tp.add_argument("--provider", "--author-provider", dest="provider", default=None)
+        tp.add_argument("--risk", choices=["fast", "standard", "high"], default=None)
+        if name == "gate":
+            tp.add_argument("--dispatch-id", "--author-dispatch-id", dest="dispatch_id", default=None)
+            tp.add_argument("--timeout", type=float, default=120.0)
+
+    task_common("abort")
     return parser
 
 
@@ -189,10 +243,76 @@ def _emit_json(payload: object) -> int:
     return 0
 
 
+def _run_task_command(args: argparse.Namespace) -> int:
+    from riglock.dispatch import DispatchError
+    from riglock.tasks import TaskError, TaskManager
+
+    manager = TaskManager(
+        args.repo, state_root=args.state_root, hmac_key_file=args.hmac_key_file,
+        manifest=args.manifest, pid=getattr(args, "pid", None),
+    )
+    try:
+        cmd = args.task_command
+        if cmd == "init":
+            out = manager.init(
+                args.task, risk=args.risk, paths=[*args.paths, *args.path],
+                provider=args.provider, author_dispatch_id=args.author_dispatch_id, offline=args.offline,
+            )
+        elif cmd in ("status", "doctor"):
+            out = manager.status(args.task or None)
+        elif cmd == "list":
+            out = manager.list_tasks()
+        elif cmd == "approve":
+            out = manager.approve(args.task, release_stale=args.release_stale,
+                                  release_task=args.release_task, pid=args.pid)
+            if args.verifier_dispatch_id:
+                out = manager.verify(
+                    args.task, verifier_dispatch_id=args.verifier_dispatch_id,
+                    verifier_provider=args.verifier_provider,
+                    verifier_worktree=args.verifier_worktree, verdict=args.verdict,
+                )
+        elif cmd == "abort":
+            out = manager.abort(args.task)
+        elif cmd == "verify":
+            out = manager.verify(
+                args.task, verifier_dispatch_id=args.verifier_dispatch_id or "",
+                verifier_provider=args.verifier_provider, verifier_worktree=args.verifier_worktree,
+                verdict=args.verdict,
+            )
+        elif cmd == "merge":
+            out = manager.merge(
+                args.task, verifier_dispatch_id=args.verifier_dispatch_id or "",
+                verifier_provider=args.verifier_provider, verifier_worktree=args.verifier_worktree,
+                verdict=args.verdict, risk=args.risk,
+            )
+        elif cmd == "gate":
+            out = manager.gate(
+                args.task, dispatch_id=args.dispatch_id, provider=args.provider, risk=args.risk,
+                timeout=args.timeout, verifier_dispatch_id=args.verifier_dispatch_id or "",
+                verifier_provider=args.verifier_provider, verifier_worktree=args.verifier_worktree,
+                verdict=args.verdict,
+            )
+        else:
+            return 2
+    except TaskError as exc:
+        print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc), **exc.extra},
+                         indent=2, ensure_ascii=False))
+        return 1
+    except DispatchError as exc:
+        print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)},
+                         indent=2, ensure_ascii=False))
+        return 1
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0 if out.get("status") != "fail" else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "task":
+        return _run_task_command(args)
 
     if args.command == "detect":
         from riglock.detect import detect_environment
