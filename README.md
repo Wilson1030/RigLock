@@ -21,6 +21,14 @@ With Node.js 18+:
 
 ```sh
 npx @wilson1030/riglock init
+# or install globally
+npm install -g @wilson1030/riglock
+```
+
+Try the zero-key offline walkthrough first (creates a temporary Git repo, runs `bootstrap`, tests high-risk escalation, self-approval rejection, proof generation, and `ci-verify` in under 5 seconds):
+
+```sh
+npx @wilson1030/riglock demo
 ```
 
 On macOS and Linux:
@@ -189,27 +197,37 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | :--- | :--- |
 | `riglock init` | Run the 5-step setup wizard (`--yes`, `--dry-run`, `--with-hook`, `--no-hook`, `--preset auto\|dual\|single\|gate-only`, `--theme blue\|purple`, `--no-color`, `--force`) |
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
-| `riglock check` | Run the 0-token staged check manually or in CI (first-class alias for `riglock pre-commit`, `--spine auto\|python\|bitelock`, `--format text\|json`) |
+| `riglock bootstrap` | Initialize `.riglock/baseline.json` and infer a starter `.project/FEATURE_MAP.json` from recent `git log` churn/reverts and import fan-in (`--repo`, `--force`, `--json`) |
+| `riglock demo` | Run a zero-key offline end-to-end walkthrough in a temporary repo (`--keep-dir`, `--json`) |
+| `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt`, `gate`, `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
+| `riglock ci-verify` | Remote CI hard gate verifying risk escalation, AST assertion preservation, invariants, ratchet, and `riglock-proof-v1` envelope (`--base`, `--head`, `--proof`, `--json`) |
+| `riglock ratchet <init\|check>` | Maintain and enforce the monotonic architectural baseline at `.riglock/baseline.json` (import cycles, public API signatures, max cyclomatic complexity) |
+| `riglock invariant <add\|verify\|check>` | Add self-verifying portable rules under `.riglock/invariants/<id>.json` (`red_example` must fail, `green_example` must pass) and check repo files |
+| `riglock mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing 4 atomic tools: `acquire_scope`, `get_sliced_context`, `verify_change`, `record_invariant` (`--repo`) |
+| `riglock stats` | Show local ROI ledger: 0-token guardrails, token/cache accounting, context diet, and HMAC-verified empirical calibration grouped by `(provider, role, risk)` (`cost_per_verified_pr` stays `null` when unrecorded) |
+| `riglock check` | Run the 0-token staged check manually or in CI (alias for `riglock pre-commit`, `--spine auto\|python\|bitelock`, `--format text\|json`) |
 | `riglock doctor` | Check Python, Git, guardrail mode / hook wrapper, manifest schema, HMAC key, and spine |
 | `riglock models check` | List newer same-family models for configured tiers (`--json`, `--offline`, `--catalog`, `--catalog-url`, `--ttl-hours`, `--no-cache`) |
 | `riglock models update` | Approve model updates interactively or explicitly use `--yes --tiers TIER_VERIFY` (or `--tiers all`). Supports the same catalog and offline options. |
 | `riglock upgrade` | Update rendered rules and skills while preserving `manifest.json` |
 | `riglock uninstall` | Restore original pre-commit hook bytes/mode and remove only RigLock-owned excludes and managed files |
 | `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
-| `riglock demo` | Run an isolated temporary-repo 0-token gate demo (violation -> block -> fix -> pass) |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 
-Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `ci-verify`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
 
 ## Works With BiteLock
 
 RigLock's Git hook runs with `--spine auto`. By default, the built-in 0-dependency Python staged check determines whether a commit passes. When [BiteLock](https://github.com/Wilson1030/bitelock) is installed on `PATH` (or `~/.cargo/bin/bitelock`) and `.project/RISK_POLICY.json` exists, RigLock delegates to the native Rust gate and accepts clean native results. A missing policy, missing receipt (`RECEIPT_MISSING`), or other native error leaves the Python result in effect. Pass `--spine bitelock` to enforce BiteLock's policy and receipt gates directly.
 
-## Privacy & Security
+## Privacy, Security & Scope
 
 - **100% local & zero telemetry by default:** All detection, solving, template rendering, and gate checks run locally with zero outbound network calls. Local merge telemetry is disabled unless explicitly enabled with `RIGLOCK_TELEMETRY=1` or `--telemetry`.
-- **API keys never read:** `detect` checks environment variable presence only (`key in source`) without reading values, and strips known secret and token variables from CLI version probe subprocesses.
+- **Confined prompt assembly & scrubbed subprocesses:** `riglock task prompt` only reads regular files inside the task worktree (external symlinks and junctions are refused), and gate/verification subprocesses run with a scrubbed environment allowlist that strips secret and token variables.
+- **API keys never read:** `detect` checks environment variable presence only (`key in source`) without reading values.
 - **HMAC boundary outside repo:** Coordinator dispatch signatures use an HMAC-SHA256 key stored outside repositories (`~/.riglock_secrets/coordinator_hmac.key`), created with `0600` permissions on POSIX. RigLock fails closed before writing files if a key path lies inside any Git repo or worktree.
+- **Remote merge authority:** RigLock does not replace GitHub branch protection. Remote merge authority relies on repository owners configuring `riglock ci-verify` as a required check on protected branches.
+- **No secret-content scanning:** RigLock does NOT scan source code for secret contents (hardcoded keys, tokens, or credentials). If you want secret scanning, add a dedicated scanner (such as gitleaks or GitHub secret scanning) to your required CI checks.
 - **Zero forced Git hooks & non-invasive chaining:** Default `--yes` and recommended interactive setup leave `.git/hooks/` untouched (`Manual / CI only` via `riglock check`). When you opt in with `--with-hook`, hook directories are resolved via `git rev-parse --git-path hooks`, supporting `.husky`, Lefthook, and linked worktrees. Pre-existing hooks are backed up byte-for-byte with original permissions to `pre-commit.riglock.orig` and chained before RigLock's check, then restored identically on `uninstall`.
 
 ## License

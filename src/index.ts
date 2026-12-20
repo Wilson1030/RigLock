@@ -22,8 +22,10 @@ Commands:
   upgrade         Upgrade templates/skills while preserving manifest.json
   uninstall       Remove RigLock hooks, owned excludes, and managed files
   audit-check     Check agent context, source LOC, and opt-in telemetry
-  stats           Show local ROI ledger (guardrails, tokens/cache, context diet)
-  demo            Run isolated 0-token gate demo (violation -> block -> fix -> pass)
+  stats           Show local ROI ledger (guardrails, tokens/cache, context diet, calibration)
+  demo            Run zero-key offline end-to-end governance demo
+  bootstrap       Initialize ratchet baseline and starter .project/FEATURE_MAP.json
+  mcp             Run zero-dependency 4-tool stdio JSON-RPC 2.0 MCP server
   task            Task state machine (init, status, doctor, list, approve, gate, verify, merge, abort, prompt, prove)
   ci-verify       Remote CI hard gate (risk, assertions, invariants, ratchet, proof)
   ratchet         Monotonic architectural ratchet (init, check)
@@ -148,10 +150,10 @@ export async function main(argv: string[]): Promise<number> {
   const first = argv[0];
   const command = first && !first.startsWith("-") ? first : "init";
   const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
-  if (command === "models" || command === "doctor") { // CHANGED
+  if (command === "models" || command === "doctor" || command === "mcp") { // CHANGED
     return runRiglockInTerminal([command, ...rest]);
   }
-  if (["audit-check", "demo", "stats", "upgrade", "uninstall", "pre-commit", "check", "task",
+  if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "uninstall", "pre-commit", "check", "task",
        "ci-verify", "ratchet", "invariant"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }

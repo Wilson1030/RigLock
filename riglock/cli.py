@@ -146,7 +146,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats = sub.add_parser("stats", help="Show local ROI ledger (guardrails, tokens/cache, context diet)")
     add_stats_arguments(p_stats)
 
-    sub.add_parser("demo", help="Run isolated 0-token gate demo (violation -> block -> fix -> pass)")
+    p_demo = sub.add_parser("demo", help="Run zero-key offline end-to-end governance demo")
+    p_demo.add_argument("--keep-dir", action="store_true", help="Keep the temporary demo repository on disk")
+    p_demo.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_bootstrap = sub.add_parser("bootstrap", help="Initialize ratchet baseline and starter .project/FEATURE_MAP.json")
+    p_bootstrap.add_argument("--repo", default=".", help="Target Git repository")
+    p_bootstrap.add_argument("--force", action="store_true", help="Overwrite existing baseline and FEATURE_MAP.json")
+    p_bootstrap.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_mcp = sub.add_parser("mcp", help="Run zero-dependency 4-tool stdio JSON-RPC 2.0 MCP server")
+    p_mcp.add_argument("--repo", default=".", help="Target Git repository")
+    p_mcp.add_argument("--state-root", default=None, help=argparse.SUPPRESS)
+    p_mcp.add_argument("--hmac-key-file", default=None, help=argparse.SUPPRESS)
+    p_mcp.add_argument("--manifest", default=None, help=argparse.SUPPRESS)
 
     p_pre = sub.add_parser("pre-commit", aliases=["check"], help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
     p_pre.add_argument("--repo", default=".", help="Target git repository root")
@@ -526,11 +539,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_stats(args)
 
     if args.command == "demo":
-        from riglock.lifecycle import run_demo
+        from riglock.tasks.demo import render_demo_text, run_offline_demo
 
-        out = run_demo()
-        _emit_json(out)
+        out = run_offline_demo(keep_dir=args.keep_dir)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_demo_text(out))
         return 0 if out["status"] == "pass" else 1
+
+    if args.command == "bootstrap":
+        from riglock.tasks.bootstrap import bootstrap_repo, render_bootstrap_text
+
+        out = bootstrap_repo(args.repo, force=args.force)
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_bootstrap_text(out))
+        return 0
+
+    if args.command == "mcp":
+        from riglock.tasks.mcp_server import serve_stdio
+
+        return serve_stdio(
+            args.repo,
+            state_root=args.state_root,
+            hmac_key_file=args.hmac_key_file,
+            manifest=args.manifest,
+        )
 
     if args.command in ("pre-commit", "check"):
         from riglock.harnesses import spine_adapter
