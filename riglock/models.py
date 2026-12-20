@@ -21,7 +21,7 @@ from riglock.detect import _sanitized_probe_env
 from riglock.solver import PROVIDER_CATALOG
 
 DEFAULT_TTL_HOURS = 24.0
-PROBE_TIMEOUT = 1.0
+PROBE_TIMEOUT = 5.0
 MAX_CATALOG_BYTES = 1_000_000
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}\Z")
 TIER_ID = re.compile(r"TIER_[A-Z0-9_]{1,60}\Z")
@@ -36,13 +36,8 @@ def model_identity(model: str) -> tuple[str, str, tuple[int, ...]]:
     versions = [i for i in range(1, len(tokens)) if VERSION.fullmatch(tokens[i])]
     if not versions:
         return prefix, name, ()
-    # Accept legacy IDs with separate major and minor tokens in saved manifests.
-    if versions == [len(tokens) - 2, len(tokens) - 1] and all(tokens[i].isdigit() for i in versions):
-        version = tuple(int(tokens[i]) for i in versions)
-    elif len(versions) == 1:
-        version = tuple(int(part) for part in tokens[versions[0]].lstrip("v").split("."))
-    else:
-        return prefix, name, ()
+    # Legacy dash versions and multi-version IDs both fold every numeric token into the release tuple.
+    version = tuple(int(part) for i in versions for part in tokens[i].lstrip("v").split("."))
     while len(version) > 1 and version[-1] == 0:
         version = version[:-1]
     family = "-".join(token for i, token in enumerate(tokens) if i not in versions)
@@ -120,7 +115,7 @@ def _safe_entries(entries: list) -> list:
     return safe
 
 
-def _probe(orca: str, agent: str) -> dict:
+def _probe(orca: str, agent: str) -> dict | None:
     try:
         output = subprocess.run(
             [orca, "agent", "models", "--agent", agent, "--environment", "local", "--json"],
@@ -128,13 +123,14 @@ def _probe(orca: str, agent: str) -> dict:
             timeout=PROBE_TIMEOUT, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        return None
     start = output.stdout.find(b"{")
-    raw = _object(output.stdout[start:]) if output.returncode == 0 and start >= 0 else {}
-    return {agent: _safe_entries(_entries(raw, agent, agent))}
+    if output.returncode != 0 or start < 0:
+        return None
+    return {agent: _safe_entries(_entries(_object(output.stdout[start:]), agent, agent))}
 
 
-def _fetch_catalog(url: str) -> dict:
+def _fetch_catalog(url: str) -> dict | None:
     import threading
     from http.client import HTTPException
     from urllib.parse import urlsplit
@@ -144,9 +140,10 @@ def _fetch_catalog(url: str) -> dict:
         def redirect_request(self, *args, **kwargs):
             return None
 
-    result: dict = {}
+    result: dict | None = None
 
     def fetch() -> None:
+        nonlocal result
         try:
             parsed = urlsplit(url)
             if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username is not None:
@@ -154,20 +151,20 @@ def _fetch_catalog(url: str) -> dict:
             opener = build_opener(ProxyHandler({}), _NoRedirect())
             with opener.open(url, timeout=PROBE_TIMEOUT) as response:
                 raw = response.read(MAX_CATALOG_BYTES + 1)
-            if len(raw) <= MAX_CATALOG_BYTES:
-                result.update(_object(raw))
-        except (OSError, ValueError, HTTPException):
+            payload = json.loads(raw) if len(raw) <= MAX_CATALOG_BYTES else None
+        except (OSError, ValueError, HTTPException, RecursionError):
             return
+        result = payload if isinstance(payload, dict) else None
 
     # A socket timeout alone does not bound DNS or a slow streaming response.
     worker = threading.Thread(target=fetch, daemon=True)
     worker.start()
     worker.join(PROBE_TIMEOUT)
-    return {} if worker.is_alive() else result
+    return None if worker.is_alive() else result
 
 
-def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict:
-    if options.no_cache:
+def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict | None:
+    if options.no_cache or getattr(options, "dry_run", False):
         return load()
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     path = _state_dir() / f"{digest}.json"
@@ -179,8 +176,12 @@ def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict:
         and math.isfinite(timestamp)
         and 0 <= time.time() - timestamp < options.ttl_hours * 3600
     ):
-        return cached["data"] if isinstance(cached.get("data"), dict) else {}
+        data = cached.get("data")
+        if isinstance(data, dict):
+            return data
     data = load()
+    if data is None:
+        return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_json(path, {"checked_at": time.time(), "data": data})
@@ -241,7 +242,7 @@ def _local_catalogs(agents: list[str], options: argparse.Namespace) -> dict[str,
             catalogs = pool.map(lambda agent: _cached_catalog(
                 f"local:v2:{executable}:{agent}", options, lambda: _probe(executable, agent)), agents)
             for agent, catalog in zip(agents, catalogs):
-                result[agent] = result.get(agent, []) + _entries(catalog, agent, agent)
+                result[agent] = result.get(agent, []) + _entries(catalog or {}, agent, agent)
     return result
 
 
@@ -251,11 +252,13 @@ def _public_catalogs(configured: list, options: argparse.Namespace) -> dict:
     pairs = sorted({(provider, agent) for _, _, provider, agent in configured})
     keys = [json.dumps(pair) for pair in pairs]
 
-    def read_public() -> dict:
+    def read_public() -> dict | None:
         raw = _fetch_catalog(options.catalog_url)
-        return {key: _safe_entries(_entries(raw, *pair)) for pair, key in zip(pairs, keys)}
+        return None if raw is None else {key: _safe_entries(_entries(raw, *pair)) for pair, key in zip(pairs, keys)}
 
     cached = _cached_catalog(f"url:v2:{options.catalog_url}:{keys}", options, read_public)
+    if not isinstance(cached, dict):
+        return {}
     return {pair: cached[key] for pair, key in zip(pairs, keys) if isinstance(cached.get(key), list)}
 
 
@@ -278,7 +281,7 @@ def collect_updates(manifest: dict, options: argparse.Namespace) -> list[dict]:
                 if not MODEL_ID.fullmatch(candidate):
                     continue
                 other_prefix, other_family, other_version = model_identity(candidate)
-                if version and (prefix, family) == (other_prefix, other_family) and other_version > version:
+                if (prefix, family) == (other_prefix, other_family) and other_version > version:
                     best = max(best, (other_version, candidate))
         if best[1] != current:
             updates.append({"tier": tier, "provider": provider, "old": current, "new": best[1], "effort": effort})

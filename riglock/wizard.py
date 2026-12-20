@@ -667,6 +667,8 @@ def run_wizard(
     model_options = catalog_options or argparse.Namespace(
         yes=assume_yes, dry_run=dry_run, json=json_output, no_color=no_color,
         no_cache=False, offline=False, catalog=None, catalog_url=None, ttl_hours=24.0)
+    if dry_run:  # CHANGED
+        model_options.no_cache = True  # CHANGED
 
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")

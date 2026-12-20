@@ -26,6 +26,36 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestWizard(unittest.TestCase):
+    def setUp(self) -> None:  # CHANGED
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        root = Path(state.name)
+        env = patch.dict(os.environ, {
+            "LOCALAPPDATA": str(root / "local"), "XDG_CACHE_HOME": str(root / "cache"),
+            "CODEX_HOME": str(root / "codex"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:  # CHANGED
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "workspace"
+            (target / ".riglock").mkdir(parents=True)
+            (target / ".riglock" / "manifest.json").write_text(json.dumps({"model_tiers": {"TIER_BUILD": {
+                "provider": "openai", "agent": "codex", "model": "gpt-6.2-sol", "effort": "medium"}}}), encoding="utf-8")
+            state = root / "state"
+            with (
+                patch.dict(os.environ, {"LOCALAPPDATA": str(state), "XDG_CACHE_HOME": str(state)}),
+                patch("riglock.models.shutil.which", return_value="orca"),
+                patch("riglock.models._probe", return_value={"codex": []}),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                res = run_wizard(theme="blue", no_color=True, assume_yes=True, preset="dual",
+                                 dry_run=True, target_dir=str(target), host="generic")
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(list(state.rglob("*.json")) if state.exists() else [], [])
+
     def test_python_optional_actions_require_interactive_init(self) -> None:  # CHANGED
         cases = ((True, False, True, "", False), (False, True, True, "", False),
                  (False, False, False, "", False), (False, False, True, "1", False),

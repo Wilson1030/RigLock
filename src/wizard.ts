@@ -208,7 +208,8 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   let preserveManifest = (options.preset ?? "auto") === "auto" && !options.costProfile; // CHANGED
   const checkModels = () => runRiglockInTerminal([ // CHANGED
     "models", "check", "--startup", "--target-dir", targetDir, "--host", host,
-    ...(!interactive || options.dryRun ? ["--yes"] : []), ...(options.catalogFlags ?? []),
+    ...(!interactive || options.dryRun ? ["--yes"] : []), ...(options.dryRun ? ["--no-cache"] : []), // CHANGED
+    ...(options.catalogFlags ?? []),
   ]);
   const routingArgs = () => preserveManifest ? ["--target-dir", targetDir, "--host", host] : []; // CHANGED
 
