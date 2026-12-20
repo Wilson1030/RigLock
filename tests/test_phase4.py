@@ -306,7 +306,7 @@ class TestProofAndCIVerify(unittest.TestCase):
             author_dispatch_id="disp-a", verifier_dispatch_id="disp-b",
             verifier_provider="openai", author_provider="anthropic",
             assertion_preserved=True, spec_tests_intact=True, red_to_green=r2g,
-            invariants_passed=True, ratchet_passed=True,
+            mutation="PASS", invariants_passed=True, ratchet_passed=True,
         )
         self.assertEqual(valid_env["schema"], PROOF_SCHEMA)
         self.assertTrue(verify_proof_envelope(valid_env)[0])
