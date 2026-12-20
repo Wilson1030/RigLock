@@ -1,6 +1,6 @@
 {
   "name": "@wilson1030/riglock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Platform-agnostic multi-model orchestration, 0-token Git guardrails, and cold-start blind verification.",
   "license": "MIT",
   "repository": {
