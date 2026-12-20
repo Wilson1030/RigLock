@@ -32,6 +32,9 @@ _TS_SKIP_RE = re.compile(
 _TS_TRIVIAL_EXPECT_RE = re.compile(
     r"""expect\s*\(\s*(?:true|1)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*(?:true|1)\s*\)"""
 )
+_TS_COMMENT_OR_STR_RE = re.compile(
+    r"""(//[^\n]*|/\*[\s\S]*?\*/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""
+)
 _PY_SKIP_DECORATOR_NAMES = frozenset({
     "skip", "skipIf", "skipUnless", "xfail", "expectedFailure",
 })
@@ -176,6 +179,27 @@ def _is_trivial_py_assert(node: ast.Assert) -> bool:
     return isinstance(test, ast.Constant) and bool(test.value) is True
 
 
+def _is_trivial_unittest_assert(attr: str, node: ast.Call) -> bool:
+    if attr == "assertTrue" and node.args:
+        arg = node.args[0]
+        return isinstance(arg, ast.Constant) and bool(arg.value) is True
+    if attr == "assertFalse" and node.args:
+        arg = node.args[0]
+        return isinstance(arg, ast.Constant) and bool(arg.value) is False
+    if attr in {"assertEqual", "assertEquals", "assertIs"} and len(node.args) >= 2:
+        left, right = node.args[0], node.args[1]
+        if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+            return type(left.value) is type(right.value) and left.value == right.value
+    return False
+
+
+def _strip_ts_comments(source: str) -> str:
+    return _TS_COMMENT_OR_STR_RE.sub(
+        lambda m: " " if m.group(1) else (m.group(2)[0] + m.group(2)[-1] if m.group(2) else ""),
+        source,
+    )
+
+
 def _is_skip_decorator(dec: ast.expr) -> bool:
     target = dec.func if isinstance(dec, ast.Call) else dec
     if isinstance(target, ast.Attribute):
@@ -214,7 +238,10 @@ def _count_py_test_metrics(source: str) -> dict[str, int]:
             if isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
                 if attr.startswith("assert") or attr == "raises":
-                    assertions += 1
+                    if _is_trivial_unittest_assert(attr, node):
+                        trivial += 1
+                    else:
+                        assertions += 1
                 elif _is_skip_call(node):
                     skips += 1
             elif isinstance(node.func, ast.Name) and node.func.id in {"skip", "xfail"}:
@@ -230,10 +257,11 @@ def _count_py_test_metrics(source: str) -> dict[str, int]:
 
 
 def _count_ts_test_metrics(source: str) -> dict[str, int]:
+    cleaned = _strip_ts_comments(source)
     return {
-        "assertions": len(_TS_ASSERT_RE.findall(source)),
-        "skips": len(_TS_SKIP_RE.findall(source)),
-        "trivial": len(_TS_TRIVIAL_EXPECT_RE.findall(source)),
+        "assertions": len(_TS_ASSERT_RE.findall(cleaned)),
+        "skips": len(_TS_SKIP_RE.findall(cleaned)),
+        "trivial": len(_TS_TRIVIAL_EXPECT_RE.findall(cleaned)),
         "broad_try": 0,
         "parse_error": 0,
     }
@@ -246,7 +274,7 @@ def check_assertion_preservation(
 ) -> dict[str, Any]:
     """Statically inspect modified test files between base_sha and head_sha."""
     root = Path(repo).expanduser().resolve()
-    diff_rows = _run_git(root, "diff", "--name-status", f"{base_sha}..{head_sha}").stdout.splitlines()
+    diff_rows = _run_git(root, "diff", "--name-status", "--no-renames", f"{base_sha}..{head_sha}").stdout.splitlines()
     files_checked: list[str] = []
     issues: list[dict[str, Any]] = []
 
@@ -640,8 +668,15 @@ def ci_verify(
                     if not ok_hash:
                         for err in hash_errors:
                             violations.append({"code": "PROOF_TAMPERED", "file": str(proof_path), "detail": err})
+                    env_base = str(env_data.get("base_sha") or "")
                     env_head = str(env_data.get("head_sha") or "")
                     env_tree = str(env_data.get("tree_sha") or "")
+                    if env_base != resolved_base:
+                        violations.append({
+                            "code": "PROOF_BASE_MISMATCH",
+                            "file": str(proof_path),
+                            "detail": f"Proof base_sha {env_base[:12]} != {resolved_base[:12]}.",
+                        })
                     if env_head != resolved_head:
                         violations.append({
                             "code": "PROOF_HEAD_MISMATCH",

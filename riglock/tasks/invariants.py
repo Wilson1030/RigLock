@@ -235,6 +235,8 @@ def verify_invariants(repo: str | Path, *, inv_id: str | None = None, all_rules:
     root = Path(repo).expanduser().resolve()
     specs, load_errors = _load_invariant_files(root)
     if inv_id and not all_rules:
+        if not ID_RE.match(inv_id):
+            return {"status": "fail", "results": [], "errors": [f"Invalid invariant id: {inv_id}"]}
         target = _inv_dir(root) / f"{inv_id}.json"
         if not target.is_file():
             return {"status": "fail", "results": [], "errors": [f"Invariant not found: {inv_id}"]}

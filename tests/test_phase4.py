@@ -134,6 +134,59 @@ class TestAssertionPreservation(unittest.TestCase):
         self.assertIn("assertion_deleted", kinds)
         self.assertIn("skip_introduced", kinds)
 
+    def test_detects_test_file_renamed_out_of_test_pattern(self) -> None:
+        _git(self.repo, "mv", "test_app.py", "helper_app.py")
+        _git(self.repo, "commit", "-m", "rename test out of test pattern")
+        head = _git(self.repo, "rev-parse", "HEAD")
+        res = check_assertion_preservation(self.repo, self.base, head)
+        self.assertFalse(res["assertion_preserved"])
+        self.assertTrue(any(i["kind"] == "test_file_deleted" and i["file"] == "test_app.py" for i in res["issues"]))
+
+    def test_detects_commented_out_ts_assertions(self) -> None:
+        ts_test = self.repo / "comment.test.ts"
+        ts_test.write_text("it('checks', () => {\n  expect(1 + 2).toBe(3);\n});\n", encoding="utf-8")
+        _git(self.repo, "add", "comment.test.ts")
+        _git(self.repo, "commit", "-m", "add ts test")
+        base = _git(self.repo, "rev-parse", "HEAD")
+        ts_test.write_text("it('checks', () => {\n  // expect(1 + 2).toBe(3);\n});\n", encoding="utf-8")
+        _git(self.repo, "add", "comment.test.ts")
+        _git(self.repo, "commit", "-m", "comment out line assertion")
+        head_line = _git(self.repo, "rev-parse", "HEAD")
+        res_line = check_assertion_preservation(self.repo, base, head_line)
+        self.assertFalse(res_line["assertion_preserved"])
+        self.assertTrue(any(i["kind"] == "assertion_deleted" for i in res_line["issues"]))
+
+        ts_test.write_text("it('checks', () => {\n  /* expect(1 + 2).toBe(3); */\n});\n", encoding="utf-8")
+        _git(self.repo, "add", "comment.test.ts")
+        _git(self.repo, "commit", "-m", "comment out block assertion")
+        head_block = _git(self.repo, "rev-parse", "HEAD")
+        res_block = check_assertion_preservation(self.repo, base, head_block)
+        self.assertFalse(res_block["assertion_preserved"])
+        self.assertTrue(any(i["kind"] == "assertion_deleted" for i in res_block["issues"]))
+
+    def test_detects_trivial_unittest_assertions(self) -> None:
+        for snippet in (
+            "self.assertTrue(True)",
+            "self.assertFalse(False)",
+            "self.assertEqual(1, 1)",
+            "self.assertIs(None, None)",
+        ):
+            with self.subTest(snippet=snippet):
+                (self.repo / "test_app.py").write_text(
+                    "import unittest\n\n"
+                    "class TestApp(unittest.TestCase):\n"
+                    "    def test_add(self):\n"
+                    f"        {snippet}\n",
+                    encoding="utf-8",
+                )
+                _git(self.repo, "add", "test_app.py")
+                _git(self.repo, "commit", "-m", f"trivial {snippet}")
+                head = _git(self.repo, "rev-parse", "HEAD")
+                res = check_assertion_preservation(self.repo, self.base, head)
+                self.assertFalse(res["assertion_preserved"])
+                kinds = {i["kind"] for i in res["issues"]}
+                self.assertTrue("assertion_weakened" in kinds or "assertion_deleted" in kinds)
+
     def test_gate_escalates_weakened_assertions_to_high(self) -> None:
         state_root = self.tmp / "state"
         wt_root = self.tmp / "wt"
@@ -284,6 +337,19 @@ class TestProofAndCIVerify(unittest.TestCase):
         self.assertEqual(res_bad["status"], "fail")
         self.assertTrue(any(v["code"] == "PROOF_HEAD_MISMATCH" for v in res_bad["violations"]))
 
+        # Mismatched base_sha fails
+        bad_base_env = build_proof_envelope(
+            base_sha="1" * 40, head_sha=head, tree_sha=tree, task_id="t1", risk="high",
+            author_dispatch_id="disp-a", verifier_dispatch_id="disp-b",
+            verifier_provider="openai", author_provider="anthropic",
+            assertion_preserved=True, spec_tests_intact=True, red_to_green=r2g,
+        )
+        bad_base_path = self.tmp / "bad_base.json"
+        bad_base_path.write_text(json.dumps(bad_base_env), encoding="utf-8")
+        res_bad_base = ci_verify(self.repo, self.base, head, proof_path=bad_base_path)
+        self.assertEqual(res_bad_base["status"], "fail")
+        self.assertTrue(any(v["code"] == "PROOF_BASE_MISMATCH" for v in res_bad_base["violations"]))
+
 
 class TestRatchet(unittest.TestCase):
     def setUp(self) -> None:
@@ -405,6 +471,11 @@ class TestPortableInvariants(unittest.TestCase):
         }
         self.assertEqual(add_invariant(self.repo, rx_spec)["status"], "pass")
         self.assertEqual(verify_invariants(self.repo, all_rules=True)["status"], "pass")
+
+    def test_verify_rejects_invalid_invariant_id(self) -> None:
+        res = verify_invariants(self.repo, inv_id="../escape")
+        self.assertEqual(res["status"], "fail")
+        self.assertTrue(any("Invalid invariant id" in str(e) for e in res["errors"]))
 
 
 class TestNodeCLIForwarding(unittest.TestCase):
