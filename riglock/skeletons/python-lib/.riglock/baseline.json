@@ -1,0 +1,8 @@
+{
+  "schema": "riglock-ratchet-v1",
+  "import_cycles": 0,
+  "public_api": [
+    "tests/test_smoke.py:class TestSkeleton(unittest.TestCase)"
+  ],
+  "max_cyclomatic_complexity": 1
+}

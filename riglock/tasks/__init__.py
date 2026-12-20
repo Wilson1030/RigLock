@@ -1,5 +1,9 @@
 """RigLock task package: hard strike state machine, write locks, proofs, ratchet, invariants."""
 
+from riglock.tasks.boundary import (
+    CRASH_TYPES,
+    run_boundary_probe,
+)
 from riglock.tasks.invariants import (
     add_invariant,
     check_invariants,
@@ -38,6 +42,7 @@ from riglock.tasks.ratchet import (
     compute_metrics,
     init_baseline,
 )
+from riglock.tasks.skeleton import init_skeleton, list_skeletons
 from riglock.tasks.state import (
     TaskError,
     TaskManager,
@@ -48,6 +53,7 @@ from riglock.tasks.state import (
 )
 
 __all__ = [
+    "CRASH_TYPES",
     "DEFAULT_MAX_TOKENS",
     "PROOF_SCHEMA",
     "TaskError",
@@ -68,10 +74,13 @@ __all__ = [
     "extract_python_signature_skeleton",
     "extract_ts_js_signature_skeleton",
     "init_baseline",
+    "init_skeleton",
     "iter_ledger_records",
+    "list_skeletons",
     "paths_overlap",
     "prove_task",
     "repo_state_dir",
+    "run_boundary_probe",
     "run_red_to_green_proof",
     "scrubbed_env",
     "stale_locks_report",

@@ -199,7 +199,12 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock reconfigure` | 预加载现有 `manifest.json` 并重新运行配置向导 |
 | `riglock bootstrap` | 初始化 `.riglock/baseline.json`，并根据近期 `git log` 变更/回滚热点和导入扇入生成初始 `.project/FEATURE_MAP.json`（支持 `--repo`、`--force`、`--json`） |
 | `riglock demo` | 在临时仓库中运行零 Key 离线端到端治理演示（支持 `--keep-dir`、`--json`） |
-| `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`、`gate`、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
+| `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`、`gate`（含同门禁边界崩溃探针）、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
+| `riglock render` | 从单一契约源渲染 6 份衍生契约文档（支持 `--repo`、`--out-dir`、`--check` 对任意 1 字节漂移报错、`--json`） |
+| `riglock confirm` | 校验闭合条件并写入不可变的 `riglock-snapshot-v1` 确认快照（支持 `--repo`、`--out`、`--timeout`、`--json`） |
+| `riglock queue <run\|status>` | 基于已确认快照的闭环状态机队列：按 `prerequisites` 与单路径写锁生成确定性就绪批次；清单层级两枪阶梯（Shot 1 用 `TIER_BUILD`/`TIER_BUILD_LIGHT`，仅当 `TIER_CORE`/`TIER_AUDIT` 已启用时才有 Shot 2）；失败后回滚并将其传递依赖标记为未完成（零模型调用）；收尾仅本地合并且用 `riglock render --check` 验证（支持 `--repo`、`--manifest`、`--executor path.py::func`、`--max-tokens`、`--max-bytes`、`--json`） |
+| `riglock skeleton init` | 将唯一的 `python-lib` 骨架（`src/` + `tests/` 布局、`.project/FEATURE_MAP.json`、`.riglock/baseline.json`）复制到 `--target`（支持 `--force`、`--json`） |
+| `riglock benchmark` | 用确定性模拟 Worker 和零 API Key 运行可复现的 Step 11 多特征闭环基准（支持 `--json`、`--keep`） |
 | `riglock ci-verify` | 远端 CI 硬门禁：校验风险升级、AST 断言保留、不变量、架构棘轮和 `riglock-proof-v1` 证明包（支持 `--base`、`--head`、`--proof`、`--json`） |
 | `riglock ratchet <init\|check>` | 维护并检查 `.riglock/baseline.json` 单调架构基线（循环导入、公开 API 签名、最大圈复杂度） |
 | `riglock invariant <add\|verify\|check>` | 添加并自验证可移植规则到 `.riglock/invariants/<id>.json`（`red_example` 必挂，`green_example` 必过），并检查仓库文件 |
@@ -214,7 +219,26 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
 | `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 
-CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`ci-verify`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`render`、`confirm`、`queue`、`skeleton`、`benchmark`、`ci-verify`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+
+## 闭环队列基准（Step 11）
+
+`riglock benchmark --json` 在 `python-lib` 骨架上用模拟 Worker 运行确定性多特征队列（无需 API Key）。特征场景：`alpha`/`beta` 在同一就绪批次中 Shot 1 通过；`gamma` Shot 1 失败并由更强清单层级（`TIER_CORE`）在 Shot 2 救援；`delta` 两枪均失败并被回滚，其依赖 `epsilon` 被标记为未完成且模型调用为 `0`。
+
+本仓库基准样本的实测数值：
+
+| 指标 | 实测值 |
+| :--- | :--- |
+| `human_interventions` | `0` |
+| `coordinator_tokens` | `0` |
+| `max_prompt_bytes` | `5055`（上限 `16384`） |
+| `max_calls_per_feature` | `2` |
+| `immutable_prefix_byte_identical` | `true` |
+| 未切片仓库提示字节（基线） | `22681` |
+| RigLock 限流提示字节（最大 / 平均） | `5055` / `3420` |
+| 提示字节压缩比，基线 vs RigLock（最大 / 平均） | `4.49x` / `6.63x` |
+
+以上仅为该基准仓库样本的实测比值，绝对字节数会因操作系统与临时路径长度略有差异（Windows 实测 `max_prompt_bytes=5191`、基线 `22721`、平均 `3454`，比值 `4.38x`/`6.58x`），但四项硬性指标与 `immutable_prefix_byte_identical` 完全一致；不声称任何 KV-Cache 折扣或更大仓库上的倍率。
 
 ## 与 BiteLock 配合使用
 
