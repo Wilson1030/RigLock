@@ -908,6 +908,66 @@ class TaskManager:
                 "exit_code": 1,
                 "tail": "\n".join(v.get("detail", "") for v in rat_res["violations"][:10])[-3000:],
             })
+        # Confirmed closed-loop snapshots hard-lock the contract and the 6 rendered docs.
+        snapshot_path = worktree / ".project" / "SNAPSHOT.json"
+        if snapshot_path.is_file():
+            from riglock.tasks import renderer as _renderer
+            from riglock.tasks import snapshot as _snapshot_mod
+
+            snap_check = _snapshot_mod.verify_snapshot_file(snapshot_path)
+            state["snapshot_integrity_passed"] = snap_check.get("status") == "pass"
+            if snap_check.get("status") != "pass":
+                ok = False
+                checks.append({
+                    "name": "snapshot_integrity",
+                    "cmd": "riglock confirm (verify snapshot)",
+                    "exit_code": 1,
+                    "tail": str(snap_check.get("error") or "snapshot integrity check failed")[-3000:],
+                })
+            else:
+                recorded_map_sha = str(
+                    ((snap_check.get("snapshot") or {}).get("feature_map") or {}).get("sha256") or ""
+                )
+                fmap_path = worktree / ".project" / "FEATURE_MAP.json"
+                try:
+                    actual_map_sha = (
+                        hashlib.sha256(fmap_path.read_bytes()).hexdigest()
+                        if fmap_path.is_file() and not fmap_path.is_symlink() else ""
+                    )
+                except OSError:
+                    actual_map_sha = ""
+                if recorded_map_sha and actual_map_sha != recorded_map_sha:
+                    ok = False
+                    checks.append({
+                        "name": "snapshot_contract_lock",
+                        "cmd": "riglock confirm (lock FEATURE_MAP.json)",
+                        "exit_code": 1,
+                        "tail": (
+                            "FEATURE_MAP.json changed after confirmation: "
+                            f"expected {recorded_map_sha[:12]}, got {actual_map_sha[:12] or '(missing)'}."
+                        ),
+                    })
+            try:
+                render_res = _renderer.check_docs(worktree)
+            except Exception as exc:  # pragma: no cover - defensive hard-fail
+                render_res = {
+                    "status": "fail",
+                    "drift": [{"file": "*", "reason": "error", "detail": str(exc)}],
+                }
+            state["rendered_docs_checked"] = True
+            state["rendered_docs_passed"] = render_res.get("status") == "pass"
+            if render_res.get("status") != "pass":
+                ok = False
+                drift_rows = [
+                    f"{item.get('file')} [{item.get('reason')}] {item.get('detail', '')}".strip()
+                    for item in (render_res.get("drift") or [])
+                ]
+                checks.append({
+                    "name": "rendered_docs",
+                    "cmd": "riglock render --check",
+                    "exit_code": 1,
+                    "tail": "\n".join(drift_rows[:10])[-3000:] or "rendered docs byte drift",
+                })
         mutation, mutation_reason = ("SKIP", "gate checks failed")
         if ok:
             mutation, mutation_reason = self._run_mutation(
