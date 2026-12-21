@@ -84,12 +84,26 @@ def _skeleton_root(skeleton: str) -> Path:
     return root
 
 
+SKELETON_IGNORE_DIRS = frozenset({"__pycache__", ".ruff_cache", ".mypy_cache", ".pytest_cache"})
+SKELETON_IGNORE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_skeleton_cache_artifact(rel: Path) -> bool:
+    """True for transient tool caches that a developer checkout may leave inside the skeleton."""
+    if rel.suffix.lower() in SKELETON_IGNORE_SUFFIXES:
+        return True
+    return any(part in SKELETON_IGNORE_DIRS for part in rel.parts)
+
+
 def _iter_skeleton_files(root: Path) -> list[tuple[str, Path]]:
     files: list[tuple[str, Path]] = []
     for path in sorted(root.rglob("*")):
         if path.is_dir() or path.is_symlink() or not path.is_file():
             continue
-        files.append((_remap(path.relative_to(root).as_posix()), path))
+        rel = path.relative_to(root)
+        if _is_skeleton_cache_artifact(rel):
+            continue
+        files.append((_remap(rel.as_posix()), path))
     return files
 
 

@@ -104,15 +104,11 @@ NARRATION_KEYWORDS = (
 _NARRATION_WORDS = "|".join(NARRATION_KEYWORDS)
 _PY_NARRATION_RE = re.compile(rf"^#+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
 _JS_NARRATION_RE = re.compile(rf"^//+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
-COMMENT_DIRECTIVE_RE = re.compile(
-    r"(?:noqa|type:\s*ignore|pragma|pylint|mypy:|flake8|ruff:|fmt:|eslint|@ts-|ts-ignore|"
-    r"ts-expect-error|ts-nocheck|coverage:|istanbul|copyright|spdx-license|license[:=]|coding[:=])",
-    re.IGNORECASE,
-)
 CODE_EXTENSIONS = (".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".rs", ".go")
 HASH_COMMENT_SUFFIXES = (".yml", ".yaml")
 COMMENT_SCAN_SUFFIXES = CODE_EXTENSIONS + HASH_COMMENT_SUFFIXES
-DEAD_CODE_MIN_LINES = 3
+DEAD_CODE_MIN_LINES = 2
+_DEAD_CODE_MAX_GAP = 2
 
 _PY_CODE_SIGIL_RE = re.compile(
     r"^\s*(?:def|class|import|from|return|raise|yield|if|elif|else|for|while|try|except|"
@@ -137,6 +133,7 @@ _JS_REGEX_PREV_WORDS = frozenset({
     "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do",
     "else", "yield", "await", "throw",
 })
+_JS_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with"})
 
 
 class SourceComment(NamedTuple):
@@ -237,47 +234,6 @@ def _skip_quoted(source: str, start: int, quote: str, *, multiline: bool) -> int
     return n
 
 
-def _skip_braced_expression(source: str, start: int) -> int:
-    """Skip a JS/TS `${...}` template expression, tracking nested braces/literals."""
-    n = len(source)
-    depth = 1
-    i = start
-    while i < n:
-        ch = source[i]
-        if ch in "\"'":
-            i = _skip_quoted(source, i, ch, multiline=False)
-            continue
-        if ch == "`":
-            i = _skip_template(source, i)
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return n
-
-
-def _skip_template(source: str, start: int) -> int:
-    """Return the index just past a JS/TS template literal starting at ``start``."""
-    n = len(source)
-    i = start + 1
-    while i < n:
-        ch = source[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == "`":
-            return i + 1
-        if ch == "$" and i + 1 < n and source[i + 1] == "{":
-            i = _skip_braced_expression(source, i + 2)
-            continue
-        i += 1
-    return n
-
-
 def _skip_regex_literal(source: str, start: int) -> int | None:
     """Return the index past a JS regex literal, or None when it is a division operator."""
     n = len(source)
@@ -309,79 +265,173 @@ def _js_regex_allowed(prev_char: str, prev_word: str) -> bool:
     return prev_char == "" or prev_char in _JS_REGEX_PREV_CHARS
 
 
+class _JsLexer:
+    """Minimal lexical scanner for JS/TS comments.
+
+    Tracks strings, template literals (with comments inside ``${...}``
+    interpolations), regex literals, member/private identifiers (``o.return`` is
+    not a keyword) and control headers (``if (...)`` is followed by a statement,
+    where a regex literal may start).
+    """
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self.n = len(source)
+        self.pos = 0
+        self.line = 1
+        self.comments: list[SourceComment] = []
+
+    def scan(self) -> list[SourceComment]:
+        self._scan_code(stop_at_brace=False)
+        return self.comments
+
+    def _add_line_comment(self, start: int) -> None:
+        end = self.source.find("\n", start)
+        end = self.n if end == -1 else end
+        self.comments.append(SourceComment(
+            self.line, self.line, self.source[start:end],
+            _line_prefix(self.source, start).strip() == "", "line",
+        ))
+        self.pos = end
+
+    def _add_block_comment(self, start: int) -> None:
+        close = self.source.find("*/", start + 2)
+        end = self.n if close == -1 else close + 2
+        start_line = self.line
+        self.line += self.source.count("\n", start, end)
+        self.comments.append(SourceComment(
+            start_line, self.line, self.source[start:end],
+            _line_prefix(self.source, start).strip() == "", "block",
+        ))
+        self.pos = end
+
+    def _scan_template(self) -> None:
+        """Scan template literal text; comments inside `${...}` expressions are collected."""
+        source = self.source
+        while self.pos < self.n:
+            ch = source[self.pos]
+            if ch == "\\":
+                self.pos += 2
+                continue
+            if ch == "\n":
+                self.line += 1
+                self.pos += 1
+                continue
+            if ch == "`":
+                self.pos += 1
+                return
+            if ch == "$" and self.pos + 1 < self.n and source[self.pos + 1] == "{":
+                self.pos += 2
+                self._scan_code(stop_at_brace=True)
+                continue
+            self.pos += 1
+
+    def _scan_code(self, *, stop_at_brace: bool) -> None:
+        source = self.source
+        prev_char, prev_word, after_dot, pending_word = "", "", False, ""
+        paren_stack: list[str] = []
+        brace_depth = 0
+        while self.pos < self.n:
+            i = self.pos
+            ch = source[i]
+            nxt = source[i + 1] if i + 1 < self.n else ""
+            if ch == "\n":
+                self.line += 1
+                self.pos += 1
+                continue
+            if ch in " \t\r":
+                self.pos += 1
+                continue
+            if ch == "/" and nxt == "/":
+                self._add_line_comment(i)
+                continue
+            if ch == "/" and nxt == "*":
+                self._add_block_comment(i)
+                continue
+            if ch in "\"'":
+                end = _skip_quoted(source, i, ch, multiline=False)
+                self.line += source.count("\n", i, end)
+                self.pos = end
+                prev_char, prev_word, after_dot, pending_word = ch, "", False, ""
+                continue
+            if ch == "`":
+                self.pos = i + 1
+                self._scan_template()
+                prev_char, prev_word, after_dot, pending_word = "`", "", False, ""
+                continue
+            if ch == "/" and _js_regex_allowed(prev_char, prev_word):
+                regex_end = _skip_regex_literal(source, i)
+                if regex_end is not None:
+                    self.pos = regex_end
+                    prev_char, prev_word, after_dot, pending_word = "/", "", False, ""
+                    continue
+            if ch == "#" and i + 1 < self.n and (source[i + 1].isalpha() or source[i + 1] in "_$"):
+                j = i + 1
+                while j < self.n and (source[j].isalnum() or source[j] in "_$"):
+                    j += 1
+                self.pos = j
+                # A private identifier is a property name, never a regex-preceding keyword.
+                prev_char, prev_word, after_dot, pending_word = source[j - 1], "", False, ""
+                continue
+            if ch.isalpha() or ch in "_$":
+                j = i
+                while j < self.n and (source[j].isalnum() or source[j] in "_$"):
+                    j += 1
+                word = source[i:j]
+                self.pos = j
+                if after_dot:
+                    prev_word, pending_word = "", ""
+                else:
+                    prev_word, pending_word = word, word
+                prev_char = word[-1]
+                after_dot = False
+                continue
+            if ch.isdigit():
+                j = i
+                while j < self.n and (source[j].isalnum() or source[j] in "._"):
+                    j += 1
+                self.pos = j
+                prev_char, prev_word, after_dot, pending_word = "0", "", False, ""
+                continue
+            if ch == ".":
+                self.pos = i + 1
+                prev_char, prev_word, after_dot, pending_word = ".", "", True, ""
+                continue
+            if ch == "?" and nxt == ".":
+                self.pos = i + 2
+                prev_char, prev_word, after_dot, pending_word = ".", "", True, ""
+                continue
+            if ch == "(":
+                paren_stack.append(pending_word)
+                self.pos = i + 1
+                prev_char, prev_word, after_dot, pending_word = "(", "", False, ""
+                continue
+            if ch == ")":
+                control = paren_stack.pop() if paren_stack else ""
+                self.pos = i + 1
+                # `if (...)`/`while (...)`/`for (...)`/`with (...)` end with a statement, not an operand.
+                closed = "" if control in _JS_CONTROL_KEYWORDS else ")"
+                prev_char, prev_word, after_dot, pending_word = closed, "", False, ""
+                continue
+            if stop_at_brace and ch == "{":
+                brace_depth += 1
+                self.pos = i + 1
+                prev_char, prev_word, after_dot, pending_word = "{", "", False, ""
+                continue
+            if stop_at_brace and ch == "}":
+                self.pos = i + 1
+                if brace_depth == 0:
+                    return
+                brace_depth -= 1
+                prev_char, prev_word, after_dot, pending_word = "}", "", False, ""
+                continue
+            self.pos = i + 1
+            prev_char, prev_word, after_dot, pending_word = ch, "", False, ""
+
+
 def _js_source_comments(source: str) -> list[SourceComment]:
     """Scan JS/TS source once, honouring strings, templates, regex literals and block comments."""
-    comments: list[SourceComment] = []
-    n = len(source)
-    i = 0
-    line = 1
-    prev_char = ""
-    prev_word = ""
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if ch == "\n":
-            line += 1
-            i += 1
-            continue
-        if ch in " \t\r":
-            i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            end = source.find("\n", i)
-            end = n if end == -1 else end
-            comments.append(SourceComment(
-                line, line, source[i:end], _line_prefix(source, i).strip() == "", "line",
-            ))
-            i = end
-            continue
-        if ch == "/" and nxt == "*":
-            close = source.find("*/", i + 2)
-            end = n if close == -1 else close + 2
-            start_line = line
-            line += source.count("\n", i, end)
-            comments.append(SourceComment(
-                start_line, line, source[i:end], _line_prefix(source, i).strip() == "", "block",
-            ))
-            i = end
-            continue
-        if ch in "\"'":
-            end = _skip_quoted(source, i, ch, multiline=False)
-            line += source.count("\n", i, end)
-            i = end
-            prev_char, prev_word = ch, ""
-            continue
-        if ch == "`":
-            end = _skip_template(source, i)
-            line += source.count("\n", i, end)
-            i = end
-            prev_char, prev_word = "`", ""
-            continue
-        if ch == "/" and _js_regex_allowed(prev_char, prev_word):
-            regex_end = _skip_regex_literal(source, i)
-            if regex_end is not None:
-                i = regex_end
-                prev_char, prev_word = "/", ""
-                continue
-        if ch.isalpha() or ch in "_$":
-            j = i
-            while j < n and (source[j].isalnum() or source[j] in "_$"):
-                j += 1
-            prev_word = source[i:j]
-            prev_char = prev_word[-1]
-            i = j
-            continue
-        if ch.isdigit():
-            j = i
-            while j < n and (source[j].isalnum() or source[j] in "._"):
-                j += 1
-            prev_char, prev_word = "0", ""
-            i = j
-            continue
-        prev_char = ch
-        prev_word = ""
-        i += 1
-    return comments
+    return _JsLexer(source).scan()
 
 
 def _rust_raw_string_end(source: str, start: int) -> int | None:
@@ -677,40 +727,28 @@ def _is_code_like_line(body: str, lang: str) -> bool:
     )
 
 
-def _code_segments(raw_lines: list[str], lang: str) -> list[tuple[int, list[str]]]:
-    """Split a comment run into maximal segments of code-like/neutral lines, dropping prose/directives."""
-    segments: list[tuple[int, list[str]]] = []
-    current: list[tuple[int, str, str]] = []
+def _code_clusters(raw_lines: list[str], lang: str) -> list[list[int]]:
+    """Group code-like comment lines into clusters, tolerating short prose/directive gaps.
 
-    def flush() -> None:
-        nonlocal current
-        while current and current[0][2] == "neutral":
-            current.pop(0)
-        while current and current[-1][2] == "neutral":
-            current.pop()
-        if current:
-            segments.append((current[0][0], [raw for _, raw, _ in current]))
-        current = []
-
-    for idx, raw in enumerate(raw_lines):
-        body = _decomment_line(raw)
-        if COMMENT_DIRECTIVE_RE.search(raw):
-            flush()
-            continue
-        if not body.strip():
-            current.append((idx, raw, "neutral"))
-            continue
-        if not _is_code_like_line(body, lang):
-            flush()
-            continue
-        current.append((idx, raw, "code"))
-    flush()
-    return segments
+    Prose sentences, blank separators and lint directives are never code-like, so
+    they cannot create a dead-code block on their own; a cluster needs at least
+    ``DEAD_CODE_MIN_LINES`` code-like lines within ``_DEAD_CODE_MAX_GAP`` lines of
+    each other.
+    """
+    code_indices = [
+        idx for idx, raw in enumerate(raw_lines)
+        if _is_code_like_line(_decomment_line(raw), lang)
+    ]
+    clusters: list[list[int]] = []
+    for idx in code_indices:
+        if clusters and idx - clusters[-1][-1] - 1 <= _DEAD_CODE_MAX_GAP:
+            clusters[-1].append(idx)
+        else:
+            clusters.append([idx])
+    return clusters
 
 
-def _is_commented_out_python(bodies: list[str], raw_lines: list[str]) -> bool:
-    if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
-        return False
+def _is_commented_out_python(bodies: list[str]) -> bool:
     try:
         tree = ast.parse("\n".join(bodies))
     except SyntaxError:
@@ -722,11 +760,9 @@ def _is_commented_out_python(bodies: list[str], raw_lines: list[str]) -> bool:
     return False
 
 
-def _is_commented_out_code(bodies: list[str], raw_lines: list[str], lang: str) -> bool:
-    if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
-        return False
+def _is_commented_out_code(bodies: list[str], lang: str) -> bool:
     if lang == "python":
-        return _is_commented_out_python(bodies, raw_lines)
+        return _is_commented_out_python(bodies)
     return any(line.rstrip().endswith((";", "{", "}", ")")) or "=>" in line for line in bodies if line.strip())
 
 
@@ -817,20 +853,18 @@ def detect_comment_noise(
             raw_by_line[lineno] = added_map[lineno]
     for run in _consecutive_runs(sorted(full_line)):
         raw_lines = [raw_by_line.get(lineno, full_line[lineno]) for lineno in run]
-        for offset, seg_raw in _code_segments(raw_lines, lang):
-            if len(seg_raw) < DEAD_CODE_MIN_LINES:
+        for cluster in _code_clusters(raw_lines, lang):
+            if len(cluster) < DEAD_CODE_MIN_LINES:
                 continue
-            seg_lines = run[offset:offset + len(seg_raw)]
-            added_in_seg = [lineno for lineno in seg_lines if lineno in added_set]
-            if len(added_in_seg) < DEAD_CODE_MIN_LINES:
+            cluster_lines = [run[idx] for idx in cluster]
+            added_code = [lineno for lineno in cluster_lines if lineno in added_set]
+            if len(added_code) < DEAD_CODE_MIN_LINES:
                 continue
-            if sum(1 for raw in seg_raw if _is_code_like_line(_decomment_line(raw), lang)) < DEAD_CODE_MIN_LINES:
-                continue
-            bodies = _decomment_lines(seg_raw)
-            if not _is_commented_out_code(bodies, seg_raw, lang):
+            bodies = _decomment_lines([raw_lines[idx] for idx in cluster])
+            if not _is_commented_out_code(bodies, lang):
                 continue
             violations.append(_dead_code_violation(
-                rel_path, added_in_seg[0], len(seg_lines), seg_lines[0], seg_lines[-1],
+                rel_path, added_code[0], len(cluster_lines), cluster_lines[0], cluster_lines[-1],
             ))
     return violations
 

@@ -16,7 +16,6 @@ import ast
 import fnmatch
 import hashlib
 import hmac
-import io
 import json
 import os
 import re
@@ -25,11 +24,10 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 if __package__ in (None, ""):
@@ -554,23 +552,6 @@ def collect_added_line_details(
     return details
 
 
-def _extract_tar_bytes(payload: bytes, dest: Path) -> None:
-    """Extract regular files from a tar payload into dest, refusing path escapes."""
-    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
-        for member in archive.getmembers():
-            if not member.isfile():
-                continue
-            rel = PurePosixPath(member.name)
-            if rel.is_absolute() or ".." in rel.parts:
-                continue
-            target = dest.joinpath(*rel.parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            stream = archive.extractfile(member)
-            if stream is None:
-                continue
-            target.write_bytes(stream.read())
-
-
 def snapshot_index(repo: Path, dest: Path) -> None:
     """Materialize the staged git index into dest (works on unborn branches; no worktree reads)."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -583,17 +564,38 @@ def snapshot_index(repo: Path, dest: Path) -> None:
 
 
 def snapshot_revision(repo: Path, revision: str, dest: Path) -> None:
-    """Extract the exact tree of `revision` into dest (git archive; never touches the worktree)."""
+    """Materialize every tracked entry of `revision` verbatim (no export-ignore, no worktree edits).
+
+    Uses a private temporary GIT_INDEX_FILE with `git read-tree` + `git checkout-index`, so the
+    repository's real index and working tree are never touched and `.gitattributes` export rules
+    (export-ignore/export-subst) cannot drop tracked files from the snapshot.
+    """
     dest.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["git", "archive", "--format=tar", revision], cwd=str(repo), capture_output=True,
-    )
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", errors="replace").strip()[:300]
-        msg = f"failed to snapshot revision {revision}: {detail}"
+    prefix = dest.resolve().as_posix().rstrip("/") + "/"
+    with tempfile.TemporaryDirectory(prefix="riglock-snapshot-index-") as index_dir:
+        env = {
+            **os.environ,
+            "GIT_INDEX_FILE": str(Path(index_dir) / "index"),
+            "GIT_ATTR_NOSYSTEM": "1",
+        }
+        read = subprocess.run(
+            ["git", "read-tree", revision], cwd=str(repo), capture_output=True, env=env,
+        )
+        if read.returncode != 0:
+            detail = read.stderr.decode("utf-8", errors="replace").strip()[:300]
+            msg = f"failed to read the tree of {revision}: {detail}"
+            raise GateError(msg, [make_violation("REVISION_SNAPSHOT_FAILED", ".", 0, msg,
+                                                 "Verify the revision exists and is readable before retrying.")])
+        checkout = subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+             "checkout-index", "--all", f"--prefix={prefix}"],
+            cwd=str(repo), capture_output=True, env=env,
+        )
+    if checkout.returncode != 0:
+        detail = checkout.stderr.decode("utf-8", errors="replace").strip()[:300]
+        msg = f"failed to materialize the tree of {revision}: {detail}"
         raise GateError(msg, [make_violation("REVISION_SNAPSHOT_FAILED", ".", 0, msg,
-                                             "Verify the revision exists and is readable before retrying.")])
-    _extract_tar_bytes(proc.stdout, dest)
+                                             "Verify the tree entries are readable before retrying.")])
 
 
 def check_comment_noise(

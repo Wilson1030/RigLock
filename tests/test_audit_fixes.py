@@ -14,6 +14,7 @@ import py_compile
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -250,6 +251,53 @@ class CiVerifySnapshotAndPolicyTests(unittest.TestCase):
             _git(repo, "commit", "-m", "green")
             green = proof.ci_verify(repo, base, _git(repo, "rev-parse", "HEAD"))
             self.assertEqual(green["status"], "pass", green["violations"])
+
+
+    def test_ci_verify_snapshot_includes_export_ignored_tracked_files(self):
+        invariant_spec = {
+            "schema": "riglock-invariant-v1", "id": "no-print", "description": "Never call print",
+            "rule_type": "forbidden_call", "pattern": "print", "path_globs": ["src/**/*.py"],
+            "red_example": "print('red')\n", "green_example": "x = 1\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            base = _init_repo(repo, {
+                ".gitattributes": "src/exported_off.py export-ignore\n",
+                ".project/RISK_POLICY.json": json.dumps(POLICY_BASIC),
+                ".riglock/invariants/no-print.json": json.dumps(invariant_spec),
+                "src/exported_off.py": "x = 1\n",
+                "src/control.py": "x = 1\n",
+            })
+            head = _commit_all(repo, {"src/exported_off.py": "print('fixture error')\n"}, "red export-ignored")
+            self.assertIn("src/exported_off.py", _git(repo, "ls-tree", "--name-only", "-r", head, "src"))
+
+            # Control: `git archive` (the old implementation) drops the export-ignored entry.
+            archive = subprocess.run(
+                ["git", "archive", "--format=tar", head], cwd=str(repo), capture_output=True, check=False,
+            ).stdout
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tf:
+                archived = {member.name for member in tf.getmembers()}
+            self.assertNotIn("src/exported_off.py", archived)
+
+            # New materialization keeps every tracked entry and never touches the real index/worktree.
+            (repo / "src" / "control.py").write_text("x = 99\n", encoding="utf-8")
+            _git(repo, "add", "src/control.py")
+            index_before = _git(repo, "ls-files", "-s")
+            snapshot = Path(tmp) / "snap"
+            git_gate.snapshot_revision(repo, head, snapshot)
+            self.assertEqual(_git(repo, "ls-files", "-s"), index_before)
+            self.assertEqual((repo / "src" / "control.py").read_text(encoding="utf-8"), "x = 99\n")
+            self.assertTrue((snapshot / "src" / "exported_off.py").is_file())
+            self.assertEqual((snapshot / "src" / "exported_off.py").read_text(encoding="utf-8"),
+                             "print('fixture error')\n")
+            self.assertEqual((snapshot / "src" / "control.py").read_text(encoding="utf-8"), "x = 1\n")
+
+            # ci-verify must catch the invariant violation inside the export-ignored file.
+            res = proof.ci_verify(repo, base, head)
+            self.assertEqual(res["status"], "fail")
+            codes = [v["code"] for v in res["violations"]]
+            self.assertIn("INVARIANT_VIOLATION", codes)
+            self.assertIn("exported_off.py", " ".join(v["file"] for v in res["violations"]))
 
 
 class PreCommitIndexSnapshotTests(unittest.TestCase):
@@ -562,6 +610,88 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
         self.assertEqual(self._check("app.py", source), [])
 
 
+    def test_js_private_and_member_keyword_properties_use_division_context(self):
+        sources = [
+            ("private-field.js", "class C {\n  #return = 9;\n"
+                                "  divide(n) { return this.#return / n // CHANGED: marker\n  }\n}\n", 3),
+            ("private-method.js", "class C {\n  #if(x) { return x; }\n"
+                                 "  divide(x, n) { return this.#if(x) / n // CHANGED: marker\n  }\n}\n", 3),
+            ("ordinary-field.js", "function divide(o, n) { return o.return / n // CHANGED: marker\n}\n", 1),
+        ]
+        for rel, source, expected_line in sources:
+            hits = self._check(rel, source)
+            self.assertEqual([h["line"] for h in hits], [expected_line], f"{rel}: {hits}")
+
+    def test_js_comment_after_regex_control_body_is_detected(self):
+        control = "function f(ok, s) {\n  if (ok) /[//]/.test(s); // CHANGED: marker\n}\n"
+        self.assertEqual([h["line"] for h in self._check("regex-control.js", control)], [2])
+        no_semi = "function g(cond) {\n  if (cond) /pat/ // CHANGED: marker\n}\n"
+        self.assertEqual([h["line"] for h in self._check("regex-control2.js", no_semi)], [2])
+        while_body = "while (ready) /x/.test(s); // FIXED: marker\n"
+        self.assertEqual([h["line"] for h in self._check("regex-loop.js", while_body)], [1])
+
+    def test_js_comments_inside_template_interpolations_are_detected(self):
+        line_comment = "const x = `a ${\n  1 // CHANGED: marker\n} b`;\n"
+        self.assertEqual([h["line"] for h in self._check("interpolation.js", line_comment)], [2])
+        regex_then_comment = "const x = `a ${/\\}/.source} b`;\n// CHANGED: marker\n"
+        self.assertEqual([h["line"] for h in self._check("interpolation-regex.js", regex_then_comment)], [2])
+        nested_object = "const y = `a ${ { k: 1 }.k } b`;\n// CHANGED: marker\n"
+        self.assertEqual([h["line"] for h in self._check("interpolation-object.js", nested_object)], [2])
+        block_comment = "const z = `a ${ /* CHANGED: block text */ 1 } b`;\n"
+        self.assertEqual(self._check("interpolation-block.js", block_comment), [])
+
+    def test_js_lexical_cases_blocked_by_staged_gate(self):
+        cases = {
+            "private-field.js": (
+                "class C {\n  #return = 9;\n  divide(n) { return this.#return / n // CHANGED: marker\n  }\n}\n",
+                3,
+            ),
+            "ordinary-field.js": (
+                "function divide(o, n) { return o.return / n // CHANGED: marker\n}\n", 1,
+            ),
+            "regex-control.js": (
+                "function f(ok, s) {\n  if (ok) /[//]/.test(s); // CHANGED: marker\n}\n", 2,
+            ),
+            "interpolation.js": ("const x = `a ${\n  1 // CHANGED: marker\n} b`;\n", 2),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_repo(repo, {"README.md": "base\n"})
+            for name, (source, _line) in cases.items():
+                _write_files(repo, {name: source})
+            _git(repo, "add", "-A")
+            rc, payload = _pre_commit(repo)
+            self.assertEqual(rc, 1)
+            found = {(v["file"], v["line"]) for v in payload["violations"] if v["rule_id"] == "COMMENT_NOISE"}
+            self.assertEqual(found, {(name, line) for name, (_src, line) in cases.items()})
+
+            for name in cases:
+                _git(repo, "rm", "-q", "-f", "--", name)
+            clean = (
+                "const text = `// CHANGED: literal text`;\n"
+                "// Return to the caller;\n"
+                "// case selection is deferred;\n"
+                "export { text };\n"
+            )
+            _write_files(repo, {"clean.ts": clean})
+            _git(repo, "add", "-A")
+            rc, payload = _pre_commit(repo)
+            self.assertEqual(rc, 0, payload)
+
+    def test_dead_code_two_line_blocks_and_prose_or_directive_gaps(self):
+        self.assertEqual([h["line"] for h in self._check("two.py", "# load()\n# save()\n")], [1])
+        mixed = "# load()\n# TODO: adjust timeout\n# process()\n# save()\n"
+        self.assertEqual([h["line"] for h in self._check("mixed.py", mixed)], [1])
+        directive = "# load() # noqa\n# process()\n# save()\n"
+        self.assertEqual([h["line"] for h in self._check("directive.py", directive)], [1])
+        two_calls_ts = "// load();\n// save();\n"
+        self.assertEqual([h["line"] for h in self._check("two.ts", two_calls_ts)], [1])
+        prose = "// Return to the caller;\n// case selection is deferred;\n"
+        self.assertEqual(self._check("prose.ts", prose), [])
+        prose_py = "# Return to the caller;\n# case selection is deferred;\n"
+        self.assertEqual(self._check("prose.py", prose_py), [])
+
+
 class PlatformGuardAndLintTests(unittest.TestCase):
     def test_mypy_is_clean_for_windows_linux_and_darwin(self):
         if importlib.util.find_spec("mypy") is None:
@@ -659,6 +789,41 @@ class PromotionValidationAndNodeTests(unittest.TestCase):
             payload = json.loads(run.stdout)
             self.assertEqual(payload["status"], "pass")
             self.assertTrue((repo / ".riglock" / "invariants" / "no-print-debug.json").is_file())
+
+
+class SkeletonInitCacheTests(unittest.TestCase):
+    def test_skeleton_init_skips_tool_cache_artifacts(self):
+        from riglock.tasks import skeleton
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_skeletons = base / "skeletons"
+            shutil.copytree(PROJECT_ROOT / "riglock" / "skeletons" / "python-lib", fake_skeletons / "python-lib")
+            skel = fake_skeletons / "python-lib"
+            _write_files(skel, {
+                "src/python_lib/__pycache__/leftover.cpython-313.pyc": "bytecode",
+                "src/python_lib/__pycache__/nested.txt": "cache payload",
+                ".ruff_cache/12345/data.json": "{}",
+                ".mypy_cache/3.13/meta.json": "{}",
+                ".pytest_cache/v/cache/lastfailed": "{}",
+                "src/python_lib/stray.pyc": "bytecode",
+                "src/python_lib/stray.pyo": "bytecode",
+            })
+            target = base / "dest"
+            with patch.object(skeleton, "SKELETONS_DIR", fake_skeletons):
+                out = skeleton.init_skeleton(target)
+            self.assertEqual(out["status"], "ok", out)
+            for rel in out["files"]:
+                self.assertNotIn("__pycache__", rel)
+                self.assertNotIn(".ruff_cache", rel)
+                self.assertNotIn(".mypy_cache", rel)
+                self.assertNotIn(".pytest_cache", rel)
+                self.assertFalse(rel.endswith((".pyc", ".pyo")), rel)
+            self.assertTrue((target / "src" / "python_lib" / "__init__.py").is_file())
+            self.assertTrue((target / ".riglock" / "baseline.json").is_file())
+            self.assertFalse((target / "src" / "python_lib" / "__pycache__").exists())
+            self.assertFalse((target / ".ruff_cache").exists())
+            self.assertFalse((target / "src" / "python_lib" / "stray.pyc").exists())
 
 
 class NpmPackBytecodeTests(unittest.TestCase):
