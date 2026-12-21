@@ -227,6 +227,8 @@ class TaskFlowTests(TaskHarness):
                                    "--author-dispatch-id", "a1"))
         t2 = self.ok(self.run_task(repo, "init", "--task", "t2", "--paths", "src/a.py",
                                    "--author-dispatch-id", "a2"))
+        self.assertEqual(t1["state"], "approved")
+        self.assertIn("lock", t1)
         self.assertEqual(t2["state"], "approved")
         self.assertIsNone(t2["lock"])
         self.assertIn("t1", t2["lock_waiting_on"])

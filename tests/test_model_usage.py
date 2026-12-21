@@ -1,6 +1,6 @@
-# // CHANGED: Task-local provider goldens and conservative model-attribution cases.
-import contextlib  # // CHANGED
-import io  # // CHANGED
+# Task-local provider goldens and conservative model-attribution cases.
+import contextlib  #
+import io  #
 import json
 from pathlib import Path
 import tempfile
@@ -177,7 +177,7 @@ class ModelUsageTests(unittest.TestCase):
             self.assertEqual(result["per_model"]["zero-observed"]["output_tokens"], 0)
             self.assertFalse(result["per_model_complete"])
 
-    # // CHANGED: Large transcripts must stream rather than allocate the entire file.
+    # Large transcripts must stream rather than allocate the entire file.
     def test_directory_is_not_an_attributed_session_file(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

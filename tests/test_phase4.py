@@ -23,7 +23,6 @@ from riglock.tasks import (
     check_ratchet,
     ci_verify,
     init_baseline,
-    prove_task,
     run_red_to_green_proof,
     verify_invariants,
     verify_proof_envelope,

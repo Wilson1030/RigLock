@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json  # CHANGED
+import json
 import os
 import stat
 import subprocess
@@ -42,7 +42,7 @@ class TestAdapters(unittest.TestCase):
     def setUp(self) -> None:
         self.solved = solve_tiers(["anthropic", "openai", "deepseek"])
 
-    def test_hook_auto_uses_python_when_native_contract_is_missing(self) -> None:  # CHANGED
+    def test_hook_auto_uses_python_when_native_contract_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo = base / "repo"

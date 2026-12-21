@@ -38,7 +38,7 @@ class _PresenceOnlyEnv(Mapping[str, str]):
 
 
 class TestDetect(unittest.TestCase):
-    def test_bitelock_detection_does_not_execute_a_wrapper(self) -> None:  # CHANGED
+    def test_bitelock_detection_does_not_execute_a_wrapper(self) -> None:
         lookups = {"bitelock": "bitelock-wrapper", "git": "git", "node": "node"}
         with (
             patch("riglock.detect._find_cli", side_effect=lookups.get),
@@ -54,7 +54,7 @@ class TestDetect(unittest.TestCase):
             "OPENAI_API_KEY": "sk-openai-ANOTHER_SECRET_99999",
             "GEMINI_API_KEY": "",
         })
-        with patch("riglock.detect.os.environ", fake_secrets):  # CHANGED
+        with patch("riglock.detect.os.environ", fake_secrets):
             keys = detect_api_keys()
         self.assertTrue(keys["ANTHROPIC_API_KEY"])
         self.assertTrue(keys["OPENAI_API_KEY"])
@@ -77,7 +77,7 @@ class TestDetect(unittest.TestCase):
                 "ANTHROPIC_API_KEY": "sk-ant-secret",
                 "CUSTOM_BEARER_TOKEN": "tok-123",
                 "APP_SECRET": "sec-456",
-                "AWS_ACCESS_KEY_ID": "aws-test",  # CHANGED
+                "AWS_ACCESS_KEY_ID": "aws-test",
                 "GITHUB_PAT": "pat-test",
                 "PED_HMAC_KEY_FILE": "key-path-test",
                 "UNRECOGNIZED_VALUE": "arbitrary-test",
