@@ -163,7 +163,7 @@ class CiVerifySnapshotAndPolicyTests(unittest.TestCase):
             self.assertEqual([v["code"] for v in red["violations"]], ["TOOLCHAIN_PROBE_FAILED"])
             self.assertEqual(len(calls), 1)
             cmd, probe_cwd, probe_content = calls[0]
-            self.assertEqual(cmd[0], str(local_tsc))
+            self.assertEqual(Path(cmd[0]).resolve(), local_tsc.resolve())
             self.assertEqual(cmd[1:], ["--noEmit"])
             self.assertNotEqual(probe_cwd.resolve(), repo.resolve())
             self.assertNotIn(str(repo.resolve()), str(probe_cwd.resolve()))
