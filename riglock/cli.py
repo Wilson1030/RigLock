@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 from pathlib import Path
@@ -13,8 +12,8 @@ from typing import Sequence
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.dont_write_bytecode = True
 
-from riglock import __version__
-from riglock.adapters import SUPPORTED_HOSTS
+from riglock import __version__  # noqa: E402
+from riglock.adapters import SUPPORTED_HOSTS  # noqa: E402
 
 COST_PROFILES = ("lean", "balanced", "full")
 PRESETS = ("auto", "dual", "single", "gate-only")

@@ -16,6 +16,7 @@ import ast
 import fnmatch
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -24,10 +25,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Sequence
 
 if __package__ in (None, ""):
@@ -552,8 +554,51 @@ def collect_added_line_details(
     return details
 
 
+def _extract_tar_bytes(payload: bytes, dest: Path) -> None:
+    """Extract regular files from a tar payload into dest, refusing path escapes."""
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            rel = PurePosixPath(member.name)
+            if rel.is_absolute() or ".." in rel.parts:
+                continue
+            target = dest.joinpath(*rel.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            stream = archive.extractfile(member)
+            if stream is None:
+                continue
+            target.write_bytes(stream.read())
+
+
+def snapshot_index(repo: Path, dest: Path) -> None:
+    """Materialize the staged git index into dest (works on unborn branches; no worktree reads)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    prefix = dest.resolve().as_posix().rstrip("/") + "/"
+    proc = sh(["git", "checkout-index", "--all", f"--prefix={prefix}"], repo, check=False)
+    if proc.returncode != 0:
+        msg = f"failed to snapshot the git index: {(proc.stdout + proc.stderr).strip()[:300]}"
+        raise GateError(msg, [make_violation("INDEX_SNAPSHOT_FAILED", ".", 0, msg,
+                                             "Ensure the index is readable (no unmerged entries) and retry.")])
+
+
+def snapshot_revision(repo: Path, revision: str, dest: Path) -> None:
+    """Extract the exact tree of `revision` into dest (git archive; never touches the worktree)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["git", "archive", "--format=tar", revision], cwd=str(repo), capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()[:300]
+        msg = f"failed to snapshot revision {revision}: {detail}"
+        raise GateError(msg, [make_violation("REVISION_SNAPSHOT_FAILED", ".", 0, msg,
+                                             "Verify the revision exists and is readable before retrying.")])
+    _extract_tar_bytes(proc.stdout, dest)
+
+
 def check_comment_noise(
     worktree: Path, diff_ref: tuple[str, ...] = ("main..HEAD",), diff_text: str | None = None,
+    source_loader: Callable[[str], str] | None = None,
 ) -> list[dict]:
     """Flag COMMENT_NOISE (narration comments, commented-out dead code) on added diff lines."""
     try:
@@ -563,12 +608,13 @@ def check_comment_noise(
     violations: list[dict] = []
     added = collect_added_line_details(worktree, diff_ref, diff_text=diff_text)
     for rel, lines in sorted(added.items()):
-        if not rel.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".yml", ".yaml")):
+        if not rel.endswith(static_quality_gate.COMMENT_SCAN_SUFFIXES):
             continue
-        source = None
-        target = worktree / rel
-        if rel.endswith(".py") and target.is_file():
-            source = target.read_text(encoding="utf-8", errors="replace")
+        source = source_loader(rel) if source_loader is not None else None
+        if source is None:
+            target = worktree / rel
+            if target.is_file():
+                source = target.read_text(encoding="utf-8", errors="replace")
         for hit in static_quality_gate.detect_comment_noise(rel, lines, source=source):
             violations.append(make_violation(
                 "COMMENT_NOISE", rel, int(hit["line"]), str(hit["detail"]), str(hit["fix_hint"]),
@@ -1526,7 +1572,7 @@ def _pinned_boundary_rules(repo: Path, main_sha: str) -> list[dict]:
 def _run_static_quality_check(
     worktree: Path, policy: dict, changed_files: list[str], *,
     main_rules: list[dict] | None = None, typecheck: bool = False,
-    require_tools: list[str] | None = None,
+    require_tools: list[str] | None = None, local_root: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Run AST cycles, architecture boundaries, and the opt-in toolchain probe on the change."""
     try:
@@ -1543,12 +1589,20 @@ def _run_static_quality_check(
         if isinstance(policy.get(key_name), list):
             rules.extend(r for r in policy[key_name] if isinstance(r, dict))
     rules.extend(main_rules or [])
+    sq_violations: list[dict] = []
+    policy_errors = static_quality_gate.policy_schema_errors(policy)
+    if policy_errors:
+        for err in policy_errors:
+            sq_violations.append(make_violation(
+                "POLICY_INVALID", ".", 0, f"Invalid policy: {err}",
+                "Fix RISK_POLICY.json so gates fail closed on a valid policy.",
+            ))
+        return sq_violations, {"status": "FAIL", "files_scanned": 0, "policy_errors": policy_errors}
     settings = static_quality_gate.toolchain_settings(policy)
     tool_settings: dict[str, Any] = {
         "typecheck": bool(typecheck or settings["typecheck"]),
         "require_tools": list(dict.fromkeys([*settings["require_tools"], *(require_tools or [])])),
     }
-    changed_py_set = set(changed_py)
     changed_mods: set[str] = set()
     if changed_py:
         has_src_pkg = (worktree / "src").is_dir()
@@ -1558,7 +1612,6 @@ def _run_static_quality_check(
     ast_rep = static_quality_gate.check_ast_and_boundaries(worktree, rules) if scans_sources else {
         "files_scanned": 0, "has_py": False, "cycles": [], "violations": [],
     }
-    sq_violations: list[dict] = []
     for v in ast_rep.get("violations", []):
         rule_id = str(v.get("rule_id", "STATIC_QUALITY_FAIL"))
         v_file = normalize_posix_path(str(v.get("file", ".")))
@@ -1578,6 +1631,7 @@ def _run_static_quality_check(
         has_py=has_py or bool(ast_rep.get("has_py", False)),
         run_typecheck=tool_settings["typecheck"],
         required_tools=tool_settings["require_tools"],
+        local_root=local_root,
     )
     for v in static_quality_gate.toolchain_violations(tool_checks):
         sq_violations.append(make_violation(
@@ -1714,6 +1768,7 @@ def _run_static_gate_checks(
         main_rules=_pinned_boundary_rules(repo, main_sha),
         typecheck=bool(getattr(a, "typecheck", False)),
         require_tools=list(getattr(a, "require_tool", None) or []),
+        local_root=repo,
     )
     comment_noise = check_comment_noise(worktree, diff_text=diff_text) if policy.get("comment_noise", True) else []
     groups = groups + (
@@ -2351,8 +2406,82 @@ def cmd_promote(a: argparse.Namespace) -> int:
     return 0
 
 
+def _staged_policy(repo: Path) -> tuple[dict, list[dict]]:
+    """Load policy from the git index (staged view), falling back to an untracked disk file."""
+    staged = git(repo, "show", f":{POLICY}", check=False)
+    if staged.returncode == 0:
+        raw = staged.stdout
+        label = f"{POLICY} (staged)"
+    elif (repo / POLICY).is_file():
+        raw = (repo / POLICY).read_text(encoding="utf-8", errors="replace")
+        label = POLICY
+    else:
+        return {}, []
+    try:
+        policy = json.loads(raw)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise GateError(
+            f"{label} is invalid JSON: {exc}",
+            [make_violation("POLICY_INVALID", POLICY, getattr(exc, "lineno", 0),
+                            f"Invalid JSON in {label}: {exc}", f"Fix JSON syntax errors in {POLICY}.")],
+        ) from exc
+    if not isinstance(policy, dict):
+        raise GateError(
+            f"{label} must be a JSON object",
+            [make_violation("POLICY_INVALID", POLICY, 1, f"{label} must be a JSON object.",
+                            f"Set root of {POLICY} to a JSON object.")],
+        )
+    try:
+        from riglock.harnesses import static_quality_gate
+    except ImportError:  # pragma: no cover - standalone script mode
+        import static_quality_gate  # type: ignore[no-redef]
+    schema_errors = static_quality_gate.policy_schema_errors(policy)
+    if schema_errors:
+        raise GateError(
+            f"{label} failed schema validation: {schema_errors[0]}",
+            [make_violation("POLICY_INVALID", POLICY, 0, f"Invalid policy in {label}: {err}",
+                            f"Fix the {POLICY} schema so staged checks fail closed.")
+             for err in schema_errors],
+        )
+    return policy, []
+
+
+def _staged_toolchain_violations(
+    repo: Path, staged_files: list[str], policy: dict, *, typecheck: bool = False,
+    require_tools: Sequence[str] = (),
+) -> list[dict]:
+    """Run required/typecheck probes against a checkout-index snapshot of the staged tree."""
+    try:
+        from riglock.harnesses import static_quality_gate
+    except ImportError:  # pragma: no cover - standalone script mode
+        import static_quality_gate  # type: ignore[no-redef]
+    settings = static_quality_gate.toolchain_settings(policy)
+    run_typecheck = bool(typecheck or settings["typecheck"])
+    required = list(dict.fromkeys([*settings["require_tools"], *require_tools]))
+    if not run_typecheck and not required:
+        return []
+    with tempfile.TemporaryDirectory(prefix="riglock-precommit-") as tmp:
+        snapshot = Path(tmp) / "index"
+        snapshot_index(repo, snapshot)
+        has_py = bool(staged_files) and (
+            any(name.endswith((".py", ".pyi")) for name in staged_files)
+            or bool(static_quality_gate.discover_python_files(snapshot))
+        )
+        checks = static_quality_gate.run_toolchain_probe(
+            repo=snapshot,
+            has_py=has_py,
+            run_typecheck=run_typecheck,
+            required_tools=required,
+            local_root=repo,
+        )
+    return [
+        make_violation(str(v["rule_id"]), ".", int(v.get("line", 0)), str(v["detail"]), str(v["fix_hint"]))
+        for v in static_quality_gate.toolchain_violations(checks)
+    ]
+
+
 def cmd_pre_commit_check(a: argparse.Namespace) -> int:
-    """Fast staged-files pre-commit check (syntax, AST anti-watering, simplicity, custom_diff_rules)."""
+    """Fast staged-files pre-commit check (syntax, anti-watering, simplicity, comments, rules, tools)."""
     repo = Path(a.repo).resolve()
     fmt = getattr(a, "format", "text")
     rows = [ln.split("\t") for ln in out(repo, "diff", "--cached", "--name-status").splitlines() if ln]
@@ -2364,24 +2493,7 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
         if row[0][0] != "D":
             staged_files.append(normalize_posix_path(row[-1]))
     staged_files = sorted(set(staged_files))
-    policy_path = repo / POLICY
-    if policy_path.exists():
-        try:
-            policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise GateError(
-                f"{POLICY} is invalid JSON: {exc}",
-                [make_violation("POLICY_INVALID", POLICY, getattr(exc, "lineno", 0),
-                                f"Invalid JSON in {POLICY}: {exc}", f"Fix JSON syntax errors in {POLICY}.")],
-            ) from exc
-        if not isinstance(policy, dict):
-            raise GateError(
-                f"{POLICY} must be a JSON object",
-                [make_violation("POLICY_INVALID", POLICY, 1, f"{POLICY} must be a JSON object.",
-                                f"Set root of {POLICY} to a JSON object.")],
-            )
-    else:
-        policy = {}
+    policy, _policy_violations = _staged_policy(repo)
 
     staged_cache: dict[str, str] = {}
 
@@ -2418,8 +2530,15 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
     )
     violations.extend(simp_v)
     if policy.get("comment_noise", True):
-        violations.extend(check_comment_noise(repo, ("--cached",), diff_text=cached_diff))
+        violations.extend(check_comment_noise(
+            repo, ("--cached",), diff_text=cached_diff, source_loader=_staged_loader,
+        ))
     violations.extend(check_custom_diff_rules(repo, policy, ("--cached",), diff_text=cached_diff))
+    violations.extend(_staged_toolchain_violations(
+        repo, staged_files, policy,
+        typecheck=bool(getattr(a, "typecheck", False)),
+        require_tools=list(getattr(a, "require_tool", None) or []),
+    ))
     if violations:
         if fmt == "json":
             print(json.dumps({"status": "fail", "violations": violations}, separators=(",", ":"),
@@ -2464,7 +2583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                               ("bind-verifier", cmd_bind_verifier, []),
                               ("abort", cmd_abort, []), ("verify-receipt", cmd_verify_receipt, ["receipt"]),
                               ("promote", cmd_promote, ["promote"]),
-                              ("pre-commit-check", cmd_pre_commit_check, []),
+                              ("pre-commit-check", cmd_pre_commit_check, ["toolchain"]),
                               ("hook-sync", cmd_hook_sync, []),
                               ("audit-brief", cmd_audit_brief, ["brief"])):
         p = sub.add_parser(name)

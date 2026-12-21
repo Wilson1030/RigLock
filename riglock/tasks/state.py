@@ -247,7 +247,7 @@ def _pid_alive(pid: Any) -> bool:
         return False
     if pid <= 0:
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
 
         kernel32 = ctypes.windll.kernel32

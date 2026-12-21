@@ -14,7 +14,7 @@ from typing import Any
 
 from riglock.harnesses import static_quality_gate as sqg
 import riglock.tasks.ledger as ledger
-from riglock.tasks.state import TaskError, TaskManager, scrubbed_env
+from riglock.tasks.state import TaskManager, scrubbed_env
 
 DEFAULT_MAX_TOKENS = 8000
 IMMUTABLE_PREFIX_MARKER = "# IMMUTABLE PREFIX"

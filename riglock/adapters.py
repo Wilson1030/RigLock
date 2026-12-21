@@ -595,7 +595,7 @@ def file_lock(lock_path: Path) -> Iterator[None]:
     """Acquire an exclusive cross-platform advisory lock on lock_path."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             lock.seek(0)
@@ -603,7 +603,7 @@ def file_lock(lock_path: Path) -> Iterator[None]:
         else:
             import fcntl
 
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         yield
 
 

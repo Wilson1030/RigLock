@@ -10,9 +10,12 @@ Provides:
    - Enforces optional architecture_boundaries / forbidden_imports rules from
      --policy <json> or <repo>/.project/RISK_POLICY.json.
 2. Type & Lint Toolchain Probe (--typecheck, --require-tool <name>):
-   - Auto-detects applicable checkers (ruff, mypy, pyright, cargo, tsc).
+   - Auto-detects applicable checkers (ruff, mypy, pyright, cargo clippy, tsc).
    - Reports explicit "SKIP" when an optional tool is unavailable (never fakes PASS).
    - Fails closed (exit 1, "FAIL") if any --require-tool is missing or fails.
+   - Runs Rust Clippy in an isolated copy with an external CARGO_TARGET_DIR so
+     Cargo.lock and target/ never dirty the repository worktree.
+3. COMMENT_NOISE gate: syntax-aware narration/dead-code comment detection.
 """
 
 from __future__ import annotations
@@ -27,11 +30,12 @@ import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import time
 import tokenize
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 IGNORED_DIRS = {
     ".git",
@@ -102,20 +106,47 @@ _PY_NARRATION_RE = re.compile(rf"^#+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
 _JS_NARRATION_RE = re.compile(rf"^//+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
 COMMENT_DIRECTIVE_RE = re.compile(
     r"(?:noqa|type:\s*ignore|pragma|pylint|mypy:|flake8|ruff:|fmt:|eslint|@ts-|ts-ignore|"
-    r"ts-expect-error|ts-nocheck|copyright|spdx-license|license[:=]|coding[:=])",
+    r"ts-expect-error|ts-nocheck|coverage:|istanbul|copyright|spdx-license|license[:=]|coding[:=])",
     re.IGNORECASE,
 )
+CODE_EXTENSIONS = (".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".rs", ".go")
+HASH_COMMENT_SUFFIXES = (".yml", ".yaml")
+COMMENT_SCAN_SUFFIXES = CODE_EXTENSIONS + HASH_COMMENT_SUFFIXES
+DEAD_CODE_MIN_LINES = 3
+
 _PY_CODE_SIGIL_RE = re.compile(
     r"^\s*(?:def|class|import|from|return|raise|yield|if|elif|else|for|while|try|except|"
     r"finally|with|assert|del|global|nonlocal|async|await|lambda|break|continue|pass|@|"
-    r"[A-Za-z_]\w*[\w.\[\]'\"()]*\s*=(?!=)|[A-Za-z_]\w*[\w.]*\()"
+    r"[A-Za-z_]\w*[\w.\[\]'\"()]*\s*(?:[-+*/%&|^]?=(?!=)|:=)|[A-Za-z_]\w*[\w.]*\()"
 )
-_JS_CODE_SIGIL_RE = re.compile(
-    r"^\s*(?:const|let|var|function|class|import|export|return|throw|if|else|for|while|"
-    r"switch|case|try|catch|finally|new|await|async|console\.|interface|enum|@|"
-    r"[A-Za-z_$][\w$.[\]]*\s*=(?!=)|[A-Za-z_$][\w$.[\]]*\()"
+_PY_CLOSE_ONLY_RE = re.compile(r"^\s*[\)\]\}]+[,:]?\s*$")
+_PY_CONTINUATION_TAIL_RE = re.compile(r"(?:,|\+|\(|\[|\{|\\)\s*$")
+_JS_KEYWORD_RE = re.compile(
+    r"^\s*(?:(?:export|default|declare|public|private|protected|static|readonly|abstract|async)\s+)*"
+    r"(?:function|class|interface|type|enum|const|let|var|import|export|return|throw|if|else|for|while|do|"
+    r"switch|case|try|catch|finally|new|await|yield|delete|void|typeof|console\.[A-Za-z_$]|break|continue)\b"
+    r"|^\s*(?:(?:pub(?:\([^)]*\))?|unsafe)\s+)*(?:fn|struct|impl|trait|mod|use|match|loop|enum)\b"
+    r"|^\s*(?:func|package|go|defer|select|range|make|fallthrough)\b"
 )
-DEAD_CODE_MIN_LINES = 3
+_JS_ASSIGN_RE = re.compile(r"^\s*[A-Za-z_$][\w$.[\]'\"]*\s*(?:[-+*/%&|^]?=(?!=)|:=)")
+_JS_CALL_RE = re.compile(r"^\s*[A-Za-z_$][\w$.[\]'\"]*\s*\(.*\)\s*;?\s*$")
+_JS_PUNCT_RE = re.compile(r"^\s*[{}()\[\];,\s]+$")
+_JS_PROSE_RE = re.compile(r"^[A-Za-z][a-z]+(?:[ ,]+[A-Za-z][a-z]+){2,}")
+_JS_REGEX_PREV_CHARS = set("(,=:[!&|?{};+-*%<>~^")
+_JS_REGEX_PREV_WORDS = frozenset({
+    "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do",
+    "else", "yield", "await", "throw",
+})
+
+
+class SourceComment(NamedTuple):
+    """One real comment token located in a full source file."""
+
+    start: int
+    end: int
+    text: str
+    full_line: bool
+    kind: str  # "line" | "block" | "hash"
 
 
 def load_boundary_rules(repo: Path, policy_path: Path | None) -> list[dict[str, Any]]:
@@ -152,21 +183,408 @@ def _rules_from_json_file(target: Path) -> list[dict[str, Any]]:
     return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
 
 
-def _python_comment_entries(source: str) -> list[tuple[int, str, bool]]:
-    """Return (line, comment_text, is_full_line) for every real Python comment token."""
+def _language_for(rel_path: str) -> str:
+    suffix = PurePosixPath(rel_path).suffix.lower()
+    if suffix in (".py", ".pyi"):
+        return "python"
+    if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
+        return "js"
+    if suffix == ".rs":
+        return "rust"
+    if suffix == ".go":
+        return "go"
+    if suffix in HASH_COMMENT_SUFFIXES:
+        return "hash"
+    return "none"
+
+
+def _line_prefix(source: str, pos: int) -> str:
+    nl = source.rfind("\n", 0, pos)
+    return source[nl + 1:pos]
+
+
+def _python_source_comments(source: str) -> list[SourceComment]:
+    """Return every real Python comment token (tokenizer-based, string/docstring safe)."""
     lines = source.splitlines()
-    entries: list[tuple[int, str, bool]] = []
+    out: list[SourceComment] = []
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return entries
+        return out
     for tok in tokens:
         if tok.type != tokenize.COMMENT:
             continue
         row, col = tok.start
         line = lines[row - 1] if 0 < row <= len(lines) else ""
-        entries.append((row, tok.string, line[:col].strip() == ""))
-    return entries
+        out.append(SourceComment(row, row, tok.string, line[:col].strip() == "", "line"))
+    return out
+
+
+def _skip_quoted(source: str, start: int, quote: str, *, multiline: bool) -> int:
+    """Return the index just past a quoted literal starting at ``start``."""
+    n = len(source)
+    i = start + 1
+    while i < n:
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        if ch == "\n" and not multiline:
+            return i
+        i += 1
+    return n
+
+
+def _skip_braced_expression(source: str, start: int) -> int:
+    """Skip a JS/TS `${...}` template expression, tracking nested braces/literals."""
+    n = len(source)
+    depth = 1
+    i = start
+    while i < n:
+        ch = source[i]
+        if ch in "\"'":
+            i = _skip_quoted(source, i, ch, multiline=False)
+            continue
+        if ch == "`":
+            i = _skip_template(source, i)
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _skip_template(source: str, start: int) -> int:
+    """Return the index just past a JS/TS template literal starting at ``start``."""
+    n = len(source)
+    i = start + 1
+    while i < n:
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "`":
+            return i + 1
+        if ch == "$" and i + 1 < n and source[i + 1] == "{":
+            i = _skip_braced_expression(source, i + 2)
+            continue
+        i += 1
+    return n
+
+
+def _skip_regex_literal(source: str, start: int) -> int | None:
+    """Return the index past a JS regex literal, or None when it is a division operator."""
+    n = len(source)
+    i = start + 1
+    in_class = False
+    while i < n:
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "\n":
+            return None
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            i += 1
+            while i < n and source[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return None
+
+
+def _js_regex_allowed(prev_char: str, prev_word: str) -> bool:
+    if prev_word in _JS_REGEX_PREV_WORDS:
+        return True
+    return prev_char == "" or prev_char in _JS_REGEX_PREV_CHARS
+
+
+def _js_source_comments(source: str) -> list[SourceComment]:
+    """Scan JS/TS source once, honouring strings, templates, regex literals and block comments."""
+    comments: list[SourceComment] = []
+    n = len(source)
+    i = 0
+    line = 1
+    prev_char = ""
+    prev_word = ""
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            end = source.find("\n", i)
+            end = n if end == -1 else end
+            comments.append(SourceComment(
+                line, line, source[i:end], _line_prefix(source, i).strip() == "", "line",
+            ))
+            i = end
+            continue
+        if ch == "/" and nxt == "*":
+            close = source.find("*/", i + 2)
+            end = n if close == -1 else close + 2
+            start_line = line
+            line += source.count("\n", i, end)
+            comments.append(SourceComment(
+                start_line, line, source[i:end], _line_prefix(source, i).strip() == "", "block",
+            ))
+            i = end
+            continue
+        if ch in "\"'":
+            end = _skip_quoted(source, i, ch, multiline=False)
+            line += source.count("\n", i, end)
+            i = end
+            prev_char, prev_word = ch, ""
+            continue
+        if ch == "`":
+            end = _skip_template(source, i)
+            line += source.count("\n", i, end)
+            i = end
+            prev_char, prev_word = "`", ""
+            continue
+        if ch == "/" and _js_regex_allowed(prev_char, prev_word):
+            regex_end = _skip_regex_literal(source, i)
+            if regex_end is not None:
+                i = regex_end
+                prev_char, prev_word = "/", ""
+                continue
+        if ch.isalpha() or ch in "_$":
+            j = i
+            while j < n and (source[j].isalnum() or source[j] in "_$"):
+                j += 1
+            prev_word = source[i:j]
+            prev_char = prev_word[-1]
+            i = j
+            continue
+        if ch.isdigit():
+            j = i
+            while j < n and (source[j].isalnum() or source[j] in "._"):
+                j += 1
+            prev_char, prev_word = "0", ""
+            i = j
+            continue
+        prev_char = ch
+        prev_word = ""
+        i += 1
+    return comments
+
+
+def _rust_raw_string_end(source: str, start: int) -> int | None:
+    """Return the index past a Rust raw string (r"..", r#".."#, br#".."#), else None."""
+    n = len(source)
+    i = start
+    if source[i] in "bc" and i + 1 < n and source[i + 1] == "r":
+        i += 1
+    if i >= n or source[i] != "r":
+        return None
+    i += 1
+    hashes = 0
+    while i < n and source[i] == "#":
+        hashes += 1
+        i += 1
+    if i >= n or source[i] != '"':
+        return None
+    closing = '"' + "#" * hashes
+    end = source.find(closing, i + 1)
+    return n if end == -1 else end + len(closing)
+
+
+def _rust_char_end(source: str, start: int) -> int | None:
+    """Return the index past a Rust char literal; None means a lifetime/label token."""
+    n = len(source)
+    i = start + 1
+    if i >= n:
+        return None
+    if source[i] == "\\":
+        closing = source.find("'", i + 1)
+        return None if closing == -1 else closing + 1
+    if i + 1 < n and source[i + 1] == "'":
+        return i + 2
+    return None
+
+
+def _rust_block_comment_end(source: str, start: int) -> int:
+    """Return the index past a (nestable) Rust block comment."""
+    n = len(source)
+    depth = 0
+    i = start
+    while i < n:
+        if source.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif source.startswith("*/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return n
+
+
+def _rust_source_comments(source: str) -> list[SourceComment]:
+    """Scan Rust source once, honouring strings, raw strings, chars/lifetimes and nested blocks."""
+    comments: list[SourceComment] = []
+    n = len(source)
+    i = 0
+    line = 1
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            end = source.find("\n", i)
+            end = n if end == -1 else end
+            comments.append(SourceComment(
+                line, line, source[i:end], _line_prefix(source, i).strip() == "", "line",
+            ))
+            i = end
+            continue
+        if ch == "/" and nxt == "*":
+            end = _rust_block_comment_end(source, i)
+            start_line = line
+            line += source.count("\n", i, end)
+            comments.append(SourceComment(
+                start_line, line, source[i:end], _line_prefix(source, i).strip() == "", "block",
+            ))
+            i = end
+            continue
+        if ch in "rbc" and (raw_end := _rust_raw_string_end(source, i)) is not None:
+            line += source.count("\n", i, raw_end)
+            i = raw_end
+            continue
+        if ch == '"':
+            end = _skip_quoted(source, i, '"', multiline=True)
+            line += source.count("\n", i, end)
+            i = end
+            continue
+        if ch == "'":
+            char_end = _rust_char_end(source, i)
+            i = i + 1 if char_end is None else char_end
+            continue
+        i += 1
+    return comments
+
+
+def _go_source_comments(source: str) -> list[SourceComment]:
+    """Scan Go source once, honouring interpreted/raw strings, runes and comments."""
+    comments: list[SourceComment] = []
+    n = len(source)
+    i = 0
+    line = 1
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            end = source.find("\n", i)
+            end = n if end == -1 else end
+            comments.append(SourceComment(
+                line, line, source[i:end], _line_prefix(source, i).strip() == "", "line",
+            ))
+            i = end
+            continue
+        if ch == "/" and nxt == "*":
+            close = source.find("*/", i + 2)
+            end = n if close == -1 else close + 2
+            start_line = line
+            line += source.count("\n", i, end)
+            comments.append(SourceComment(
+                start_line, line, source[i:end], _line_prefix(source, i).strip() == "", "block",
+            ))
+            i = end
+            continue
+        if ch == '"':
+            end = _skip_quoted(source, i, '"', multiline=False)
+            line += source.count("\n", i, end)
+            i = end
+            continue
+        if ch == "`":
+            close = source.find("`", i + 1)
+            end = n if close == -1 else close + 1
+            line += source.count("\n", i, end)
+            i = end
+            continue
+        if ch == "'":
+            close = source.find("'", i + 1, i + 12)
+            end = n if close == -1 else close + 1
+            i = end
+            continue
+        i += 1
+    return comments
+
+
+def _scan_hash_comment(line: str) -> tuple[int, str] | None:
+    """Locate the first YAML ``#`` comment outside quotes; return (column, text)."""
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+            continue
+        if ch == "#":
+            return index, line[index:]
+    return None
+
+
+def _hash_source_comments(source: str) -> list[SourceComment]:
+    out: list[SourceComment] = []
+    for lineno, line in enumerate(source.splitlines(), 1):
+        found = _scan_hash_comment(line)
+        if found is None:
+            continue
+        column, text = found
+        out.append(SourceComment(lineno, lineno, text, line[:column].strip() == "", "hash"))
+    return out
+
+
+def _source_comments(rel_path: str, lang: str, source: str) -> list[SourceComment]:
+    if lang == "python":
+        return _python_source_comments(source)
+    if lang == "js":
+        return _js_source_comments(source)
+    if lang == "rust":
+        return _rust_source_comments(source)
+    if lang == "go":
+        return _go_source_comments(source)
+    if lang == "hash":
+        return _hash_source_comments(source)
+    return []
 
 
 def _scan_line_comment(line: str, *, js: bool) -> tuple[int, str] | None:
@@ -197,32 +615,101 @@ def _scan_line_comment(line: str, *, js: bool) -> tuple[int, str] | None:
     return None
 
 
+def _fallback_line_comments(lang: str, added_lines: list[tuple[int, str]]) -> list[SourceComment]:
+    out: list[SourceComment] = []
+    for lineno, text in added_lines:
+        if lang == "hash" or lang == "python":
+            found = _scan_hash_comment(text)
+            kind = "hash" if lang == "hash" else "line"
+        elif lang in ("js", "rust", "go"):
+            found = _scan_line_comment(text, js=True)
+            kind = "line"
+        else:
+            found = _scan_line_comment(text, js=False)
+            kind = "line"
+        if found is None:
+            continue
+        column, comment_text = found
+        out.append(SourceComment(lineno, lineno, comment_text, text[:column].strip() == "", kind))
+    return out
+
+
 def _is_narration(comment_text: str) -> bool:
-    """True when a comment is an AI process-narration marker such as '# CHANGED: ...'."""
+    """True when a line comment is an AI process-narration marker such as '# CHANGED: ...'."""
     text = comment_text.strip()
-    return bool(_PY_NARRATION_RE.match(text) or _JS_NARRATION_RE.match(text))
+    if text.startswith("#"):
+        return bool(_PY_NARRATION_RE.match(text))
+    if text.startswith("//"):
+        return bool(_JS_NARRATION_RE.match(text))
+    return False
+
+
+def _decomment_line(raw_line: str) -> str:
+    stripped = raw_line.lstrip()
+    if stripped.startswith("//"):
+        body = stripped[2:]
+    elif stripped.startswith("#"):
+        body = stripped[1:]
+    else:
+        body = stripped
+    return body[1:] if body.startswith(" ") else body
 
 
 def _decomment_lines(raw_lines: list[str]) -> list[str]:
     """Strip the common indent and the comment markers from a block of comment lines."""
     dedented = textwrap.dedent("\n".join(raw_lines)).splitlines()
-    bodies: list[str] = []
-    for line in dedented:
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
-            body = stripped[2:]
-        elif stripped.startswith("#"):
-            body = stripped[1:]
-        else:
-            body = line
-        bodies.append(body[1:] if body.startswith(" ") else body)
-    return bodies
+    return [_decomment_line(line) for line in dedented]
+
+
+def _is_code_like_line(body: str, lang: str) -> bool:
+    if lang == "python":
+        return bool(
+            _PY_CODE_SIGIL_RE.match(body)
+            or _PY_CLOSE_ONLY_RE.match(body)
+            or _PY_CONTINUATION_TAIL_RE.search(body)
+        )
+    if _JS_KEYWORD_RE.match(body):
+        return True
+    if _JS_PROSE_RE.match(body):
+        return False
+    return bool(
+        _JS_CALL_RE.match(body) or _JS_ASSIGN_RE.match(body) or _JS_PUNCT_RE.match(body)
+    )
+
+
+def _code_segments(raw_lines: list[str], lang: str) -> list[tuple[int, list[str]]]:
+    """Split a comment run into maximal segments of code-like/neutral lines, dropping prose/directives."""
+    segments: list[tuple[int, list[str]]] = []
+    current: list[tuple[int, str, str]] = []
+
+    def flush() -> None:
+        nonlocal current
+        while current and current[0][2] == "neutral":
+            current.pop(0)
+        while current and current[-1][2] == "neutral":
+            current.pop()
+        if current:
+            segments.append((current[0][0], [raw for _, raw, _ in current]))
+        current = []
+
+    for idx, raw in enumerate(raw_lines):
+        body = _decomment_line(raw)
+        if COMMENT_DIRECTIVE_RE.search(raw):
+            flush()
+            continue
+        if not body.strip():
+            current.append((idx, raw, "neutral"))
+            continue
+        if not _is_code_like_line(body, lang):
+            flush()
+            continue
+        current.append((idx, raw, "code"))
+    flush()
+    return segments
 
 
 def _is_commented_out_python(bodies: list[str], raw_lines: list[str]) -> bool:
     if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
-        return False
-    if not any(_PY_CODE_SIGIL_RE.match(line) for line in bodies):
         return False
     try:
         tree = ast.parse("\n".join(bodies))
@@ -235,12 +722,12 @@ def _is_commented_out_python(bodies: list[str], raw_lines: list[str]) -> bool:
     return False
 
 
-def _is_commented_out_js(bodies: list[str], raw_lines: list[str]) -> bool:
+def _is_commented_out_code(bodies: list[str], raw_lines: list[str], lang: str) -> bool:
     if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
         return False
-    if not any(_JS_CODE_SIGIL_RE.match(line) for line in bodies):
-        return False
-    return any(line.rstrip().endswith((";", "{", "}", ")")) or "=>" in line for line in bodies)
+    if lang == "python":
+        return _is_commented_out_python(bodies, raw_lines)
+    return any(line.rstrip().endswith((";", "{", "}", ")")) or "=>" in line for line in bodies if line.strip())
 
 
 def _consecutive_runs(line_numbers: list[int]) -> list[list[int]]:
@@ -258,6 +745,32 @@ def _consecutive_runs(line_numbers: list[int]) -> list[list[int]]:
     return runs
 
 
+def _narration_violation(rel_path: str, lineno: int) -> dict[str, Any]:
+    return {
+        "rule_id": "COMMENT_NOISE",
+        "file": rel_path,
+        "line": lineno,
+        "detail": (
+            "Process-narration comment on an added line (e.g. '# CHANGED: ...'); "
+            "it narrates the edit instead of explaining the code."
+        ),
+        "fix_hint": COMMENT_NOISE_FIX_HINT,
+    }
+
+
+def _dead_code_violation(rel_path: str, first_line: int, count: int, start: int, end: int) -> dict[str, Any]:
+    return {
+        "rule_id": "COMMENT_NOISE",
+        "file": rel_path,
+        "line": first_line,
+        "detail": (
+            f"Commented-out dead code block ({count} lines, {start}-{end}); "
+            "delete it instead of keeping disabled code in comments."
+        ),
+        "fix_hint": COMMENT_NOISE_FIX_HINT,
+    }
+
+
 def detect_comment_noise(
     rel_path: str,
     added_lines: list[tuple[int, str]],
@@ -267,73 +780,60 @@ def detect_comment_noise(
     """Detect narration comments and commented-out dead code on added/modified lines.
 
     ``added_lines`` is [(line_number, line_text)] from the diff. When the full
-    ``source`` is supplied for Python files, comments are located with the real
-    tokenizer so strings, directives and docstrings never trigger a false positive.
+    ``source`` is supplied, comments are located with a syntax-aware scanner for
+    that language (tokenizer for Python; string/template/regex/block-comment
+    aware scanners for JS/TS, Rust and Go) before intersecting with added lines.
     """
     violations: list[dict[str, Any]] = []
+    lang = _language_for(rel_path)
     added_set = {lineno for lineno, _ in added_lines}
-    is_python = rel_path.endswith(".py")
-    is_js = rel_path.endswith(TS_JS_EXTENSIONS)
-    comment_entries: list[tuple[int, str, bool]] = []
+    added_map = {lineno: text for lineno, text in added_lines}
     source_lines = source.splitlines() if source is not None else []
-    if is_python and source is not None:
-        comment_entries = _python_comment_entries(source)
-    else:
-        for lineno, text in added_lines:
-            found = _scan_line_comment(text, js=is_js)
-            if found is None:
-                continue
-            column, comment_text = found
-            comment_entries.append((lineno, comment_text, text[:column].strip() == ""))
+    comments = (
+        _source_comments(rel_path, lang, source) if source is not None
+        else _fallback_line_comments(lang, added_lines)
+    )
 
     narration_lines: set[int] = set()
-    for lineno, comment_text, _full_line in comment_entries:
-        if lineno not in added_set or lineno in narration_lines:
+    for comment in comments:
+        if comment.kind == "block" or comment.start not in added_set or comment.start in narration_lines:
             continue
-        if not _is_narration(comment_text):
+        if not _is_narration(comment.text):
             continue
-        narration_lines.add(lineno)
-        violations.append({
-            "rule_id": "COMMENT_NOISE",
-            "file": rel_path,
-            "line": lineno,
-            "detail": "Process-narration comment on an added line (e.g. '# CHANGED: ...'); it narrates the edit instead of explaining the code.",
-            "fix_hint": COMMENT_NOISE_FIX_HINT,
-        })
+        narration_lines.add(comment.start)
+        violations.append(_narration_violation(rel_path, comment.start))
 
-    full_line_comments = {lineno: text for lineno, text, full in comment_entries if full}
-    if is_python and not full_line_comments:
+    if lang not in ("python", "js", "rust", "go"):
         return violations
-    if not (is_python or is_js):
-        return violations
-    raw_by_line = {lineno: text for lineno, text in added_lines}
-    if is_python and source is not None:
-        raw_by_line = {idx: line for idx, line in enumerate(source_lines, 1) if idx in full_line_comments}
-    for run in _consecutive_runs(sorted(full_line_comments)):
-        added_in_run = [lineno for lineno in run if lineno in added_set]
-        if len(run) < DEAD_CODE_MIN_LINES or len(added_in_run) < DEAD_CODE_MIN_LINES:
-            continue
-        raw_lines = [raw_by_line.get(lineno, full_line_comments[lineno]) for lineno in run]
-        bodies = _decomment_lines(raw_lines)
-        is_dead = (
-            _is_commented_out_python(bodies, raw_lines)
-            if is_python
-            else _is_commented_out_js(bodies, raw_lines)
-        )
-        if not is_dead:
-            continue
-        first = added_in_run[0]
-        violations.append({
-            "rule_id": "COMMENT_NOISE",
-            "file": rel_path,
-            "line": first,
-            "detail": (
-                f"Commented-out dead code block ({len(run)} lines, {run[0]}-{run[-1]}); "
-                "delete it instead of keeping disabled code in comments."
-            ),
-            "fix_hint": COMMENT_NOISE_FIX_HINT,
-        })
+    full_line = {
+        c.start: c.text for c in comments
+        if c.full_line and c.kind in ("line", "hash") and c.start == c.end
+    }
+    raw_by_line: dict[int, str] = {}
+    for lineno in full_line:
+        if source is not None and 0 < lineno <= len(source_lines):
+            raw_by_line[lineno] = source_lines[lineno - 1]
+        elif lineno in added_map:
+            raw_by_line[lineno] = added_map[lineno]
+    for run in _consecutive_runs(sorted(full_line)):
+        raw_lines = [raw_by_line.get(lineno, full_line[lineno]) for lineno in run]
+        for offset, seg_raw in _code_segments(raw_lines, lang):
+            if len(seg_raw) < DEAD_CODE_MIN_LINES:
+                continue
+            seg_lines = run[offset:offset + len(seg_raw)]
+            added_in_seg = [lineno for lineno in seg_lines if lineno in added_set]
+            if len(added_in_seg) < DEAD_CODE_MIN_LINES:
+                continue
+            if sum(1 for raw in seg_raw if _is_code_like_line(_decomment_line(raw), lang)) < DEAD_CODE_MIN_LINES:
+                continue
+            bodies = _decomment_lines(seg_raw)
+            if not _is_commented_out_code(bodies, seg_raw, lang):
+                continue
+            violations.append(_dead_code_violation(
+                rel_path, added_in_seg[0], len(seg_lines), seg_lines[0], seg_lines[-1],
+            ))
     return violations
+
 
 
 def _walk_repo_files(
@@ -962,19 +1462,89 @@ def _detect_applicable_tools(repo: Path, has_py: bool) -> list[str]:
     return tools
 
 
-def _resolve_tool_executable(tool: str, repo: Path) -> str | None:
-    """Resolve a tool executable on PATH or in local node_modules/.bin for tsc."""
+def _resolve_tool_executable(tool: str, repo: Path, local_root: Path | None = None) -> str | None:
+    """Resolve a tool on PATH or from `<root>/node_modules/.bin` (repo-local shims included)."""
     exe = shutil.which(tool)
     if exe is not None:
         return exe
-    if tool == "tsc":
-        bin_dir = repo / "node_modules" / ".bin"
-        candidates = ("tsc.cmd", "tsc") if os.name == "nt" else ("tsc",)
-        for name in candidates:
+    names = (f"{tool}.cmd", tool) if os.name == "nt" else (tool,)
+    roots = [root for root in (local_root, repo) if root is not None]
+    for root in roots:
+        bin_dir = root / "node_modules" / ".bin"
+        for name in names:
             candidate = bin_dir / name
             if candidate.is_file():
                 return str(candidate)
     return None
+
+
+_CARGO_COPY_IGNORE = (".git", "target", "node_modules", "dist", "dist-release", ".venv", "venv",
+                      ".mypy_cache", ".ruff_cache", ".pytest_cache", "__pycache__")
+
+
+def _run_cargo_probe(cargo_exe: str, repo: Path) -> dict[str, Any]:
+    """Run Clippy (or cargo check) on an isolated copy so the worktree stays byte-clean."""
+    with tempfile.TemporaryDirectory(prefix="riglock-cargo-") as tmp:
+        tmp_path = Path(tmp)
+        source = tmp_path / "workspace"
+        target_dir = tmp_path / "target"
+        shutil.copytree(repo, source, ignore=shutil.ignore_patterns(*_CARGO_COPY_IGNORE), symlinks=False)
+        env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir), "CARGO_NET_OFFLINE": "true"}
+        clippy_version = subprocess.run(
+            [cargo_exe, "clippy", "--version"], cwd=str(source), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=env,
+        )
+        if clippy_version.returncode == 0:
+            command = [cargo_exe, "clippy", "--all-targets", "--offline", "--", "-D", "warnings"]
+        else:
+            command = [cargo_exe, "check", "--all-targets", "--offline"]
+        proc = subprocess.run(
+            command, cwd=str(source), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+        )
+    return {
+        "status": "PASS" if proc.returncode == 0 else "FAIL",
+        "exit_code": proc.returncode,
+        "reason": "" if proc.returncode == 0 else f"cargo exited with code {proc.returncode}",
+        "stdout": proc.stdout[-4000:],
+        "stderr": proc.stderr[-4000:],
+    }
+
+
+def _link_node_modules(snapshot: Path, local_root: Path | None) -> tuple[Path, str] | None:
+    """Best-effort link of `<local_root>/node_modules` into a snapshot (symlink or Windows junction)."""
+    if local_root is None:
+        return None
+    source = (local_root / "node_modules").resolve()
+    target = snapshot / "node_modules"
+    if not source.is_dir() or target.exists() or snapshot.resolve() == local_root.resolve():
+        return None
+    try:
+        if os.name == "nt":
+            created = subprocess.run(
+                [os.environ.get("COMSPEC", "cmd.exe"), "/c", "mklink", "/J", str(target), str(source)],
+                capture_output=True, text=True, check=False,
+            )
+            if created.returncode != 0:
+                return None
+            return target, "junction"
+        os.symlink(source, target, target_is_directory=True)
+        return target, "symlink"
+    except OSError:
+        return None
+
+
+def _unlink_node_modules(link: tuple[Path, str] | None) -> None:
+    """Remove only the link/junction created by ``_link_node_modules`` (never its target)."""
+    if link is None:
+        return
+    target, kind = link
+    try:
+        if kind == "junction":
+            os.rmdir(target)
+        else:
+            os.unlink(target)
+    except OSError:
+        pass
 
 
 def run_toolchain_probe(
@@ -982,8 +1552,15 @@ def run_toolchain_probe(
     has_py: bool,
     run_typecheck: bool,
     required_tools: list[str],
+    *,
+    local_root: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Probe installed lint/typecheck tools without ever faking PASS on missing tools."""
+    """Probe installed lint/typecheck tools without ever faking PASS on missing tools.
+
+    ``repo`` is the tree the tools analyse (may be a snapshot); ``local_root`` is
+    the checkout whose ``node_modules/.bin`` supplies repo-local shims when the
+    analysed tree is a snapshot that does not include untracked dependencies.
+    """
     if not run_typecheck and not required_tools:
         return []
 
@@ -998,33 +1575,94 @@ def run_toolchain_probe(
 
     required_set = set(required_tools)
     results: list[dict[str, Any]] = []
+    dependency_link = _link_node_modules(repo, local_root)
+    try:
+        for tool in tools_to_check:
+            exe = _resolve_tool_executable(tool, repo, local_root)
+            if exe is None:
+                is_req = tool in required_set
+                results.append({
+                    "tool": tool, "required": is_req, "status": "FAIL" if is_req else "SKIP",
+                    "exit_code": 1 if is_req else None, "reason": f"Tool {tool!r} not found on PATH",
+                    "stdout": "", "stderr": "",
+                })
+                continue
 
-    for tool in tools_to_check:
-        exe = _resolve_tool_executable(tool, repo)
-        if exe is None:
-            is_req = tool in required_set
-            results.append({
-                "tool": tool, "required": is_req, "status": "FAIL" if is_req else "SKIP",
-                "exit_code": 1 if is_req else None, "reason": f"Tool {tool!r} not found on PATH",
-                "stdout": "", "stderr": "",
-            })
-            continue
-
-        cmd = TOOL_DEFS.get(tool, {}).get("cmd", [tool])
-        proc = subprocess.run([exe, *cmd[1:]], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace")
-        results.append({
-            "tool": tool, "required": tool in required_set,
-            "status": "PASS" if proc.returncode == 0 else "FAIL", "exit_code": proc.returncode,
-            "reason": "" if proc.returncode == 0 else f"{tool} exited with code {proc.returncode}",
-            "stdout": proc.stdout[-4000:], "stderr": proc.stderr[-4000:],
-        })
+            if tool == "cargo":
+                outcome = _run_cargo_probe(exe, repo)
+            else:
+                cmd = TOOL_DEFS.get(tool, {}).get("cmd", [tool])
+                proc = subprocess.run(
+                    [exe, *cmd[1:]], cwd=str(repo), capture_output=True, text=True,
+                    encoding="utf-8", errors="replace",
+                )
+                outcome = {
+                    "status": "PASS" if proc.returncode == 0 else "FAIL",
+                    "exit_code": proc.returncode,
+                    "reason": "" if proc.returncode == 0 else f"{tool} exited with code {proc.returncode}",
+                    "stdout": proc.stdout[-4000:],
+                    "stderr": proc.stderr[-4000:],
+                }
+            results.append({"tool": tool, "required": tool in required_set, **outcome})
+    finally:
+        _unlink_node_modules(dependency_link)
 
     return results
 
 
+def policy_schema_errors(policy: Any) -> list[str]:
+    """Validate the RISK_POLICY keys this gate consumes; return human-readable errors."""
+    if not isinstance(policy, dict):
+        return ["policy must be a JSON object"]
+
+    def is_str_list(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+    errors: list[str] = []
+    if "toolchain" in policy:
+        raw = policy["toolchain"]
+        if isinstance(raw, bool):
+            pass
+        elif isinstance(raw, dict):
+            if "enabled" in raw and not isinstance(raw["enabled"], bool):
+                errors.append("toolchain.enabled must be a boolean")
+            if "typecheck" in raw and not isinstance(raw["typecheck"], bool):
+                errors.append("toolchain.typecheck must be a boolean")
+            if "require_tools" in raw and not is_str_list(raw["require_tools"]):
+                errors.append("toolchain.require_tools must be a list of non-empty strings")
+        else:
+            errors.append("toolchain must be a boolean or an object")
+    if "typecheck" in policy and not isinstance(policy["typecheck"], bool):
+        errors.append("typecheck must be a boolean")
+    for key in ("required_tools", "require_tools"):
+        if key in policy and not is_str_list(policy[key]):
+            errors.append(f"{key} must be a list of non-empty strings")
+    if "comment_noise" in policy and not isinstance(policy["comment_noise"], bool):
+        errors.append("comment_noise must be a boolean")
+    for key in ("architecture_boundaries", "forbidden_imports", "custom_diff_rules"):
+        if key in policy and not isinstance(policy[key], list):
+            errors.append(f"{key} must be a list")
+    for key in ("max_files_changed", "max_lines_changed"):
+        if key in policy and (isinstance(policy[key], bool) or not isinstance(policy[key], int)):
+            errors.append(f"{key} must be an integer")
+    for key in ("test_paths", "protected_paths"):
+        if key in policy and not is_str_list(policy[key]):
+            errors.append(f"{key} must be a list of non-empty strings")
+    return errors
+
+
 def toolchain_settings(policy: dict[str, Any] | None) -> dict[str, Any]:
-    """Resolve {typecheck, require_tools} from RISK_POLICY toolchain keys (opt-in, fail-closed)."""
+    """Resolve {typecheck, require_tools} from RISK_POLICY toolchain keys (opt-in, fail-closed).
+
+    Raises ValueError when the toolchain keys do not match the schema so callers
+    fail closed instead of silently probing zero tools.
+    """
     settings: dict[str, Any] = {"typecheck": False, "require_tools": []}
+    if policy is None:
+        return settings
+    errors = policy_schema_errors(policy)
+    if errors:
+        raise ValueError("; ".join(errors))
     if not isinstance(policy, dict):
         return settings
     raw_toolchain = policy.get("toolchain")
@@ -1069,14 +1707,32 @@ def toolchain_violations(tool_checks: list[dict[str, Any]]) -> list[dict[str, An
     return violations
 
 
-def _read_policy_object(target: Path) -> dict[str, Any]:
+def load_policy_strict(target: Path) -> tuple[dict[str, Any], list[str]]:
+    """Read and validate a policy file; return (policy, errors) without silently defaulting."""
     if not target.is_file():
-        return {}
+        return {}, []
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        return {}, [f"invalid JSON in {target.name}: {exc}"]
+    if not isinstance(data, dict):
+        return {}, [f"{target.name} must be a JSON object"]
+    errors = policy_schema_errors(data)
+    return (data if not errors else {}), errors
+
+
+def policy_errors_violations(errors: list[str], label: str) -> list[dict[str, Any]]:
+    """Convert policy schema errors into structured fail-closed violations."""
+    return [
+        {
+            "rule_id": "POLICY_INVALID",
+            "file": label,
+            "line": 0,
+            "detail": f"Invalid policy: {error}",
+            "fix_hint": "Fix RISK_POLICY.json so gates fail closed on a valid policy.",
+        }
+        for error in errors
+    ]
 
 
 def evaluate_repo(
@@ -1085,6 +1741,7 @@ def evaluate_repo(
     typecheck: bool | None = None,
     require_tools: list[str] | None = None,
     policy: dict[str, Any] | None = None,
+    local_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run all static quality checks on repo and return structured report.
 
@@ -1095,20 +1752,28 @@ def evaluate_repo(
     repo = repo.resolve()
     rules = load_boundary_rules(repo, policy_path)
     ast_report = check_ast_and_boundaries(repo, rules)
-    effective_policy = dict(policy) if isinstance(policy, dict) else _read_policy_object(
-        policy_path if policy_path is not None else repo / ".project" / "RISK_POLICY.json"
-    )
-    settings = toolchain_settings(effective_policy)
-    run_typecheck = settings["typecheck"] if typecheck is None else bool(typecheck or settings["typecheck"])
-    required = list(dict.fromkeys([*settings["require_tools"], *(require_tools or [])]))
-    tool_checks = run_toolchain_probe(
-        repo=repo,
-        has_py=bool(ast_report.get("has_py", False)),
-        run_typecheck=run_typecheck,
-        required_tools=required,
-    )
-
-    violations = [*ast_report["violations"], *toolchain_violations(tool_checks)]
+    policy_source = policy_path if policy_path is not None else repo / ".project" / "RISK_POLICY.json"
+    if isinstance(policy, dict):
+        effective_policy = dict(policy)
+        policy_errors = policy_schema_errors(effective_policy)
+        policy_label = ".project/RISK_POLICY.json"
+    else:
+        effective_policy, policy_errors = load_policy_strict(policy_source)
+        policy_label = policy_source.name
+    violations = [*ast_report["violations"], *policy_errors_violations(policy_errors, policy_label)]
+    tool_checks: list[dict[str, Any]] = []
+    if not policy_errors:
+        settings = toolchain_settings(effective_policy)
+        run_typecheck = settings["typecheck"] if typecheck is None else bool(typecheck or settings["typecheck"])
+        required = list(dict.fromkeys([*settings["require_tools"], *(require_tools or [])]))
+        tool_checks = run_toolchain_probe(
+            repo=repo,
+            has_py=bool(ast_report.get("has_py", False)),
+            run_typecheck=run_typecheck,
+            required_tools=required,
+            local_root=local_root,
+        )
+        violations.extend(toolchain_violations(tool_checks))
     passed = not violations
 
     return {

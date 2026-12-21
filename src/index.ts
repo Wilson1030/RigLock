@@ -35,6 +35,7 @@ Commands:
   ci-verify       Remote CI hard gate (risk, assertions, invariants, ratchet, proof)
   ratchet         Monotonic architectural ratchet (init, check)
   invariant       Self-compiling portable invariants (add, verify, check)
+  promote         Promote a failure pattern into a self-verifying invariant or custom diff rule
   check           Run staged 0-token pre-commit check (alias for pre-commit)
   pre-commit      Run staged 0-token pre-commit check
 
@@ -160,7 +161,7 @@ export async function main(argv: string[]): Promise<number> {
     return runRiglockInTerminal([command, ...rest]);
   }
   if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "uninstall", "pre-commit", "check", "task",
-       "render", "confirm", "ci-verify", "ratchet", "invariant", "queue", "skeleton", "benchmark"].includes(command)) {
+       "render", "confirm", "ci-verify", "ratchet", "invariant", "promote", "queue", "skeleton", "benchmark"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
 

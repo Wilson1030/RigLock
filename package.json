@@ -28,7 +28,9 @@
     "riglock/**/*.py",
     "riglock/**/*.tmpl",
     "riglock/**/*.example",
-    "riglock/skeletons/**",
+    "riglock/skeletons/**/*.json",
+    "riglock/skeletons/**/*.toml",
+    "riglock/skeletons/**/*.md",
     "riglock/templates/riglock-ci-verify.yml",
     "LICENSE",
     "README.md"

@@ -306,6 +306,7 @@
     "tests/test_audit_fixes.py:class CargoProbeTests(unittest.TestCase)",
     "tests/test_audit_fixes.py:class CiVerifySnapshotAndPolicyTests(unittest.TestCase)",
     "tests/test_audit_fixes.py:class CommentNoiseSyntaxAwareTests(unittest.TestCase)",
+    "tests/test_audit_fixes.py:class NodeModulesLinkTests(unittest.TestCase)",
     "tests/test_audit_fixes.py:class NpmPackBytecodeTests(unittest.TestCase)",
     "tests/test_audit_fixes.py:class PlatformGuardAndLintTests(unittest.TestCase)",
     "tests/test_audit_fixes.py:class PreCommitIndexSnapshotTests(unittest.TestCase)",
