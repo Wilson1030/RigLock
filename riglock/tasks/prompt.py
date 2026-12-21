@@ -508,24 +508,26 @@ def _load_prompt_contract(state: dict[str, Any], worktree_root: Path) -> dict[st
         if not isinstance(data, dict):
             continue
         if rel.endswith("SNAPSHOT.json"):
-            interfaces = data.get("public_interfaces")
+            raw_interfaces = data.get("public_interfaces")
             skeleton = data.get("skeleton_defaults")
             features = data.get("features")
-            if isinstance(interfaces, dict) or isinstance(skeleton, dict):
+            if isinstance(raw_interfaces, dict) or isinstance(skeleton, dict):
                 return {
                     "source": "snapshot",
-                    "interfaces": interfaces if isinstance(interfaces, dict) else {},
+                    "interfaces": raw_interfaces if isinstance(raw_interfaces, dict) else {},
                     "skeleton": skeleton if isinstance(skeleton, dict) else {},
                     "features": features if isinstance(features, dict) else {},
                 }
             continue
-        feats = data.get("features") if isinstance(data.get("features"), dict) else {}
+        raw_feats = data.get("features")
+        feats: dict[str, Any] = raw_feats if isinstance(raw_feats, dict) else {}
         interfaces: dict[str, list[str]] = {}
         for fid in sorted(feats):
             feat = feats[fid]
             if isinstance(feat, dict) and isinstance(feat.get("public_interfaces"), list):
                 interfaces[str(fid)] = [str(x) for x in feat["public_interfaces"] if str(x).strip()]
-        skeleton = data.get("skeleton_defaults") if isinstance(data.get("skeleton_defaults"), dict) else {}
+        raw_skeleton = data.get("skeleton_defaults")
+        skeleton = raw_skeleton if isinstance(raw_skeleton, dict) else {}
         return {"source": "feature_map", "interfaces": interfaces, "skeleton": skeleton, "features": feats}
     return None
 
@@ -649,7 +651,8 @@ def _render_feature_delta(
 
     lines.extend(["", "### 1-Hop Dependency Signatures"])
     dep_lines: list[str] = []
-    prereqs = feat.get("prerequisites") if isinstance(feat, dict) and isinstance(feat.get("prerequisites"), list) else []
+    raw_prereqs = feat.get("prerequisites") if isinstance(feat, dict) else None
+    prereqs: list[Any] = raw_prereqs if isinstance(raw_prereqs, list) else []
     for dep in prereqs:
         dep_feat = features.get(str(dep)) if isinstance(features, dict) else None
         if isinstance(dep_feat, dict):

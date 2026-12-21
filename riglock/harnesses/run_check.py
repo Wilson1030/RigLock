@@ -189,7 +189,8 @@ def load_verify_ledger(ledger_path: Path) -> dict[str, dict]:
     try:
         data = json.loads(ledger_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("records"), dict):
-            return data["records"]
+            records: dict[str, dict] = data["records"]
+            return records
         if isinstance(data, dict):
             return {k: v for k, v in data.items() if isinstance(v, dict)}
     except (OSError, UnicodeError, json.JSONDecodeError):

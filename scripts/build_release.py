@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import subprocess  # CHANGED
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -34,7 +34,7 @@ ALLOWED_TREE_SUFFIXES: dict[str, set[str]] = {
     "bin": {".js"},
     "scripts": {".py"},
 }
-BUILT_DIST_FILES = ("dist/index.js", "dist/python.js", "dist/theme.js", "dist/wizard.js")  # CHANGED
+BUILT_DIST_FILES = ("dist/index.js", "dist/python.js", "dist/theme.js", "dist/wizard.js")
 EXECUTABLE_REL_PATHS: set[str] = {"install.sh", "bin/riglock.js", "init.py"}
 EXCLUDED_NAMES: set[str] = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
 
@@ -50,7 +50,7 @@ def _is_clean_rel_path(rel: Path) -> bool:
 
 def collect_release_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     """Return sorted relative paths of allowlisted files to include in release archives."""
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=repo_root).decode("utf-8")  # CHANGED
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=repo_root).decode("utf-8")
     selected = {Path(name) for name in BUILT_DIST_FILES}
     for name in filter(None, tracked.split("\0")):
         rel = Path(name)
@@ -119,7 +119,7 @@ def verify_release(artifacts: dict[str, Path]) -> None:
         "/node_modules/",
         "/__pycache__/",
         "/tests/",
-        "/assets/",  # CHANGED
+        "/assets/",
         "/.riglock_secrets/",
         "/.env",
         ".pyc",

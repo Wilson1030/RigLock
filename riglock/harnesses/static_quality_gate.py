@@ -20,13 +20,16 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import io
 import json
 import os
 import posixpath
 import re
 import shutil
 import subprocess
+import textwrap
 import time
+import tokenize
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -87,6 +90,250 @@ TOOL_DEFS: dict[str, dict[str, Any]] = {
     "cargo": {"cmd": ["cargo", "check"], "kind": "rust"},
     "tsc": {"cmd": ["tsc", "--noEmit"], "kind": "ts"},
 }
+
+BOUNDARIES_REL = ".riglock/architecture_boundaries.json"
+COMMENT_NOISE_FIX_HINT = "Delete narration/dead-code comment; keep only non-obvious WHY comments."
+NARRATION_KEYWORDS = (
+    "CHANGED", "FIXED", "UPDATED", "ADDED", "REMOVED", "DELETED",
+    "MODIFIED", "EDITED", "REFACTORED", "RENAMED",
+)
+_NARRATION_WORDS = "|".join(NARRATION_KEYWORDS)
+_PY_NARRATION_RE = re.compile(rf"^#+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
+_JS_NARRATION_RE = re.compile(rf"^//+\s*(?:{_NARRATION_WORDS})\b\s*(?::|-|$)")
+COMMENT_DIRECTIVE_RE = re.compile(
+    r"(?:noqa|type:\s*ignore|pragma|pylint|mypy:|flake8|ruff:|fmt:|eslint|@ts-|ts-ignore|"
+    r"ts-expect-error|ts-nocheck|copyright|spdx-license|license[:=]|coding[:=])",
+    re.IGNORECASE,
+)
+_PY_CODE_SIGIL_RE = re.compile(
+    r"^\s*(?:def|class|import|from|return|raise|yield|if|elif|else|for|while|try|except|"
+    r"finally|with|assert|del|global|nonlocal|async|await|lambda|break|continue|pass|@|"
+    r"[A-Za-z_]\w*[\w.\[\]'\"()]*\s*=(?!=)|[A-Za-z_]\w*[\w.]*\()"
+)
+_JS_CODE_SIGIL_RE = re.compile(
+    r"^\s*(?:const|let|var|function|class|import|export|return|throw|if|else|for|while|"
+    r"switch|case|try|catch|finally|new|await|async|console\.|interface|enum|@|"
+    r"[A-Za-z_$][\w$.[\]]*\s*=(?!=)|[A-Za-z_$][\w$.[\]]*\()"
+)
+DEAD_CODE_MIN_LINES = 3
+
+
+def load_boundary_rules(repo: Path, policy_path: Path | None) -> list[dict[str, Any]]:
+    """Load architecture boundary rules from policy JSON and .riglock/architecture_boundaries.json."""
+    rules: list[dict[str, Any]] = []
+    if policy_path is not None:
+        rules.extend(_rules_from_json_file(policy_path))
+    else:
+        rules.extend(_rules_from_json_file(repo / ".project" / "RISK_POLICY.json"))
+        rules.extend(_rules_from_json_file(repo / BOUNDARIES_REL))
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for rule in rules:
+        key = str(rule.get("rule_id") or json.dumps(rule, sort_keys=True))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(rule)
+    return merged
+
+
+def _rules_from_json_file(target: Path) -> list[dict[str, Any]]:
+    if not target.is_file():
+        return []
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    raw = data.get("architecture_boundaries")
+    if raw is None:
+        raw = data.get("forbidden_imports", [])
+    return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+
+
+def _python_comment_entries(source: str) -> list[tuple[int, str, bool]]:
+    """Return (line, comment_text, is_full_line) for every real Python comment token."""
+    lines = source.splitlines()
+    entries: list[tuple[int, str, bool]] = []
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return entries
+    for tok in tokens:
+        if tok.type != tokenize.COMMENT:
+            continue
+        row, col = tok.start
+        line = lines[row - 1] if 0 < row <= len(lines) else ""
+        entries.append((row, tok.string, line[:col].strip() == ""))
+    return entries
+
+
+def _scan_line_comment(line: str, *, js: bool) -> tuple[int, str] | None:
+    """Locate the first comment marker outside quotes; return (column, comment_text)."""
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(line):
+        ch = line[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            index += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+            index += 1
+            continue
+        if ch == "#" and not js:
+            return index, line[index:]
+        if js and line.startswith("//", index):
+            return index, line[index:]
+        index += 1
+    return None
+
+
+def _is_narration(comment_text: str) -> bool:
+    """True when a comment is an AI process-narration marker such as '# CHANGED: ...'."""
+    text = comment_text.strip()
+    return bool(_PY_NARRATION_RE.match(text) or _JS_NARRATION_RE.match(text))
+
+
+def _decomment_lines(raw_lines: list[str]) -> list[str]:
+    """Strip the common indent and the comment markers from a block of comment lines."""
+    dedented = textwrap.dedent("\n".join(raw_lines)).splitlines()
+    bodies: list[str] = []
+    for line in dedented:
+        stripped = line.lstrip()
+        if stripped.startswith("//"):
+            body = stripped[2:]
+        elif stripped.startswith("#"):
+            body = stripped[1:]
+        else:
+            body = line
+        bodies.append(body[1:] if body.startswith(" ") else body)
+    return bodies
+
+
+def _is_commented_out_python(bodies: list[str], raw_lines: list[str]) -> bool:
+    if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
+        return False
+    if not any(_PY_CODE_SIGIL_RE.match(line) for line in bodies):
+        return False
+    try:
+        tree = ast.parse("\n".join(bodies))
+    except SyntaxError:
+        return False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue
+        return True
+    return False
+
+
+def _is_commented_out_js(bodies: list[str], raw_lines: list[str]) -> bool:
+    if any(COMMENT_DIRECTIVE_RE.search(line) for line in raw_lines):
+        return False
+    if not any(_JS_CODE_SIGIL_RE.match(line) for line in bodies):
+        return False
+    return any(line.rstrip().endswith((";", "{", "}", ")")) or "=>" in line for line in bodies)
+
+
+def _consecutive_runs(line_numbers: list[int]) -> list[list[int]]:
+    runs: list[list[int]] = []
+    current: list[int] = []
+    for lineno in line_numbers:
+        if current and lineno == current[-1] + 1:
+            current.append(lineno)
+        else:
+            if current:
+                runs.append(current)
+            current = [lineno]
+    if current:
+        runs.append(current)
+    return runs
+
+
+def detect_comment_noise(
+    rel_path: str,
+    added_lines: list[tuple[int, str]],
+    *,
+    source: str | None = None,
+) -> list[dict[str, Any]]:
+    """Detect narration comments and commented-out dead code on added/modified lines.
+
+    ``added_lines`` is [(line_number, line_text)] from the diff. When the full
+    ``source`` is supplied for Python files, comments are located with the real
+    tokenizer so strings, directives and docstrings never trigger a false positive.
+    """
+    violations: list[dict[str, Any]] = []
+    added_set = {lineno for lineno, _ in added_lines}
+    is_python = rel_path.endswith(".py")
+    is_js = rel_path.endswith(TS_JS_EXTENSIONS)
+    comment_entries: list[tuple[int, str, bool]] = []
+    source_lines = source.splitlines() if source is not None else []
+    if is_python and source is not None:
+        comment_entries = _python_comment_entries(source)
+    else:
+        for lineno, text in added_lines:
+            found = _scan_line_comment(text, js=is_js)
+            if found is None:
+                continue
+            column, comment_text = found
+            comment_entries.append((lineno, comment_text, text[:column].strip() == ""))
+
+    narration_lines: set[int] = set()
+    for lineno, comment_text, _full_line in comment_entries:
+        if lineno not in added_set or lineno in narration_lines:
+            continue
+        if not _is_narration(comment_text):
+            continue
+        narration_lines.add(lineno)
+        violations.append({
+            "rule_id": "COMMENT_NOISE",
+            "file": rel_path,
+            "line": lineno,
+            "detail": "Process-narration comment on an added line (e.g. '# CHANGED: ...'); it narrates the edit instead of explaining the code.",
+            "fix_hint": COMMENT_NOISE_FIX_HINT,
+        })
+
+    full_line_comments = {lineno: text for lineno, text, full in comment_entries if full}
+    if is_python and not full_line_comments:
+        return violations
+    if not (is_python or is_js):
+        return violations
+    raw_by_line = {lineno: text for lineno, text in added_lines}
+    if is_python and source is not None:
+        raw_by_line = {idx: line for idx, line in enumerate(source_lines, 1) if idx in full_line_comments}
+    for run in _consecutive_runs(sorted(full_line_comments)):
+        added_in_run = [lineno for lineno in run if lineno in added_set]
+        if len(run) < DEAD_CODE_MIN_LINES or len(added_in_run) < DEAD_CODE_MIN_LINES:
+            continue
+        raw_lines = [raw_by_line.get(lineno, full_line_comments[lineno]) for lineno in run]
+        bodies = _decomment_lines(raw_lines)
+        is_dead = (
+            _is_commented_out_python(bodies, raw_lines)
+            if is_python
+            else _is_commented_out_js(bodies, raw_lines)
+        )
+        if not is_dead:
+            continue
+        first = added_in_run[0]
+        violations.append({
+            "rule_id": "COMMENT_NOISE",
+            "file": rel_path,
+            "line": first,
+            "detail": (
+                f"Commented-out dead code block ({len(run)} lines, {run[0]}-{run[-1]}); "
+                "delete it instead of keeping disabled code in comments."
+            ),
+            "fix_hint": COMMENT_NOISE_FIX_HINT,
+        })
+    return violations
 
 
 def _walk_repo_files(
@@ -230,20 +477,6 @@ def _find_cycles(graph: dict[str, list[tuple[str, int]]]) -> list[tuple[list[str
             dfs(start, [start], {start}, [])
 
     return [found[k] for k in sorted(found.keys())]
-
-
-def load_boundary_rules(repo: Path, policy_path: Path | None) -> list[dict[str, Any]]:
-    """Load architecture_boundaries rules from policy JSON or .project/RISK_POLICY.json."""
-    target = policy_path if policy_path is not None else (repo / ".project" / "RISK_POLICY.json")
-    if not target.exists():
-        return []
-    data = json.loads(target.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        return []
-    rules = data.get("architecture_boundaries")
-    if rules is None:
-        rules = data.get("forbidden_imports", [])
-    return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
 
 
 def _is_type_checking_guard(test: ast.expr) -> bool:
@@ -564,8 +797,13 @@ def _check_boundary_rules(
 ) -> None:
     """Append architecture boundary violations for a single import entry."""
     for rule in rules:
-        from_glob = str(rule.get("from_glob", ""))
-        if not from_glob or not _match_glob(rel_posix, from_glob):
+        from_globs: list[str] = []
+        if isinstance(rule.get("from_globs"), list):
+            from_globs.extend(str(g) for g in rule["from_globs"] if g)
+        if rule.get("from_glob"):
+            from_globs.append(str(rule["from_glob"]))
+        matched_glob = next((g for g in from_globs if _match_glob(rel_posix, g)), "")
+        if not matched_glob:
             continue
         forbid_list: list[str] = []
         if "forbid_import" in rule and rule["forbid_import"]:
@@ -581,12 +819,12 @@ def _check_boundary_rules(
                         "line": lineno,
                         "detail": (
                             f"Forbidden import {raw_import!r} in {rel_posix} "
-                            f"(from_glob={from_glob!r}, forbid_import={forbid!r})"
+                            f"(from_glob={matched_glob!r}, forbid_import={forbid!r})"
                         ),
-                        "fix_hint": (
+                        "fix_hint": str(rule.get("fix_hint") or (
                             f"Remove dependency on {forbid!r} from {rel_posix}; "
                             "extract a shared interface or move logic to an allowed layer."
-                        ),
+                        )),
                     }
                 )
 
@@ -697,11 +935,19 @@ def check_ast_and_boundaries(
             }
         )
 
+    deduped: list[dict[str, Any]] = []
+    seen_violations: set[tuple[Any, ...]] = set()
+    for v in violations:
+        key = (v.get("rule_id"), v.get("file"), v.get("line"))
+        if key in seen_violations:
+            continue
+        seen_violations.add(key)
+        deduped.append(v)
     return {
         "files_scanned": len(py_files) + len(ts_js_files),
         "has_py": len(py_files) > 0,
         "cycles": cycle_chains,
-        "violations": violations,
+        "violations": deduped,
     }
 
 
@@ -776,26 +1022,94 @@ def run_toolchain_probe(
     return results
 
 
+def toolchain_settings(policy: dict[str, Any] | None) -> dict[str, Any]:
+    """Resolve {typecheck, require_tools} from RISK_POLICY toolchain keys (opt-in, fail-closed)."""
+    settings: dict[str, Any] = {"typecheck": False, "require_tools": []}
+    if not isinstance(policy, dict):
+        return settings
+    raw_toolchain = policy.get("toolchain")
+    if isinstance(raw_toolchain, bool):
+        settings["typecheck"] = raw_toolchain
+    elif isinstance(raw_toolchain, dict):
+        enabled = raw_toolchain.get("enabled", True)
+        settings["typecheck"] = bool(raw_toolchain.get("typecheck", enabled))
+        if isinstance(raw_toolchain.get("require_tools"), list):
+            settings["require_tools"].extend(str(t) for t in raw_toolchain["require_tools"] if t)
+    if policy.get("typecheck") is True:
+        settings["typecheck"] = True
+    for key in ("required_tools", "require_tools"):
+        if isinstance(policy.get(key), list):
+            settings["require_tools"].extend(str(t) for t in policy[key] if t)
+    settings["require_tools"] = list(dict.fromkeys(settings["require_tools"]))
+    return settings
+
+
+def toolchain_violations(tool_checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert failing toolchain probe results into structured violations."""
+    violations: list[dict[str, Any]] = []
+    for tc in tool_checks:
+        if tc.get("status") != "FAIL":
+            continue
+        tool = str(tc.get("tool", ""))
+        missing_required = tc.get("required") and "not found" in str(tc.get("reason", ""))
+        rule_id = "REQUIRED_TOOL_MISSING" if missing_required else "TOOLCHAIN_PROBE_FAILED"
+        detail = (
+            f"Required toolchain {tool!r} is missing: {tc.get('reason', '')}" if missing_required
+            else f"Toolchain {tool!r} failed: {tc.get('reason', '')}"
+        )
+        violations.append({
+            "rule_id": rule_id,
+            "file": ".",
+            "line": 0,
+            "detail": detail,
+            "fix_hint": (
+                f"Fix the findings reported by {tool!r} (or install/pin it in CI) instead of skipping the check."
+            ),
+        })
+    return violations
+
+
+def _read_policy_object(target: Path) -> dict[str, Any]:
+    if not target.is_file():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def evaluate_repo(
     repo: Path,
     policy_path: Path | None = None,
-    typecheck: bool = False,
+    typecheck: bool | None = None,
     require_tools: list[str] | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run all static quality checks on repo and return structured report."""
+    """Run all static quality checks on repo and return structured report.
+
+    ``typecheck``/``require_tools`` default to None, meaning "use the policy
+    settings"; explicit values are ORed in so a CLI opt-in always wins.
+    """
     t0 = time.monotonic()
     repo = repo.resolve()
     rules = load_boundary_rules(repo, policy_path)
     ast_report = check_ast_and_boundaries(repo, rules)
+    effective_policy = dict(policy) if isinstance(policy, dict) else _read_policy_object(
+        policy_path if policy_path is not None else repo / ".project" / "RISK_POLICY.json"
+    )
+    settings = toolchain_settings(effective_policy)
+    run_typecheck = settings["typecheck"] if typecheck is None else bool(typecheck or settings["typecheck"])
+    required = list(dict.fromkeys([*settings["require_tools"], *(require_tools or [])]))
     tool_checks = run_toolchain_probe(
         repo=repo,
         has_py=bool(ast_report.get("has_py", False)),
-        run_typecheck=typecheck,
-        required_tools=list(require_tools or []),
+        run_typecheck=run_typecheck,
+        required_tools=required,
     )
 
-    tools_failed = any(tc["status"] == "FAIL" for tc in tool_checks)
-    passed = (len(ast_report["violations"]) == 0) and not tools_failed
+    violations = [*ast_report["violations"], *toolchain_violations(tool_checks)]
+    passed = not violations
 
     return {
         "status": "PASS" if passed else "FAIL",
@@ -803,7 +1117,7 @@ def evaluate_repo(
         "repo": str(repo),
         "files_scanned": ast_report["files_scanned"],
         "cycles": ast_report["cycles"],
-        "violations": ast_report["violations"],
+        "violations": violations,
         "tool_checks": tool_checks,
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
     }

@@ -349,9 +349,9 @@ def compute_metrics(repo: str | Path) -> dict[str, Any]:
                 public_api.append(f"{rel}:{sig}")
         elif fpath.suffix.lower() in TS_JS_EXTS:
             for m in _TS_IMPORT_RE.finditer(source):
-                target = _resolve_ts_import(rel, m.group(1), path_set)
-                if target and target != rel:
-                    graph[rel].add(target)
+                ts_target = _resolve_ts_import(rel, m.group(1), path_set)
+                if ts_target and ts_target != rel:
+                    graph[rel].add(ts_target)
             for sig in _extract_ts_exports(source):
                 public_api.append(f"{rel}:{sig}")
             cc = _ts_max_cyclomatic(source)

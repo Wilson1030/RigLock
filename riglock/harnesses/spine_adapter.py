@@ -201,7 +201,7 @@ class BiteLockSpine(GateSpine):
             required_cap = translated[0][0]
             if required_cap not in self.probe_capabilities():
                 error, exit_code = f"Unsupported BiteLock executable: {required_cap} is unavailable", 2
-        if error:
+        if error or translated is None:
             return {
                 "backend": None,
                 "spine_backend": None,
@@ -238,6 +238,8 @@ class BiteLockSpine(GateSpine):
 
 def _native_command(subcmd: str, args: list[str], cwd: Path) -> tuple[list[str], Path] | None:
     # BiteLock's gate checks a staged/working diff. PED's task gate also runs verification and seals evidence.
+    native_args: list[str]
+    allowed_flags: tuple[str, ...]
     if subcmd == "pre-commit-check":
         native_args = ["gate", "--staged"]
         allowed_flags = ("--repo", "--format")

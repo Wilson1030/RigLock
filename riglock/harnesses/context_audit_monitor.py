@@ -52,26 +52,30 @@ def _inventory(root: Path) -> tuple[list[int], int]:
     return docs, loc
 
 
-def _number(value):
-    return value if type(value) in (float, int) and 0 <= value <= 1e15 else None
+def _number(value: object) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if 0 <= value <= 1e15 else None
 
 
-def _latency(row: dict):
+def _latency(row: dict[str, object]) -> float | None:
     stage = row.get("stage_ms")
     if isinstance(stage, dict):
         stages = [_number(value) for value in stage.values()]
-        return sum(stages) if stages and None not in stages else None
+        if not stages or any(value is None for value in stages):
+            return None
+        return float(sum(value for value in stages if value is not None))
     if (value := _number(stage)) is not None:
-        return value
+        return float(value)
     duration = _number(row.get("duration_s"))
-    return duration * 1000 if duration else None
+    return float(duration) * 1000 if duration else None
 
 
-def _tokens(row: dict):
+def _tokens(row: dict[str, object]) -> int | float | None:
     values = [_number(row.get(key)) for key in ("tokens_in", "tokens_out")]
     if all(value is None for value in values):
         return None
-    return sum(value or 0 for value in values)
+    return sum(value for value in values if value is not None)
 
 
 def _recent_metrics(path: Path) -> dict[str, float]:
@@ -93,18 +97,29 @@ def _recent_metrics(path: Path) -> dict[str, float]:
     return {name: statistics.mean(values) for name, values in samples.items() if len(values) >= 4}
 
 
-def _add(recommendations: list, metric: str, observed: float, limit: float, skill: str, mode: str | None = None):
+def _add(recommendations: list[dict[str, object]], metric: str, observed: float, limit: float,
+         skill: str, mode: str | None = None) -> None:
     if observed > limit:
-        entry = {"metric": metric, "observed": round(observed, 3), "threshold": limit, "skill": skill}
+        entry: dict[str, object] = {"metric": metric, "observed": round(observed, 3),
+                                    "threshold": limit, "skill": skill}
         if mode:
             entry["mode"] = mode
         recommendations.append(entry)
 
 
 def add_audit_arguments(parser: argparse.ArgumentParser) -> None:
-    from riglock.cli import add_audit_arguments as _add_audit_arguments
-
-    _add_audit_arguments(parser)
+    """Attach shared context-budget audit flags to an argparse parser."""
+    parser.add_argument("--repo", type=Path, default=Path("."), help="Target Git repository")
+    parser.add_argument("--json", action="store_true", help="Emit compact JSON when a threshold is crossed")
+    parser.add_argument("--baseline", type=Path, help="Local source LOC baseline JSON")
+    parser.add_argument("--write-baseline", type=Path, help="Save current source LOC as a baseline")
+    parser.add_argument("--telemetry", type=Path, help="Explicitly opt in to reading a local merge JSONL file")
+    parser.add_argument("--max-doc-bytes", type=int, default=45_000)
+    parser.add_argument("--max-single-doc-bytes", type=int, default=16_000)
+    parser.add_argument("--max-loc-growth", type=float, default=0.25, help="Allowed fractional LOC growth")
+    parser.add_argument("--max-strike-rate", type=float, default=0.35)
+    parser.add_argument("--max-latency-ms", type=float, default=60_000)
+    parser.add_argument("--max-tokens", type=int, default=50_000)
 
 
 def run_audit(args: argparse.Namespace) -> int:

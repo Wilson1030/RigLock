@@ -93,7 +93,8 @@ def load_executor(spec: str) -> Executor:
     func = getattr(module, func_name or "execute", None)
     if not callable(func):
         raise ValueError(f"Executor callable not found in {path}: {func_name or 'execute'}")
-    return func  # type: ignore[return-value]
+    executor: Callable[[dict[str, Any]], dict[str, Any]] = func
+    return executor
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -318,6 +319,7 @@ class QueueRunner:
         return dict(result)
 
     def _gate(self, fid: str, owned: Sequence[str], result: Mapping[str, Any]) -> dict[str, Any]:
+        checks: list[dict[str, Any]]
         if not result.get("ok"):
             tail = str(result.get("error") or result.get("failure_location") or "worker failed")[-3000:]
             checks = [{"name": f"worker:{fid}", "cmd": "", "exit_code": 1, "tail": tail}]

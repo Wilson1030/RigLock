@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-PROBE_ENV_NAMES = {  # CHANGED
+PROBE_ENV_NAMES = {
     "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME",
     "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
     "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE",
@@ -53,7 +53,7 @@ PROVIDER_BY_KEY: dict[str, str] = {
 
 def _sanitized_probe_env() -> dict[str, str]:
     """Forward only the environment needed for executable discovery and output."""
-    return {key: value for key in PROBE_ENV_NAMES if (value := os.environ.get(key)) is not None}  # CHANGED
+    return {key: value for key in PROBE_ENV_NAMES if (value := os.environ.get(key)) is not None}
 
 
 def _safe_version(executable: str, args: tuple[str, ...] = ("--version",)) -> str | None:
@@ -188,7 +188,7 @@ def detect_api_keys(env: Mapping[str, str] | None = None) -> dict[str, bool]:
     stores, or returns actual secret values.
     """
     source = os.environ if env is None else env
-    present_names = set(iter(source))  # CHANGED
+    present_names = set(iter(source))
     return {key: key in present_names for key in API_KEY_ENV_VARS}
 
 
@@ -230,11 +230,11 @@ def detect_environment(
     """Return a structured, secret-free JSON snapshot of the local environment."""
     target_cwd = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
     with _path_scan_cache():
-        bitelock_path = _find_cli("bitelock")  # CHANGED: Locate without running wrappers that can download a binary.
+        bitelock_path = _find_cli("bitelock")  # Locate without running wrappers that can download a binary.
         tools = {
             "git": _probe_tool("git"),
             "node": _probe_tool("node"),
-            "bitelock": {"available": bool(bitelock_path), "path": bitelock_path, "version": None},  # CHANGED
+            "bitelock": {"available": bool(bitelock_path), "path": bitelock_path, "version": None},
         }
         clis = detect_clis()
     api_keys = detect_api_keys(env=env)

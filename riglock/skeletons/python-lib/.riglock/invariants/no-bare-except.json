@@ -1,0 +1,12 @@
+{
+  "schema": "riglock-invariant-v1",
+  "id": "no-bare-except",
+  "description": "Library code must catch specific exception types instead of swallowing everything.",
+  "rule_type": "forbidden_regex",
+  "pattern": "^\\s*except\\s*:",
+  "path_globs": [
+    "src/**/*.py"
+  ],
+  "red_example": "try:\n    pass\nexcept:\n    pass\n",
+  "green_example": "try:\n    pass\nexcept ValueError:\n    pass\n"
+}

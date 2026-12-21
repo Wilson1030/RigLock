@@ -149,7 +149,9 @@ def _parse_git_diff_lines(repo: Path, base: str | None) -> dict[str, set[int]]:
             path = raw_line[4:].removesuffix("\t")
             if path.startswith('"') and path.endswith('"'):
                 escaped_path = path[1:-1].encode("utf-8")
-                path = escape_decode(escaped_path)[0].decode("utf-8", errors="replace")
+                decoded, _ = escape_decode(escaped_path)
+                raw_path = decoded if isinstance(decoded, bytes) else decoded.encode("utf-8")
+                path = raw_path.decode("utf-8", errors="replace")
             current_file = path[2:]
             changed.setdefault(current_file, set())
         elif raw_line.startswith("+++ /dev/null"):
@@ -259,6 +261,8 @@ def collect_mutants_in_file(
     boolconst_spans: list[tuple[int, int, int, int]] = []
 
     for node in ast.walk(tree):
+        if not isinstance(node, (ast.expr, ast.stmt)):
+            continue
         end_lineno = getattr(node, "end_lineno", None)
         end_col = getattr(node, "end_col_offset", None)
         if end_lineno is None or end_col is None:

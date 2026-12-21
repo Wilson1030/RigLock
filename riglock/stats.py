@@ -96,7 +96,8 @@ def _merge_record_dicts(base: dict[str, Any], incoming: dict[str, Any]) -> dict[
 
 
 def _record_ids(row: dict[str, Any]) -> tuple[str, str, str]:
-    spawn_b = row.get("spawn_binding") if isinstance(row.get("spawn_binding"), dict) else {}
+    raw_spawn = row.get("spawn_binding")
+    spawn_b: dict[str, Any] = raw_spawn if isinstance(raw_spawn, dict) else {}
     spawn_id = str(row.get("spawn_id") or spawn_b.get("spawn_id") or "").strip()
     task_id = str(row.get("task_id") or "").strip()
     head_sha = str(row.get("head_sha") or row.get("commit_sha") or "").strip()
@@ -145,7 +146,7 @@ def _collect_guardrails(
 
         for subdir, files in sorted(dir_groups.items()):
             combined: dict[str, Any] = {}
-            dt: datetime | None = None
+            group_dt: datetime | None = None
             for fpath in files:
                 try:
                     data = json.loads(fpath.read_text(encoding="utf-8", errors="replace"))
@@ -153,12 +154,12 @@ def _collect_guardrails(
                     continue
                 if isinstance(data, dict):
                     combined = _merge_record_dicts(combined, data)
-                    if dt is None:
-                        dt = _archive_timestamp(fpath, data)
+                    if group_dt is None:
+                        group_dt = _archive_timestamp(fpath, data)
             if combined:
                 if "gate_retries" not in combined and type(combined.get("gate_attempts")) is int and combined["gate_attempts"] > 0:
                     combined["gate_retries"] = max(0, combined["gate_attempts"] - 1)
-                raw_records.append((combined, dt, "archive"))
+                raw_records.append((combined, group_dt, "archive"))
 
         for fpath in standalone_files:
             try:
@@ -343,9 +344,10 @@ def _collect_tokens(log_dirs: list[Path] | None, cutoff: datetime | None) -> dic
         m_in = vals.get("uncached_input_tokens")
         m_out = vals.get("output_tokens")
         m_cache = vals.get("cache_read_tokens")
-        if all(isinstance(v, int) for v in (m_in, m_out, m_cache)):
-            m_total: int | None = int(m_in) + int(m_out) + int(m_cache)
-            grand_total += m_total
+        if isinstance(m_in, int) and isinstance(m_out, int) and isinstance(m_cache, int):
+            known_total = m_in + m_out + m_cache
+            m_total: int | None = known_total
+            grand_total += known_total
         else:
             m_total = None
             all_models_known = False
@@ -380,9 +382,10 @@ def _collect_tokens(log_dirs: list[Path] | None, cutoff: datetime | None) -> dic
 def _collect_context_diet(repo: Path, max_doc_bytes: int) -> dict[str, Any]:
     try:
         docs, loc = _inventory(repo)
-        doc_bytes: int | None = sum(docs)
+        measured_bytes = sum(docs)
+        pct: float | None = round((measured_bytes / max_doc_bytes) * 100, 1) if max_doc_bytes > 0 else None
+        doc_bytes: int | None = measured_bytes
         source_loc: int | None = loc
-        pct: float | None = round((doc_bytes / max_doc_bytes) * 100, 1) if max_doc_bytes > 0 else None
     except (OSError, subprocess.SubprocessError):
         doc_bytes, source_loc, pct = None, None, None
     return {

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
 
 def select_role(role: str, manifest: Path) -> dict:
@@ -35,12 +36,13 @@ def _read_orca(command: str, run: str, *options: str) -> dict:
     envelope = json.loads(proc.stdout)
     if not isinstance(envelope, dict) or envelope.get("ok") is not True or not isinstance(envelope.get("result"), dict):
         raise ValueError(f"Unconfirmed {command} result.")
-    return envelope["result"]
+    result: dict[str, Any] = envelope["result"]
+    return result
 
 
 def _history(run: str, pending: set[str]) -> dict:
     """An existing dispatch always requires inspection, even with a recycled terminal."""
-    found = {}
+    found: dict[str, Any] = {}
     cursors = set()
     cursor = None
     seen = set()
@@ -99,7 +101,7 @@ def preflight(run: str, task: str = "") -> dict:
             "inspect": prior}
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, help="RigLock manifest.json for role selection.")
     parser.add_argument("--role", help="Manifest role, e.g. BUILD, CORE, VERIFY, RESEARCH_EXTERNAL.")

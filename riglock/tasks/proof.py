@@ -773,6 +773,36 @@ def _load_repo_providers(repo: Path) -> list[str]:
     return []
 
 
+def _static_quality_section(
+    root: Path, policy: Mapping[str, Any], *, typecheck: bool = False, require_tools: Sequence[str] = (),
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Run the static quality gate (cycles, architecture boundaries, toolchain) for ci-verify."""
+    from riglock.harnesses import static_quality_gate
+
+    settings = static_quality_gate.toolchain_settings(dict(policy))
+    run_typecheck = bool(typecheck or settings["typecheck"])
+    required = list(dict.fromkeys([*settings["require_tools"], *require_tools]))
+    report = static_quality_gate.evaluate_repo(
+        root, typecheck=run_typecheck, require_tools=required, policy=dict(policy),
+    )
+    violations: list[dict[str, str]] = []
+    for v in report.get("violations", []):
+        violations.append({
+            "code": str(v.get("rule_id", "STATIC_QUALITY_FAIL")),
+            "file": str(v.get("file", ".")),
+            "detail": str(v.get("detail", "Static quality gate violation.")),
+        })
+    summary = {
+        "status": report.get("status", "FAIL"),
+        "files_scanned": report.get("files_scanned", 0),
+        "violations": len(violations),
+        "tool_checks": [
+            {k: tc.get(k) for k in ("tool", "status", "required")} for tc in report.get("tool_checks", [])
+        ],
+    }
+    return violations, summary
+
+
 def ci_verify(
     repo: str | Path,
     base_sha: str,
@@ -780,6 +810,8 @@ def ci_verify(
     *,
     proof_path: str | Path | None = None,
     providers: Sequence[str] | None = None,
+    typecheck: bool = False,
+    require_tools: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof."""
     root = Path(repo).expanduser().resolve()
@@ -833,6 +865,11 @@ def ci_verify(
                 "file": str(v.get("location", "")),
                 "detail": str(v.get("detail", "Ratchet regression.")),
             })
+
+    sq_violations, sq_summary = _static_quality_section(
+        root, policy, typecheck=typecheck, require_tools=require_tools,
+    )
+    violations.extend(sq_violations)
 
     proof_checked = False
     proof_valid = False
@@ -961,6 +998,7 @@ def ci_verify(
         "assertion_issues": assert_res["issues"],
         "invariants": {"status": inv_res["status"], "present": inv_res["present"], "checked": inv_res["checked"]},
         "ratchet": {"status": rat_res["status"], "present": rat_res["present"]},
+        "static_quality": sq_summary,
         "proof_required": proof_checked,
         "proof_valid": proof_valid if proof_checked else True,
         "proof_classification": proof_classification,

@@ -8,3 +8,7 @@ dist-release/
 telemetry.jsonl
 .DS_Store
 Thumbs.db
+
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/

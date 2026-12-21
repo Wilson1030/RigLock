@@ -11,11 +11,11 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager  # CHANGED
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from riglock import PED_VERSION, __version__  # // CHANGED
+from riglock import PED_VERSION, __version__  #
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -124,7 +124,7 @@ def build_template_variables(
         "SOLVER_MODE": str(solved.get("mode", "gate-only")),
         "COST_PROFILE": str(solved.get("cost_profile", "balanced")),
         "MODEL_TIERS_JSON": json.dumps(solved.get("tiers", {}), indent=2, ensure_ascii=False),
-        "PED_VERSION": PED_VERSION,  # // CHANGED
+        "PED_VERSION": PED_VERSION,  #
         "PACKAGE_VERSION": __version__,
     }
 
@@ -142,7 +142,7 @@ def build_manifest_payload(
     """Build a valid JSON-serializable manifest dictionary."""
     return {
         "version": __version__,
-        "ped_version": PED_VERSION,  # // CHANGED
+        "ped_version": PED_VERSION,  #
         "schema": "riglock-manifest-v1",
         "host": host,
         "bot_name": bot_name,
@@ -173,7 +173,7 @@ def contained_owned_path(raw: str | Path, root_res: Path) -> Path | None:
     return resolved
 
 
-def load_owned_install_state(state_path: Path, root: Path) -> dict[str, Any]:  # CHANGED
+def load_owned_install_state(state_path: Path, root: Path) -> dict[str, Any]:
     if not state_path.is_file():
         return {}
     try:
@@ -287,7 +287,7 @@ def install_host_adapter(
             dest = skills_dest_dir / skill_dir.name / "SKILL.md"
             _write_managed(dest, render_template(tmpl.read_text(encoding="utf-8"), variables))
 
-    user_manifest = manifest_path.exists() and str(manifest_path.resolve()) not in prev_owned  # CHANGED
+    user_manifest = manifest_path.exists() and str(manifest_path.resolve()) not in prev_owned
     if manifest_path.exists() and (preserve_manifest or (user_manifest and not force)):
         preserved_files.append(str(manifest_path))
     else:
@@ -536,7 +536,7 @@ def ensure_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     meta_path = _exclude_meta_path(exclude_path)
     meta = _load_exclude_meta(meta_path)
 
-    existing = exclude_path.read_bytes() if exclude_path.is_file() else b""  # CHANGED
+    existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
     encoded_entry = entry.encode("utf-8")
     lines = [ln.strip() for ln in existing.splitlines()]
     if encoded_entry in lines:
@@ -578,7 +578,7 @@ def remove_git_info_exclude(repo_root: Path | str, entry: str = EVIDENCE_EXCLUDE
     if not owned:
         return {"exclude_path": str(exclude_path), "action": "preserved_preexisting", "owned": False}
 
-    encoded_entry = entry.encode("utf-8")  # CHANGED
+    encoded_entry = entry.encode("utf-8")
     lines = exclude_path.read_bytes().splitlines(keepends=True)
     kept = [ln for ln in lines if ln.strip() != encoded_entry]
     if len(kept) == len(lines):
@@ -603,11 +603,11 @@ def file_lock(lock_path: Path) -> Iterator[None]:
         else:
             import fcntl
 
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
         yield
 
 
-@contextmanager  # CHANGED
+@contextmanager
 def _locked_git_owners(root: Path) -> Iterator[Path]:
     common_dir = subprocess.check_output(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, encoding="utf-8"

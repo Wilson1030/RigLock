@@ -79,7 +79,8 @@ def _confirmation_view(
     rendered_docs: Mapping[str, Any],
     proof_envelopes: list[dict[str, Any]],
 ) -> dict[str, list[str]]:
-    features = contract.get("features") if isinstance(contract.get("features"), Mapping) else {}
+    raw_features = contract.get("features")
+    features: Mapping[str, Any] = raw_features if isinstance(raw_features, Mapping) else {}
     proven_behaviors: list[str] = []
     automatic_defaults: list[str] = []
     questions_closed: list[str] = []

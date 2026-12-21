@@ -13,7 +13,7 @@ import argparse
 import json
 from datetime import datetime, timezone  # Compare parsed UTC timestamps.
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 def default_log_dirs() -> list[Path]:
@@ -77,7 +77,7 @@ def _usage_completeness(usage: dict) -> dict[str, bool]:
 
 
 # Stream explicit session records without loading entire transcripts.
-def _session_records(path: Path):
+def _session_records(path: Path) -> Iterator[dict[str, Any] | None]:
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if not line.strip():
@@ -127,7 +127,7 @@ def _attribute_model(target: dict, model: Any, usage: dict, inclusive: bool = Fa
 def _provider_record(provider: str, usage: dict, model: Any, inclusive: bool, turns: Any) -> dict:
     values = _model_tokens(usage)
     mapping = {"tokens_in": "uncached_input_tokens", "tokens_out": "output_tokens", "cache_read_tokens": "cache_read_tokens"}
-    result = {key: values[name] or 0 for key, name in mapping.items()}
+    result: dict[str, Any] = {key: values[name] or 0 for key, name in mapping.items()}
     result.update(turns=turns if type(turns) is int and turns >= 0 else 0,
                   providers={provider}, estimated_cost=None, counted=any(value is not None for value in values.values()),
                   completeness={key: values[name] is not None for key, name in mapping.items()}, per_model={})
@@ -358,8 +358,9 @@ def _parse_session_file(path: Path, since: str | None = None) -> dict[str, Any]:
                 continue
 
         # 2. Pi (or generic assistant message) usage objects
-        msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
-        usage = msg.get("usage") if isinstance(msg, dict) else None
+        raw_msg = obj.get("message")
+        msg: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else obj
+        usage = msg.get("usage")
         if isinstance(usage, dict) and any(
             k in usage for k in ("input", "output", "cacheRead", "input_tokens", "output_tokens")
         ):

@@ -101,6 +101,18 @@ By default, RigLock leaves `.git/hooks/` untouched (`--no-hook` / `Manual / CI o
 
 The orchestration policy sends either repair through the gates again. Passing low-risk changes qualify for Oracle-Direct merge on deterministic evidence. High-risk changes need a cold-start verifier and coordinator-signed evidence at the external HMAC boundary before merging to `main`.
 
+### Deterministic Ceiling Gates (comment noise, toolchain, boundaries)
+
+All three gates are diff-scoped in `git_gate` (`gate` + `pre-commit-check`) and repo-wide in `riglock ci-verify`, with 0 LLM tokens:
+
+- **`COMMENT_NOISE`:** blocks AI process-narration comments (`# CHANGED:`, `// FIXED:`, ...) and commented-out dead-code blocks on added/modified lines. Docstrings, `# noqa`, `# type: ignore`, `# pragma:`, license headers and genuine WHY comments are never flagged. Fix hint: `Delete narration/dead-code comment; keep only non-obvious WHY comments.`
+- **`run_toolchain_probe`:** auto-detects `ruff`/`mypy`/`pyright`/`tsc`/`cargo` only when a policy opts in (`"toolchain": {"typecheck": true}`); absent optional tools report explicit `SKIP` (never a fake `PASS`), while a failing tool or any `--require-tool <name>` / `require_tools` entry fails closed. `git_gate gate --typecheck --require-tool mypy` and `riglock ci-verify --typecheck --require-tool mypy` wire the same probe into production gates.
+- **`architecture_boundaries`:** loaded from `.project/RISK_POLICY.json` and `.riglock/architecture_boundaries.json` (the git gate reads the boundary file from the pinned `main` commit so a worktree edit cannot bypass it). Rules support `from_glob`/`from_globs` + `forbid_import`/`forbid_imports` for Python and TS/JS imports.
+
+### Strike -> Rule Promotion
+
+`riglock promote` turns a recorded failure pattern into a ready-to-verify rule without manual boilerplate. `--target invariant` writes a self-verifying `.riglock/invariants/<id>.json` (red example must trigger, green example must pass before the file is accepted); `--target custom-diff-rule` appends a validated `custom_diff_rules` entry to `.project/RISK_POLICY.json` (`riglock/harnesses/git_gate.py promote` remains the harness-level entrypoint). RigLock dogfoods this layout in its own `.riglock/invariants/`, `.riglock/architecture_boundaries.json` (harness/core/CLI layers) and `.riglock/baseline.json` ratchet.
+
 ### Opt-In Telemetry
 
 Local merge telemetry (`telemetry.jsonl`) is strictly disabled by default. It is recorded only when `RIGLOCK_TELEMETRY=1` or `--telemetry` is explicitly passed, and never leaves the local machine.

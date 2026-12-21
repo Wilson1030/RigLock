@@ -19,70 +19,13 @@ from riglock.adapters import SUPPORTED_HOSTS
 COST_PROFILES = ("lean", "balanced", "full")
 PRESETS = ("auto", "dual", "single", "gate-only")
 THEMES = ("blue", "purple")
-DEFAULT_TTL_HOURS = 24.0
-
-
-def _ttl_hours(value: str) -> float:
-    hours = float(value)
-    if not math.isfinite(hours) or hours < 0:
-        raise argparse.ArgumentTypeError("Expected a nonnegative finite number.")
-    return hours
-
-
-def add_catalog_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--offline", action="store_true", help="Use local files only, without invoking provider discovery")
-    parser.add_argument("--catalog", help="Local provider model catalog (JSON)")
-    parser.add_argument("--catalog-url", help="Optional public catalog URL")
-    parser.add_argument("--no-cache", action="store_true", help="Fetch fresh listings without using or writing cache")
-    parser.add_argument("--ttl-hours", type=_ttl_hours, default=DEFAULT_TTL_HOURS, help="Cache lifetime in hours (default: 24)")
-
-
-def add_audit_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--repo", type=Path, default=Path("."), help="Target Git repository")
-    parser.add_argument("--json", action="store_true", help="Emit compact JSON when a threshold is crossed")
-    parser.add_argument("--baseline", type=Path, help="Local source LOC baseline JSON")
-    parser.add_argument("--write-baseline", type=Path, help="Save current source LOC as a baseline")
-    parser.add_argument("--telemetry", type=Path, help="Explicitly opt in to reading a local merge JSONL file")
-    parser.add_argument("--max-doc-bytes", type=int, default=45_000)
-    parser.add_argument("--max-single-doc-bytes", type=int, default=16_000)
-    parser.add_argument("--max-loc-growth", type=float, default=0.25, help="Allowed fractional LOC growth")
-    parser.add_argument("--max-strike-rate", type=float, default=0.35)
-    parser.add_argument("--max-latency-ms", type=float, default=60_000)
-    parser.add_argument("--max-tokens", type=int, default=50_000)
-
-
-def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
-    """Attach shared wizard CLI flags to an argparse parser."""
-    parser.add_argument("--theme", choices=THEMES, default="blue", help="UI accent theme (default: blue)")
-    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
-    parser.add_argument("--yes", "-y", action="store_true", help="Accept defaults non-interactively")
-    parser.add_argument("--preset", choices=PRESETS, default="auto", help="Provider preset for non-interactive runs")
-    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
-    parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
-    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
-    parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
-    parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
-    parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
-    hook_group = parser.add_mutually_exclusive_group()
-    hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=None,
-                            help="Install opt-in pre-commit Git hook (chains existing hooks)")
-    hook_group.add_argument("--no-hook", dest="install_hook", action="store_false",
-                            help="Skip Git hook installation (default; use 'riglock check' manually or in CI)")
-    parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
-    add_catalog_arguments(parser)
-
-
-def _configure_utf8_stdio() -> None:
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from riglock.harnesses.context_audit_monitor import add_audit_arguments
+    from riglock.models import add_catalog_arguments
+    from riglock.wizard import add_wizard_arguments
+
     parser = argparse.ArgumentParser(prog="riglock", description="RigLock headless JSON CLI")
     parser.add_argument("--version", action="version", version=f"riglock {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -95,20 +38,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_solve.add_argument("--providers", nargs="*", default=[], help="Confirmed provider names")
     p_solve.add_argument("--cost-profile", choices=COST_PROFILES, default="balanced")
     p_solve.add_argument("--disable-external-research", action="store_true")
-    p_solve.add_argument("--target-dir", help=argparse.SUPPRESS)  # CHANGED
-    p_solve.add_argument("--host", choices=SUPPORTED_HOSTS, help=argparse.SUPPRESS)  # CHANGED
+    p_solve.add_argument("--target-dir", help=argparse.SUPPRESS)
+    p_solve.add_argument("--host", choices=SUPPORTED_HOSTS, help=argparse.SUPPRESS)
 
     p_doctor = sub.add_parser("doctor", help="Verify Git, Python, hooks, manifest, HMAC key, and spine")
     p_doctor.add_argument("--repo", default=None, help="Target git repository root")
     p_doctor.add_argument("--manifest", default=None, help="Path to manifest.json")
     p_doctor.add_argument("--hmac-key-file", default=None, help="Path to coordinator HMAC key")
-    p_doctor.add_argument("--yes", "-y", action="store_true", help="Report updates without prompting")  # CHANGED
-    p_doctor.add_argument("--dry-run", action="store_true", help="Report updates without prompting")  # CHANGED
-    p_doctor.add_argument("--skip-model-check", action="store_true", help=argparse.SUPPRESS)  # CHANGED
+    p_doctor.add_argument("--yes", "-y", action="store_true", help="Report updates without prompting")
+    p_doctor.add_argument("--dry-run", action="store_true", help="Report updates without prompting")
+    p_doctor.add_argument("--skip-model-check", action="store_true", help=argparse.SUPPRESS)
     p_doctor.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
-    add_catalog_arguments(p_doctor)  # CHANGED
+    add_catalog_arguments(p_doctor)
 
-    model_actions = sub.add_parser("models", help="Check for or approve tier model updates").add_subparsers(  # CHANGED
+    model_actions = sub.add_parser("models", help="Check for or approve tier model updates").add_subparsers(
         dest="model_action", required=True)
     for action in ("check", "update"):
         model_parser = model_actions.add_parser(action)
@@ -139,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_uninstall.add_argument("--target", "--target-dir", dest="target", default=None, help="Target host/project root")
     p_uninstall.add_argument("--dept-dir", default=None)
 
-    p_audit = sub.add_parser("audit-check", help="Check Context Budgets and Local Telemetry")  # CHANGED
+    p_audit = sub.add_parser("audit-check", help="Check Context Budgets and Local Telemetry")
     add_audit_arguments(p_audit)
 
     from riglock.stats import add_stats_arguments
@@ -163,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pre = sub.add_parser("pre-commit", aliases=["check"], help="Run staged pre-commit check via GateSpine (BiteLock or Python)")
     p_pre.add_argument("--repo", default=".", help="Target git repository root")
-    p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto",  # CHANGED
+    p_pre.add_argument("--spine", choices=("auto", "python", "bitelock"), default="auto",
                        help="Auto enforces the Python staged guard and accepts compatible BiteLock results")
     p_pre.add_argument("--format", choices=("text", "json"), default="text")
 
@@ -189,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--user-language", default="English")
     p_apply.add_argument("--solved-json", default=None, help="Optional pre-solved JSON string")
     p_apply.add_argument("--dry-run", action="store_true")
-    p_apply.add_argument("--preserve-manifest", action="store_true", help=argparse.SUPPRESS)  # CHANGED
+    p_apply.add_argument("--preserve-manifest", action="store_true", help=argparse.SUPPRESS)
     p_apply.add_argument("--force", action="store_true")
     apply_hook_group = p_apply.add_mutually_exclusive_group()
     apply_hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=False)
@@ -272,6 +215,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_civerify.add_argument("--head", required=True, help="Head commit SHA or ref")
     p_civerify.add_argument("--proof", default="", help="Path to riglock-proof-v1 JSON envelope")
     p_civerify.add_argument("--repo", default=".", help="Target Git repository")
+    p_civerify.add_argument("--typecheck", action="store_true",
+                            help="Run the auto-detected lint/typecheck toolchain probe")
+    p_civerify.add_argument("--require-tool", action="append", default=[],
+                            help="Require named tool to be installed and pass (fail closed if missing)")
     p_civerify.add_argument("--json", action="store_true", help="Emit compact JSON report")
 
     p_ratchet = sub.add_parser("ratchet", help="Monotonic architectural ratchet (.riglock/baseline.json)")
@@ -339,6 +286,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_skel_init.add_argument("--skeleton", default="python-lib", choices=["python-lib"])
     p_skel_init.add_argument("--force", action="store_true", help="Overwrite conflicting skeleton files")
     p_skel_init.add_argument("--json", action="store_true", help="Emit JSON result")
+
+    p_promote = sub.add_parser("promote", help="Promote a failure pattern into a ready-to-verify invariant or diff rule")
+    p_promote.add_argument("--repo", default=".", help="Target Git repository")
+    p_promote.add_argument("--id", required=True, help="Unique rule/invariant id")
+    p_promote.add_argument("--pattern", required=True, help="Forbidden regex, import module, or call name")
+    p_promote.add_argument("--rule-kind", choices=["regex", "import", "call"], default="regex")
+    p_promote.add_argument("--target", choices=["invariant", "custom-diff-rule"], default="invariant")
+    p_promote.add_argument("--path-glob", action="append", default=[],
+                           help="Path glob the rule applies to (repeatable)")
+    p_promote.add_argument("--description", default="")
+    p_promote.add_argument("--reason", default="")
+    p_promote.add_argument("--fix-hint", default="")
+    p_promote.add_argument("--red-example", default="")
+    p_promote.add_argument("--green-example", default="")
+    p_promote.add_argument("--policy", default="", help="Override RISK_POLICY.json path for custom-diff-rule")
+    p_promote.add_argument("--json", action="store_true")
 
     p_bench = sub.add_parser("benchmark", help="Step 11 reproducible multi-feature closed-loop benchmark")
     p_bench.add_argument("--json", action="store_true", help="Emit JSON result")
@@ -448,7 +411,9 @@ def _run_task_command(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    _configure_utf8_stdio()
+    from riglock.stdio import configure_utf8_stdio
+
+    configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -459,13 +424,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         from riglock.tasks.proof import ci_verify
 
         try:
-            out = ci_verify(args.repo, args.base, args.head, proof_path=args.proof or None)
+            out = ci_verify(
+                args.repo, args.base, args.head, proof_path=args.proof or None,
+                typecheck=bool(args.typecheck), require_tools=list(args.require_tool),
+            )
         except Exception as exc:
             print(json.dumps({"status": "fail", "code": "CI_VERIFY_ERROR", "error": str(exc)},
                              indent=2, ensure_ascii=False))
             return 1
         _emit_json(out)
         return 0 if out["status"] == "pass" else 1
+
+    if args.command == "promote":
+        from riglock.tasks.promote import promote_failure_pattern, render_promote_text
+
+        out = promote_failure_pattern(
+            args.repo, rule_id=args.id, pattern=args.pattern, path_globs=list(args.path_glob),
+            rule_kind=args.rule_kind, target=args.target, description=args.description,
+            reason=args.reason, fix_hint=args.fix_hint, red_example=args.red_example,
+            green_example=args.green_example, policy_path=args.policy or None,
+        )
+        if args.json:
+            _emit_json(out)
+        else:
+            print(render_promote_text(out), end="")
+        return 0 if out.get("status") == "pass" else 1
 
     if args.command == "ratchet":
         from riglock.tasks.ratchet import check_ratchet, init_baseline
@@ -591,13 +574,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         ext = False if args.disable_external_research else None
         out = solve_tiers(args.providers, cost_profile=args.cost_profile, enable_external_research=ext)
-        if args.target_dir:  # CHANGED
+        if args.target_dir:
             from riglock.wizard import existing_routing
 
             out = existing_routing(args.target_dir, args.host, out)
         return _emit_json(out)
 
-    if args.command == "models":  # CHANGED
+    if args.command == "models":
         from riglock.models import run_model_command
 
         if args.manifest:
@@ -615,10 +598,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo_arg = args.repo or (str(Path.cwd()) if is_git_repo(Path.cwd()) else None)
         manifest_arg = args.manifest
         if manifest_arg is None:
-            ctx = infer_install_context(repo_root=args.repo)  # CHANGED
+            ctx = infer_install_context(repo_root=args.repo)
             if ctx["manifest_path"] and Path(ctx["manifest_path"]).is_file():
                 manifest_arg = str(ctx["manifest_path"])
-        if manifest_arg and not args.skip_model_check:  # CHANGED
+        if manifest_arg and not args.skip_model_check:
             from riglock.models import startup_check
 
             startup_check(Path(manifest_arg), args)
@@ -639,7 +622,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return _emit_json(run_uninstall(repo_root=args.repo, host=args.host, target_root=args.target, dept_dir=args.dept_dir))
 
-    if args.command == "audit-check":  # CHANGED
+    if args.command == "audit-check":
         from riglock.harnesses.context_audit_monitor import run_audit
 
         return run_audit(args)
@@ -705,7 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             reconfigure=(args.command == "reconfigure"), theme=args.theme, no_color=args.no_color,
             assume_yes=args.yes, preset=args.preset, dry_run=args.dry_run, target_dir=args.target_dir,
             host=args.host, user_language=args.user_language, cost_profile=args.cost_profile,
-            force=args.force, install_hook=args.install_hook, json_output=args.json, catalog_options=args,  # CHANGED
+            force=args.force, install_hook=args.install_hook, json_output=args.json, catalog_options=args,
         )
         if args.json:
             _emit_json(out)
@@ -721,7 +704,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out = apply_configuration(
                 host=args.host, target_dir=args.target_dir, solved=solved, user_language=args.user_language,
                 dry_run=args.dry_run, force=args.force, install_hook=bool(args.install_hook),
-                preserve_manifest=args.preserve_manifest,  # CHANGED
+                preserve_manifest=args.preserve_manifest,
             )
         except DispatchError as exc:
             print(json.dumps({"status": "fail", "code": exc.code, "error": str(exc)}, indent=2, ensure_ascii=False), file=sys.stderr)

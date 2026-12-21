@@ -17,7 +17,9 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, TextIO
 
 from riglock.detect import _sanitized_probe_env
 from riglock.solver import PROVIDER_CATALOG
@@ -92,8 +94,12 @@ def _entries(payload: dict, provider: str, agent: str) -> list:
     for field, key in (("providers", provider), ("agents", agent)):
         group = payload.get(field)
         if isinstance(group, dict) and isinstance(group.get(key), list):
-            return group[key]
-    return next((payload[key] for key in (provider, agent) if isinstance(payload.get(key), list)), [])
+            entries: list[Any] = group[key]
+            return entries
+    fallback: list[Any] = next(
+        (payload[key] for key in (provider, agent) if isinstance(payload.get(key), list)), []
+    )
+    return fallback
 
 
 def _codex_entries() -> list:
@@ -161,7 +167,7 @@ def _fetch_catalog(url: str) -> dict | None:
     from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
     class _NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
+        def redirect_request(self, *args: Any, **kwargs: Any) -> Any:
             return None
 
     result: dict | None = None
@@ -190,7 +196,7 @@ def _fetch_catalog(url: str) -> dict | None:
     return None if worker.is_alive() else result
 
 
-def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict | None:
+def _cached_catalog(key: str, options: argparse.Namespace, load: Callable[[], dict | None]) -> dict | None:
     if options.no_cache or getattr(options, "dry_run", False):
         return load()
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
@@ -217,7 +223,7 @@ def _cached_catalog(key: str, options: argparse.Namespace, load) -> dict | None:
     return data
 
 
-def _effort_names(efforts) -> list[str]:
+def _effort_names(efforts: object) -> list[str]:
     if not isinstance(efforts, list):
         return []
     values = [item.get("value", item.get("reasoningEffort", item.get("effort"))) if isinstance(item, dict) else item
@@ -225,7 +231,7 @@ def _effort_names(efforts) -> list[str]:
     return [value for value in values if isinstance(value, str) and re.fullmatch(r"[a-z0-9_-]{1,24}", value)]
 
 
-def _candidate(entry, effort) -> str:
+def _candidate(entry: object, effort: object) -> str:
     if isinstance(entry, str):
         return entry
     if not isinstance(entry, dict):
@@ -316,7 +322,7 @@ def collect_updates(manifest: dict, options: argparse.Namespace) -> list[dict]:
 
 
 @contextmanager
-def _manifest_lock(path: Path):
+def _manifest_lock(path: Path) -> Iterator[None]:
     from riglock.adapters import file_lock
 
     state = _state_dir()
@@ -342,18 +348,28 @@ def _apply(path: Path, updates: list[dict]) -> list[str]:
         return applied
 
 
+def _ttl_hours(value: str) -> float:
+    hours = float(value)
+    if not math.isfinite(hours) or hours < 0:
+        raise argparse.ArgumentTypeError("Expected a nonnegative finite number.")
+    return hours
+
+
 def add_catalog_arguments(parser: argparse.ArgumentParser) -> None:
-    from riglock.cli import add_catalog_arguments as _add_catalog_arguments
+    """Attach shared provider-catalog flags to an argparse parser."""
+    parser.add_argument("--offline", action="store_true", help="Use local files only, without invoking provider discovery")
+    parser.add_argument("--catalog", help="Local provider model catalog (JSON)")
+    parser.add_argument("--catalog-url", help="Optional public catalog URL")
+    parser.add_argument("--no-cache", action="store_true", help="Fetch fresh listings without using or writing cache")
+    parser.add_argument("--ttl-hours", type=_ttl_hours, default=DEFAULT_TTL_HOURS, help="Cache lifetime in hours (default: 24)")
 
-    _add_catalog_arguments(parser)
 
-
-def _interactive(options: argparse.Namespace, stream) -> bool:
+def _interactive(options: argparse.Namespace, stream: TextIO) -> bool:
     return (not any(getattr(options, flag, False) for flag in ("yes", "dry_run", "json"))
             and not os.environ.get("CI") and sys.stdin.isatty() and stream.isatty())
 
 
-def _show(updates: list[dict], stream, color: bool = False) -> None:
+def _show(updates: list[dict], stream: TextIO, color: bool = False) -> None:
     blue, reset = ("\x1b[38;2;10;132;255m", "\x1b[0m") if color else ("", "")
     print(f"{blue}Tier · Current Model -> Available Model{reset}", file=stream)
     for update in updates:
@@ -362,7 +378,7 @@ def _show(updates: list[dict], stream, color: bool = False) -> None:
         print(f"{blue}{update['tier']}{reset} · {update['old']} -> {update['new']}{effort}", file=stream)
 
 
-def _choose(updates: list[dict], stream) -> list[dict]:
+def _choose(updates: list[dict], stream: TextIO) -> list[dict]:
     try:
         print("Apply Model Updates? [a] All / [s] Select / [Enter] Skip: ", end="", file=stream, flush=True)
         choice = input().strip().lower()

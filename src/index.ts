@@ -1,4 +1,4 @@
-import { PythonProcessError, runRiglock, runRiglockInTerminal } from "./python.js"; // CHANGED
+import { PythonProcessError, runRiglock, runRiglockInTerminal } from "./python.js";
 import { CostProfile, HostName, PresetName, runNodeWizard } from "./wizard.js";
 import { ThemeName } from "./theme.js";
 
@@ -70,22 +70,23 @@ function validateChoice<T extends string>(
   return val as T;
 }
 
-function forwardToPython(args: string[]): number { // CHANGED
+function forwardToPython(args: string[]): number {
   const { status, stdout, stderr } = runRiglock(args);
   process.stdout.write(stdout);
   process.stderr.write(stderr);
   return status;
 }
 
-function parseWizardArgs(args: string[]) { // CHANGED
+function parseWizardArgs(args: string[]) {
   const valueFlags = ["--theme", "--preset", "--target-dir", "--host", "--user-language", "--language", "--cost-profile",
-    "--catalog", "--catalog-url", "--ttl-hours"]; // CHANGED
+    "--catalog", "--catalog-url", "--ttl-hours"];
   const booleanFlags = ["--no-color", "--yes", "-y", "--dry-run", "--force", "--with-hook", "--no-hook",
-    "--offline", "--no-cache"]; // CHANGED
+    "--offline", "--no-cache"];
   const values = new Map<string, string>();
   const switches = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const token = args[index];
+    if (token === undefined) break;
     const delimiter = token.indexOf("=");
     const flag = delimiter === -1 ? token : token.slice(0, delimiter);
     if (valueFlags.includes(flag)) {
@@ -107,7 +108,7 @@ function parseWizardArgs(args: string[]) { // CHANGED
   return { values, switches };
 }
 
-async function runWizardCommand(command: string, rest: string[]): Promise<number> { // CHANGED
+async function runWizardCommand(command: string, rest: string[]): Promise<number> {
   if (rest.includes("--json")) return forwardToPython([command, ...rest]);
   let parsed;
   try {
@@ -138,7 +139,7 @@ async function runWizardCommand(command: string, rest: string[]): Promise<number
       costProfile,
       force: switches.has("--force"),
       installHook: switches.has("--with-hook") ? true : switches.has("--no-hook") ? false : undefined,
-      catalogFlags: [ // CHANGED
+      catalogFlags: [
         ...["--offline", "--no-cache", "--no-color"].filter((flag) => switches.has(flag)),
         ...["--catalog", "--catalog-url", "--ttl-hours"].filter((flag) => values.has(flag))
           .map((flag) => `${flag}=${values.get(flag)}`),
@@ -155,7 +156,7 @@ export async function main(argv: string[]): Promise<number> {
   const first = argv[0];
   const command = first && !first.startsWith("-") ? first : "init";
   const rest = first && !first.startsWith("-") ? argv.slice(1) : argv;
-  if (command === "models" || command === "doctor" || command === "mcp") { // CHANGED
+  if (command === "models" || command === "doctor" || command === "mcp") {
     return runRiglockInTerminal([command, ...rest]);
   }
   if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "uninstall", "pre-commit", "check", "task",

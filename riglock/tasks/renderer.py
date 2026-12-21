@@ -118,7 +118,7 @@ def _load_status(root: Path) -> dict[str, Any]:
     if not isinstance(data, dict) or data.get("schema") != "riglock-acceptance-status-v1":
         return {}
     features = data.get("features")
-    return features if isinstance(features, Mapping) else {}
+    return dict(features) if isinstance(features, Mapping) else {}
 
 
 def _feature_status(fid: str, test_hashes: Mapping[str, str | None], status_data: Mapping[str, Any],
@@ -226,7 +226,8 @@ def _render_project(data: Mapping[str, Any]) -> str:
 
 
 def _render_acceptance(root: Path, data: Mapping[str, Any]) -> str:
-    features = data.get("features") if isinstance(data.get("features"), Mapping) else {}
+    raw_features = data.get("features")
+    features: Mapping[str, Any] = raw_features if isinstance(raw_features, Mapping) else {}
     status_data = _load_status(root)
     skeleton_defaults = data.get("skeleton_defaults")
     has_stub_baseline = isinstance(skeleton_defaults, Mapping) and bool(skeleton_defaults)
@@ -245,7 +246,8 @@ def _render_acceptance(root: Path, data: Mapping[str, Any]) -> str:
     hash_lines: list[str] = []
     seen_hashes: set[str] = set()
     for fid in sorted(features):
-        feat = features[fid] if isinstance(features[fid], Mapping) else {}
+        raw_feat = features[fid]
+        feat: Mapping[str, Any] = raw_feat if isinstance(raw_feat, Mapping) else {}
         cmd = _fast_cmd_display(feat.get("fast_test_cmd")) or "(unlocked)"
         files = _acceptance_files(root, feat)
         hashes = {rel: value for rel, value in sorted(files.items())}
@@ -299,10 +301,12 @@ def _render_structure(root: Path, data: Mapping[str, Any]) -> str:
 
 
 def _render_interfaces(data: Mapping[str, Any]) -> str:
-    features = data.get("features") if isinstance(data.get("features"), Mapping) else {}
+    raw_features = data.get("features")
+    features: Mapping[str, Any] = raw_features if isinstance(raw_features, Mapping) else {}
     grouped: dict[str, set[str]] = {}
     for fid in sorted(features):
-        feat = features[fid] if isinstance(features[fid], Mapping) else {}
+        raw_feat = features[fid]
+        feat: Mapping[str, Any] = raw_feat if isinstance(raw_feat, Mapping) else {}
         owned = [str(p) for p in (feat.get("owned_files") or []) if isinstance(p, str)]
         default_file = next((_norm_rel(p) for p in owned if p.endswith(".py")), "(unresolved)")
         raw_interfaces = feat.get("public_interfaces")

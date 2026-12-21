@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 import os
-import re  # CHANGED
+import re
 import secrets
 import subprocess
 import warnings
@@ -61,7 +61,7 @@ def decode_hmac_key(encoded_key: bytes) -> bytes:
 def resolve_hmac_key_file(key_file: Path | str | None = None) -> Path:
     """Resolve the Coordinator HMAC key path outside repositories."""
     if key_file is not None:
-        return Path(key_file).expanduser().absolute()  # CHANGED
+        return Path(key_file).expanduser().absolute()
     env_override = os.environ.get("RIGLOCK_HMAC_KEY_FILE") or os.environ.get("PED_HMAC_KEY_FILE")
     if env_override:
         return Path(env_override).expanduser().absolute()
@@ -82,7 +82,7 @@ def _is_inside_any_git_repo(path: Path) -> Path | None:
     for candidate in (path, *path.parents):
         if (candidate.name.lower() == ".git" or (candidate / ".git").exists()
                 or ((candidate / "HEAD").is_file() and (candidate / "objects").is_dir()
-                    and (candidate / "refs").is_dir())):  # CHANGED
+                    and (candidate / "refs").is_dir())):
             return candidate
     anc = _existing_ancestor(path)
     if anc is not None:
@@ -219,7 +219,7 @@ def _warn_on_weak_windows_acl(key_path: Path) -> None:
         )
 
 
-def validate_hmac_key(key_path: Path, repo_root: Path | None = None) -> bytes | None:  # CHANGED
+def validate_hmac_key(key_path: Path, repo_root: Path | None = None) -> bytes | None:
     """Validate the key boundary and return its ASCII hex bytes if it exists."""
     assert_key_outside_repo(key_path, repo_root=repo_root)
     try:
@@ -242,7 +242,7 @@ def ensure_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | 
     location = resolve_hmac_key_file(key_file)
     repo = Path(repo_root) if repo_root is not None else None
     key_path = location.resolve()
-    if validate_hmac_key(location, repo) is None:  # CHANGED
+    if validate_hmac_key(location, repo) is None:
         key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         token_bytes = (secrets.token_hex(32) + "\n").encode("utf-8")
         tmp_path = key_path.parent / f".riglock-key-{os.getpid()}-{secrets.token_hex(6)}.tmp"
@@ -280,7 +280,7 @@ def load_hmac_key(key_file: Path | str | None = None, repo_root: Path | str | No
     """Return the raw 32-byte Coordinator HMAC key, creating the key file if absent."""
     key_path = resolve_hmac_key_file(key_file)
     repo = Path(repo_root) if repo_root is not None else None
-    encoded = validate_hmac_key(key_path, repo)  # CHANGED
+    encoded = validate_hmac_key(key_path, repo)
     if encoded is None:
         ensure_hmac_key(key_path, repo_root=repo)
         encoded = validate_hmac_key(key_path, repo)
