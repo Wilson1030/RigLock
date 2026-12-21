@@ -207,6 +207,10 @@ class ToolchainProbeGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             base = _init_repo(repo, {
+                ".project/RISK_POLICY.json": json.dumps({
+                    "max_files_changed": 20, "max_lines_changed": 500,
+                    "allow_existing_test_modification": True,
+                }),
                 "src/pkg/__init__.py": "",
                 "src/pkg/app.py": "VALUE = 1\n",
                 "tests/test_app.py": "def test_value():\n    assert 1 == 1\n",
@@ -386,6 +390,40 @@ class PromotionTests(unittest.TestCase):
             self.assertEqual(rc, 0, buf.getvalue())
             policy = json.loads((repo / ".project" / "RISK_POLICY.json").read_text(encoding="utf-8"))
             self.assertEqual(policy["custom_diff_rules"][0]["id"], "NO_TEMP")
+
+
+class SkeletonCeilingTests(unittest.TestCase):
+    def test_python_lib_skeleton_ships_strict_config_invariants_and_boundaries(self):
+        from riglock.tasks import skeleton
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "lib"
+            out = skeleton.init_skeleton(target)
+            self.assertEqual(out["status"], "ok", out)
+            pyproject = (target / "pyproject.toml").read_text(encoding="utf-8")
+            self.assertIn("[tool.ruff]", pyproject)
+            self.assertIn("[tool.mypy]", pyproject)
+            self.assertIn("strict = true", pyproject)
+            self.assertTrue((target / ".project" / "RISK_POLICY.json").is_file())
+            self.assertTrue((target / ".riglock" / "architecture_boundaries.json").is_file())
+            self.assertEqual(invariants.verify_invariants(target, all_rules=True)["status"], "pass")
+            self.assertEqual(invariants.check_invariants(target)["status"], "pass")
+            rules = sqg.load_boundary_rules(target, None)
+            self.assertIn("LIB_MUST_NOT_IMPORT_TESTS", {r["rule_id"] for r in rules})
+            self.assertTrue(sqg.evaluate_repo(target, typecheck=False)["passed"])
+
+            _write_files(target, {"src/python_lib/leak.py": "print('debug')\n"})
+            red = invariants.check_invariants(target)
+            self.assertEqual(red["status"], "fail")
+            self.assertEqual(red["violations"][0]["id"], "no-print-in-lib")
+
+            _write_files(target, {
+                "src/python_lib/leak.py": "import tests\n\nVALUE = 1\n",
+                "tests/__init__.py": "",
+            })
+            boundary = sqg.evaluate_repo(target, typecheck=False)
+            self.assertFalse(boundary["passed"])
+            self.assertIn("LIB_MUST_NOT_IMPORT_TESTS", [v["rule_id"] for v in boundary["violations"]])
 
 
 class DogfoodRigLockTests(unittest.TestCase):
