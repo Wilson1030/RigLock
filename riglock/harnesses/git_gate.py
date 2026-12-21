@@ -16,6 +16,7 @@ import ast
 import fnmatch
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -564,38 +565,80 @@ def snapshot_index(repo: Path, dest: Path) -> None:
 
 
 def snapshot_revision(repo: Path, revision: str, dest: Path) -> None:
-    """Materialize every tracked entry of `revision` verbatim (no export-ignore, no worktree edits).
-
-    Uses a private temporary GIT_INDEX_FILE with `git read-tree` + `git checkout-index`, so the
-    repository's real index and working tree are never touched and `.gitattributes` export rules
-    (export-ignore/export-subst) cannot drop tracked files from the snapshot.
-    """
-    dest.mkdir(parents=True, exist_ok=True)
-    prefix = dest.resolve().as_posix().rstrip("/") + "/"
-    with tempfile.TemporaryDirectory(prefix="riglock-snapshot-index-") as index_dir:
-        env = {
-            **os.environ,
-            "GIT_INDEX_FILE": str(Path(index_dir) / "index"),
-            "GIT_ATTR_NOSYSTEM": "1",
-        }
-        read = subprocess.run(
-            ["git", "read-tree", revision], cwd=str(repo), capture_output=True, env=env,
+    """Materialize raw Git blobs without checkout or archive transformations."""
+    try:
+        dest = dest.resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        entries = _snapshot_tree_entries(repo, revision, dest)
+        objects = b"".join(oid + b"\n" for mode, oid, _ in entries if mode != b"160000")
+        batch = subprocess.run(
+            ["git", "cat-file", "--batch"], cwd=repo, input=objects, capture_output=True, check=True,
         )
-        if read.returncode != 0:
-            detail = read.stderr.decode("utf-8", errors="replace").strip()[:300]
-            msg = f"failed to read the tree of {revision}: {detail}"
-            raise GateError(msg, [make_violation("REVISION_SNAPSHOT_FAILED", ".", 0, msg,
-                                                 "Verify the revision exists and is readable before retrying.")])
-        checkout = subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
-             "checkout-index", "--all", f"--prefix={prefix}"],
-            cwd=str(repo), capture_output=True, env=env,
-        )
-    if checkout.returncode != 0:
-        detail = checkout.stderr.decode("utf-8", errors="replace").strip()[:300]
-        msg = f"failed to materialize the tree of {revision}: {detail}"
+        blobs = io.BytesIO(batch.stdout)
+        links: list[tuple[Path, Path]] = []
+        for mode, oid, target in entries:
+            if mode == b"160000":
+                # The tree records only a gitlink, not the submodule's files.
+                target.mkdir(parents=True)
+                continue
+            content = _snapshot_blob(blobs, oid)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if mode == b"120000":
+                links.append((target, Path(os.fsdecode(content))))
+                continue
+            with target.open("xb") as file:
+                file.write(content)
+            if mode == b"100755":
+                target.chmod(target.stat().st_mode | 0o111)
+        for target, link in links:
+            resolved = (target.parent / link).resolve()
+            if link.anchor or not resolved.is_relative_to(dest):
+                raise ValueError(f"symlink leaves snapshot: {target.relative_to(dest)}")
+            target.symlink_to(link, target_is_directory=resolved.is_dir())
+        for target, _ in links:
+            if not target.resolve().is_relative_to(dest):
+                raise ValueError(f"symlink chain leaves snapshot: {target.relative_to(dest)}")
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        detail = (exc.stderr or b"").decode(errors="replace").strip() if isinstance(
+            exc, subprocess.CalledProcessError
+        ) else str(exc)
+        msg = f"failed to materialize the tree of {revision}: {detail[:300]}"
         raise GateError(msg, [make_violation("REVISION_SNAPSHOT_FAILED", ".", 0, msg,
-                                             "Verify the tree entries are readable before retrying.")])
+                                             "Verify the tree entries are readable before retrying.")]) from exc
+
+
+def _snapshot_tree_entries(repo: Path, revision: str, dest: Path) -> list[tuple[bytes, bytes, Path]]:
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--full-tree", revision, "--"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    entries: list[tuple[bytes, bytes, Path]] = []
+    for record in listing.stdout.split(b"\0"):
+        if not record:
+            continue
+        header, raw_path = record.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        path = Path(os.fsdecode(raw_path))
+        target = dest / path
+        windows_alias = os.name == "nt" and (b"\\" in raw_path or b":" in raw_path)
+        if path.anchor or windows_alias or ".." in path.parts or not target.resolve().is_relative_to(dest):
+            raise ValueError(f"invalid tree path: {path}")
+        if (kind, mode) not in ((b"blob", b"100644"), (b"blob", b"100755"),
+                               (b"blob", b"120000"), (b"commit", b"160000")):
+            raise ValueError(f"unsupported tree entry: {path}")
+        entries.append((mode, oid, target))
+    return entries
+
+
+def _snapshot_blob(blobs: io.BytesIO, oid: bytes) -> bytes:
+    header = blobs.readline().split()
+    if len(header) != 3 or header[:2] != [oid, b"blob"]:
+        raise ValueError(f"missing blob {oid.decode()}")
+    length = int(header[2])
+    content = blobs.read(length)
+    if len(content) != length or blobs.read(1) != b"\n":
+        raise ValueError(f"incomplete blob {oid.decode()}")
+    return content
 
 
 def check_comment_noise(

@@ -54,6 +54,7 @@ IGNORED_DIRS = {
 }
 
 TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+_JSX_EXTENSIONS = (".jsx", ".tsx")
 TS_JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
 TS_JS_IGNORED_DIRS = IGNORED_DIRS
 
@@ -265,6 +266,9 @@ def _js_regex_allowed(prev_char: str, prev_word: str) -> bool:
     return prev_char == "" or prev_char in _JS_REGEX_PREV_CHARS
 
 
+_JSX_TAG = re.compile(r"<(/?)([\w$][\w$.:-]*|(?=>))(?=[\s/<>])")
+
+
 class _JsLexer:
     """Minimal lexical scanner for JS/TS comments.
 
@@ -274,8 +278,9 @@ class _JsLexer:
     where a regex literal may start).
     """
 
-    def __init__(self, source: str) -> None:
+    def __init__(self, source: str, *, jsx: bool = False) -> None:
         self.source = source
+        self.jsx = jsx
         self.n = len(source)
         self.pos = 0
         self.line = 1
@@ -294,18 +299,18 @@ class _JsLexer:
         ))
         self.pos = end
 
-    def _add_block_comment(self, start: int) -> None:
+    def _add_block_comment(self, start: int, *, jsx_expression: bool = False) -> None:
         close = self.source.find("*/", start + 2)
         end = self.n if close == -1 else close + 2
         start_line = self.line
         self.line += self.source.count("\n", start, end)
         self.comments.append(SourceComment(
             start_line, self.line, self.source[start:end],
-            _line_prefix(self.source, start).strip() == "", "block",
+            _line_prefix(self.source, start).strip() == "", "jsx-block" if jsx_expression else "block",
         ))
         self.pos = end
 
-    def _scan_template(self) -> None:
+    def _scan_template(self, *, jsx_expression: bool = False) -> None:
         """Scan template literal text; comments inside `${...}` expressions are collected."""
         source = self.source
         while self.pos < self.n:
@@ -322,11 +327,73 @@ class _JsLexer:
                 return
             if ch == "$" and self.pos + 1 < self.n and source[self.pos + 1] == "{":
                 self.pos += 2
-                self._scan_code(stop_at_brace=True)
+                self._scan_code(stop_at_brace=True, jsx_expression=jsx_expression)
                 continue
             self.pos += 1
 
-    def _scan_code(self, *, stop_at_brace: bool) -> None:
+    def _scan_jsx_tag_end(self) -> str:
+        """Scan attributes and return the opening tag terminator."""
+        depth = 0
+        while self.pos < self.n:
+            ch = self.source[self.pos]
+            if ch in "\"'":
+                end = _skip_quoted(self.source, self.pos, ch, multiline=True)
+                self.line += self.source.count("\n", self.pos, end)
+                self.pos = end
+                continue
+            if ch == "{":
+                self.pos += 1
+                self._scan_code(stop_at_brace=True, jsx_expression=True)
+                continue
+            if depth == 0 and self.source.startswith("/>", self.pos):
+                self.pos += 2
+                return "/>"
+            self.pos += 1
+            if ch == "<":
+                depth += 1
+            elif ch == ">":
+                if depth == 0:
+                    return ">"
+                depth -= 1
+            elif ch == "\n":
+                self.line += 1
+        return ""
+
+    def _scan_jsx_element(self) -> bool:
+        """Skip JSX text and scan only its embedded JS expressions."""
+        start = _JSX_TAG.match(self.source, self.pos)
+        if start is None or start[1]:
+            return False
+        self.pos = start.end()
+        terminator = self._scan_jsx_tag_end()
+        if terminator != ">":
+            return terminator == "/>"
+        while self.pos < self.n:
+            ch = self.source[self.pos]
+            if ch == "<":
+                close = _JSX_TAG.match(self.source, self.pos)
+                if close and close[1]:
+                    if close[2] != start[2]:
+                        return False
+                    end = close.end()
+                    while end < self.n and self.source[end].isspace():
+                        end += 1
+                    if end == self.n or self.source[end] != ">":
+                        return False
+                    self.line += self.source.count("\n", self.pos, end)
+                    self.pos = end + 1
+                    return True
+                if not self._scan_jsx_element():
+                    return False
+                continue
+            self.pos += 1
+            if ch == "{":
+                self._scan_code(stop_at_brace=True, jsx_expression=True)
+            elif ch == "\n":
+                self.line += 1
+        return False
+
+    def _scan_code(self, *, stop_at_brace: bool, jsx_expression: bool = False) -> None:
         source = self.source
         prev_char, prev_word, after_dot, pending_word = "", "", False, ""
         paren_stack: list[str] = []
@@ -346,7 +413,7 @@ class _JsLexer:
                 self._add_line_comment(i)
                 continue
             if ch == "/" and nxt == "*":
-                self._add_block_comment(i)
+                self._add_block_comment(i, jsx_expression=jsx_expression)
                 continue
             if ch in "\"'":
                 end = _skip_quoted(source, i, ch, multiline=False)
@@ -356,9 +423,16 @@ class _JsLexer:
                 continue
             if ch == "`":
                 self.pos = i + 1
-                self._scan_template()
+                self._scan_template(jsx_expression=jsx_expression)
                 prev_char, prev_word, after_dot, pending_word = "`", "", False, ""
                 continue
+            if ch == "<" and self.jsx and _js_regex_allowed(prev_char, prev_word):
+                line, comment_count = self.line, len(self.comments)
+                if self._scan_jsx_element():
+                    prev_char, prev_word, after_dot, pending_word = ")", "", False, ""
+                    continue
+                self.pos, self.line = i, line
+                del self.comments[comment_count:]
             if ch == "/" and _js_regex_allowed(prev_char, prev_word):
                 regex_end = _skip_regex_literal(source, i)
                 if regex_end is not None:
@@ -429,9 +503,9 @@ class _JsLexer:
             prev_char, prev_word, after_dot, pending_word = ch, "", False, ""
 
 
-def _js_source_comments(source: str) -> list[SourceComment]:
+def _js_source_comments(source: str, *, jsx: bool = False) -> list[SourceComment]:
     """Scan JS/TS source once, honouring strings, templates, regex literals and block comments."""
-    return _JsLexer(source).scan()
+    return _JsLexer(source, jsx=jsx).scan()
 
 
 def _rust_raw_string_end(source: str, start: int) -> int | None:
@@ -627,7 +701,7 @@ def _source_comments(rel_path: str, lang: str, source: str) -> list[SourceCommen
     if lang == "python":
         return _python_source_comments(source)
     if lang == "js":
-        return _js_source_comments(source)
+        return _js_source_comments(source, jsx=rel_path.lower().endswith(_JSX_EXTENSIONS))
     if lang == "rust":
         return _rust_source_comments(source)
     if lang == "go":
@@ -825,16 +899,24 @@ def detect_comment_noise(
     added_set = {lineno for lineno, _ in added_lines}
     added_map = {lineno: text for lineno, text in added_lines}
     source_lines = source.splitlines() if source is not None else []
-    comments = (
-        _source_comments(rel_path, lang, source) if source is not None
-        else _fallback_line_comments(lang, added_lines)
-    )
+    if source is not None:
+        comments = _source_comments(rel_path, lang, source)
+    elif rel_path.lower().endswith(_JSX_EXTENSIONS):
+        comments = []
+        for run in _consecutive_runs(sorted(added_map)):
+            fragment = "\n".join(added_map[line] for line in run)
+            offset = run[0] - 1
+            comments.extend(c._replace(start=c.start + offset, end=c.end + offset)
+                            for c in _js_source_comments(fragment, jsx=True))
+    else:
+        comments = _fallback_line_comments(lang, added_lines)
 
     narration_lines: set[int] = set()
     for comment in comments:
         if comment.kind == "block" or comment.start not in added_set or comment.start in narration_lines:
             continue
-        if not _is_narration(comment.text):
+        text = "// " + comment.text[2:-2].strip() if comment.kind == "jsx-block" else comment.text
+        if not _is_narration(text):
             continue
         narration_lines.add(comment.start)
         violations.append(_narration_violation(rel_path, comment.start))

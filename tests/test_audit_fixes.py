@@ -253,6 +253,57 @@ class CiVerifySnapshotAndPolicyTests(unittest.TestCase):
             self.assertEqual(green["status"], "pass", green["violations"])
 
 
+    def test_revision_snapshot_ignores_checkout_attributes(self):
+        spec = {
+            "schema": "riglock-invariant-v1", "id": "no-ident", "description": "Fixture rule",
+            "rule_type": "forbidden_regex", "pattern": r"\$Id\$", "path_globs": ["src/**/*.py"],
+            "red_example": 'x = "$Id$"\n', "green_example": "x = 1\n",
+        }
+        attributes = "src/example.py ident\nsrc/line.txt text eol=crlf\nsrc/encoded.txt working-tree-encoding=UTF-16LE\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            base = _init_repo(repo, {
+                ".project/RISK_POLICY.json": json.dumps(POLICY_BASIC),
+                ".riglock/invariants/no-ident.json": json.dumps(spec),
+                "src/example.py": "x = 1\n",
+            })
+            head = _commit_all(repo, {
+                "src/example.py": 'x = "$Id$"\n', "src/line.txt": "line\n", "src/encoded.txt": "encoded\n",
+            }, "red blob")
+            green = _commit_all(repo, {"src/example.py": "x = 1\n"}, "green blob")
+            for index, stage in enumerate((False, True)):
+                with self.subTest(staged=stage):
+                    _write_files(repo, {".gitattributes": attributes})
+                    if stage:
+                        _git(repo, "add", ".gitattributes")
+                    before = _git(repo, "ls-files", "-s")
+                    snapshot = Path(tmp) / f"snapshot-{index}"
+                    git_gate.snapshot_revision(repo, head, snapshot)
+                    for name in ("example.py", "line.txt", "encoded.txt"):
+                        rel = f"src/{name}"
+                        blob = subprocess.check_output(["git", "show", f"{head}:{rel}"], cwd=repo)
+                        self.assertEqual((snapshot / rel).read_bytes(), blob)
+                    self.assertEqual(_git(repo, "ls-files", "-s"), before)
+                    report = proof.ci_verify(repo, base, head)
+                    self.assertEqual([v["code"] for v in report["violations"]], ["INVARIANT_VIOLATION"])
+                    self.assertEqual(proof.ci_verify(repo, base, green)["status"], "pass")
+
+    def test_revision_snapshot_materializes_executables_and_gitlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            base = _init_repo(repo, {"script": "run\n"})
+            _git(repo, "update-index", "--chmod=+x", "script")
+            _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{base},submodule")
+            _git(repo, "commit", "-m", "tracked modes")
+            snapshot = Path(tmp) / "snapshot"
+            git_gate.snapshot_revision(repo, "HEAD", snapshot)
+            self.assertEqual((snapshot / "script").read_bytes(),
+                             subprocess.check_output(["git", "show", "HEAD:script"], cwd=repo))
+            if os.name != "nt":
+                self.assertTrue((snapshot / "script").stat().st_mode & 0o111)
+            self.assertTrue((snapshot / "submodule").is_dir())
+            self.assertEqual(list((snapshot / "submodule").iterdir()), [])
+
     def test_ci_verify_snapshot_includes_export_ignored_tracked_files(self):
         invariant_spec = {
             "schema": "riglock-invariant-v1", "id": "no-print", "description": "Never call print",
@@ -639,6 +690,33 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
         self.assertEqual([h["line"] for h in self._check("interpolation-object.js", nested_object)], [2])
         block_comment = "const z = `a ${ /* CHANGED: block text */ 1 } b`;\n"
         self.assertEqual(self._check("interpolation-block.js", block_comment), [])
+
+    def test_jsx_text_and_expression_comments_in_scanner_and_staged_gate(self):
+        display = 'const view = <><div title="// CHANGED: attribute">// CHANGED: displayed text</div></>;\n'
+        comments = (
+            "const view = <div>{/* CHANGED: expression block */}\n"
+            "  {value // CHANGED: expression line\n"
+            "  }<Nested />\n"
+            "</div>; // CHANGED: outside\n"
+        )
+        for suffix in ("jsx", "tsx"):
+            name = f"view.{suffix}"
+            with self.subTest(file=name), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                _init_repo(repo, {"README.md": "base\n"})
+                self.assertEqual(self._check(name, display), [])
+                self.assertEqual(sqg.detect_comment_noise(name, [(10, display.rstrip("\n"))]), [])
+                added = list(enumerate(comments.splitlines(), 10))
+                self.assertEqual([v["line"] for v in sqg.detect_comment_noise(name, added)], [10, 11, 13])
+                _write_files(repo, {name: display})
+                _git(repo, "add", name)
+                self.assertEqual(_pre_commit(repo)[0], 0)
+                self.assertEqual([v["line"] for v in self._check(name, comments)], [1, 2, 4])
+                _write_files(repo, {name: comments})
+                _git(repo, "add", name)
+                rc, payload = _pre_commit(repo)
+                self.assertEqual(rc, 1)
+                self.assertEqual([v["line"] for v in payload["violations"]], [1, 2, 4])
 
     def test_js_lexical_cases_blocked_by_staged_gate(self):
         cases = {
