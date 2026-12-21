@@ -1,0 +1,45 @@
+{
+  "schema": "riglock-architecture-boundaries-v1",
+  "architecture_boundaries": [
+    {
+      "rule_id": "HARNESS_NO_UPWARD_IMPORT",
+      "from_glob": "riglock/harnesses/*.py",
+      "forbid_imports": [
+        "riglock.tasks",
+        "riglock.cli",
+        "riglock.wizard",
+        "riglock.lifecycle",
+        "riglock.stats",
+        "riglock.solver"
+      ],
+      "fix_hint": "Harnesses are the lowest layer: keep orchestration in riglock/tasks/ and never import upper layers from riglock/harnesses/."
+    },
+    {
+      "rule_id": "TASKS_NO_PRESENTATION_IMPORT",
+      "from_glob": "riglock/tasks/*.py",
+      "forbid_imports": [
+        "riglock.cli",
+        "riglock.wizard"
+      ],
+      "fix_hint": "Orchestration code must not import CLI/wizard presentation modules; take arguments or return structured payloads instead."
+    },
+    {
+      "rule_id": "CORE_NO_UPWARD_IMPORT",
+      "from_globs": [
+        "riglock/adapters.py",
+        "riglock/detect.py",
+        "riglock/dispatch.py",
+        "riglock/models.py",
+        "riglock/solver.py",
+        "riglock/stdio.py"
+      ],
+      "forbid_imports": [
+        "riglock.tasks",
+        "riglock.harnesses",
+        "riglock.cli",
+        "riglock.wizard"
+      ],
+      "fix_hint": "Core modules (adapters/detect/dispatch/models/solver/stdio) must stay below the harness and orchestration layers."
+    }
+  ]
+}

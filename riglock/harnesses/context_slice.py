@@ -68,16 +68,16 @@ def load_feature_map(repo: Path) -> tuple[dict | None, list[dict]]:
     return data, []
 
 
-def _find_symbol_node(tree: ast.Module, symbol: str) -> ast.AST | None:
+def _find_symbol_node(tree: ast.Module, symbol: str) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
     """Locate 'func' or 'Class.method' AST node inside a parsed Python module."""
-    target_nodes = tree.body
-    found = None
+    target_nodes: list[ast.stmt] = list(tree.body)
+    found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
     for part in symbol.split(".", 1):
         found = None
         for node in target_nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == part:
                 found = node
-                target_nodes = getattr(node, "body", [])
+                target_nodes = list(node.body)
                 break
         if found is None:
             return None
@@ -89,12 +89,14 @@ def _parsed_python(path: Path, cache: dict) -> tuple[list[str], ast.Module | Syn
     key = path.resolve()
     if key not in cache:
         text = path.read_text(encoding="utf-8", errors="replace")
+        tree: ast.Module | SyntaxError
         try:
             tree = ast.parse(text, filename=str(path))
         except SyntaxError as exc:
             tree = exc
         cache[key] = (text.splitlines(), tree)
-    return cache[key]
+    entry: tuple[list[str], ast.Module | SyntaxError] = cache[key]
+    return entry
 
 
 # Do not mistake an absolute Windows drive separator for a symbol separator.
@@ -284,7 +286,7 @@ def validate_feature_map(repo: Path, *, strict: bool = False) -> list[dict]:
                                      "'features' must be a non-empty object.",
                                      "Add at least one feature entry under 'features'."))
         return violations
-    cache = {}  # Reused files across features are parsed once per validation call.
+    cache: dict = {}  # Reused files across features are parsed once per validation call.
     for fid, feat in features.items():
         violations.extend(_validate_feature_entry(repo, fid, feat, cache, strict=strict))
     return violations
@@ -521,7 +523,7 @@ def _dispatch_slice(repo: Path, files: list[str], feature_id: str, feat: dict, m
         raise ValueError("Contract exceeds compact budget. Use the full slice.")
     # route named entrypoints before unrelated top-level definitions.
     contract_size = len(contract) + 1
-    focus = {}
+    focus: dict[str, dict[str, None]] = {}
     for entry in feat.get("entrypoints") or []:
         if isinstance(entry, str):
             name, _, symbol = entry.partition(":")
@@ -567,7 +569,7 @@ def build_fallback_slice(repo: Path, target_files: list[str], feature_id: str = 
     if not files:
         raise ValueError(f"{FEATURE_MAP_REL} does not exist and no --files or git changed files were found.")
     checked = _checked_slice_paths(repo, files)
-    cache = {}
+    cache: dict = {}
     title = feature_id or "degrade-open"
     header = [
         f"# Feature Slice: {title} (degrade-open fallback)",
@@ -673,7 +675,7 @@ def _render_feature(repo: Path, feature_id: str, feat: dict, max_lines: int) -> 
     # Validate even hidden owned files/entrypoints before truncation; cache is call-local.
     checked = _checked_slice_paths(repo, feat.get("owned_files", [])
                                    + [_entrypoint_file(e) for e in feat.get("entrypoints", [])])
-    cache = {}
+    cache: dict = {}
     header: list[str] = [
         f"# Feature Slice: {feature_id}",
         f"- **Summary**: {feat.get('summary', '')}",

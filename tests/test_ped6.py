@@ -1,4 +1,4 @@
-"""Portable PED 6.0 dispatch, slice and local runner regressions. // CHANGED"""
+"""Portable PED 6.0 dispatch, slice and local runner regressions."""
 import ast
 import io
 import json
@@ -73,7 +73,7 @@ class RouteTests(unittest.TestCase):
         for responses in [
                 [tasks(("y", "ready"))], [tasks(("x", "ready"), ("x", "blocked"))],
                 [dict(todo, runId="elsewhere")], [todo, listing(more=True, total=1, cursor="same")],
-                [dict(todo, page={"hasMore": True})], [dict(todo, page={"total": 2})],  # // CHANGED
+                [dict(todo, page={"hasMore": True})], [dict(todo, page={"total": 2})],  #
                 [todo, listing(("x", 123))], [todo, listing((" ", "d"))],
                 [todo, dict(listing(), warnings=["lost"])], [todo, listing(total=1)],
                 [todo, listing(("a", "d"), more=True, total=2, cursor="n"), listing(("a", "d"), total=2)],
@@ -184,14 +184,14 @@ class ContextTests(unittest.TestCase):
              patch.object(run_check, "run_command", return_value=(0, "", False)):
             self.assertEqual(run_check.main(), 0)
 
-    def test_bounded_diagnostics_keep_error_and_utf8_limit(self):  # // CHANGED
+    def test_bounded_diagnostics_keep_error_and_utf8_limit(self):  #
         message = "x" * 64000 + " TypeError: invalid operand"
         result = run_check.extract_bounded_snippet(["noise"] * 70 + [message], 1)
         self.assertIn("TypeError: invalid operand", result[-1])
         self.assertLessEqual(len(result[-1]), 512)
         self.assertLessEqual(len(run_check.build_tail(["\U0001f600" * 5000]).encode()), 4096)
 
-    def test_large_success_output_stays_bounded(self):  # // CHANGED
+    def test_large_success_output_stays_bounded(self):  #
         out = io.StringIO()
         with patch("sys.argv", ["run_check.py", "--cmd", "test"]), redirect_stdout(out), \
              patch.object(run_check, "run_command", return_value=(0, "x" * 64000, False)):

@@ -773,6 +773,98 @@ def _load_repo_providers(repo: Path) -> list[str]:
     return []
 
 
+def _static_quality_section(
+    snapshot: Path, policy: Mapping[str, Any], *, typecheck: bool = False,
+    require_tools: Sequence[str] = (), local_root: Path | None = None,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Run the static quality gate (cycles, architecture boundaries, toolchain) on a snapshot."""
+    from riglock.harnesses import static_quality_gate
+
+    settings = static_quality_gate.toolchain_settings(dict(policy))
+    run_typecheck = bool(typecheck or settings["typecheck"])
+    required = list(dict.fromkeys([*settings["require_tools"], *require_tools]))
+    report = static_quality_gate.evaluate_repo(
+        snapshot, typecheck=run_typecheck, require_tools=required, policy=dict(policy),
+        local_root=local_root,
+    )
+    violations: list[dict[str, str]] = []
+    for v in report.get("violations", []):
+        violations.append({
+            "code": str(v.get("rule_id", "STATIC_QUALITY_FAIL")),
+            "file": str(v.get("file", ".")),
+            "detail": str(v.get("detail", "Static quality gate violation.")),
+        })
+    summary = {
+        "status": report.get("status", "FAIL"),
+        "files_scanned": report.get("files_scanned", 0),
+        "violations": len(violations),
+        "tool_checks": [
+            {k: tc.get(k) for k in ("tool", "status", "required")} for tc in report.get("tool_checks", [])
+        ],
+    }
+    return violations, summary
+
+
+def _diff_rule_violations(
+    snapshot: Path, policy: Mapping[str, Any], diff_text: str,
+) -> list[dict[str, str]]:
+    """Apply the diff-scoped COMMENT_NOISE and custom_diff_rules checks to a base..head range."""
+    violations: list[dict[str, str]] = []
+    if policy.get("comment_noise", True):
+        for v in git_gate.check_comment_noise(snapshot, diff_text=diff_text):
+            violations.append({
+                "code": str(v.get("rule_id", "COMMENT_NOISE")),
+                "file": str(v.get("file", ".")),
+                "detail": str(v.get("reason") or v.get("fix_hint") or "Comment noise detected."),
+            })
+    for v in git_gate.check_custom_diff_rules(snapshot, dict(policy), diff_text=diff_text):
+        violations.append({
+            "code": str(v.get("rule_id", "CUSTOM_DIFF_RULE")),
+            "file": str(v.get("file", ".")),
+            "detail": str(v.get("fix_hint") or "Custom diff rule matched."),
+        })
+    return violations
+
+
+def _validated_base_policy(
+    root: Path, resolved_base: str,
+) -> tuple[dict[str, Any], list[dict[str, str]], bool]:
+    """Strictly load the base policy; return (policy, violations, present).
+
+    A genuinely absent policy is reported explicitly (``present=False``) and the
+    documented default policy applies; malformed JSON, non-object roots and schema
+    errors fail closed instead of silently falling back.
+    """
+    from riglock.harnesses import static_quality_gate
+
+    violations: list[dict[str, str]] = []
+    try:
+        raw = git_gate.main_json(root, git_gate.POLICY, resolved_base)
+    except git_gate.GateError as exc:
+        records = exc.violations or []
+        if records and all(v.get("rule_id") == "POLICY_MISSING_ON_MAIN" for v in records):
+            return dict(git_gate.DEFAULT_POLICY), [], False
+        for v in records:
+            violations.append({
+                "code": str(v.get("rule_id", "POLICY_INVALID")),
+                "file": str(v.get("file", git_gate.POLICY)),
+                "detail": str(v.get("reason", str(exc))),
+            })
+        if not records:
+            violations.append({"code": "POLICY_INVALID", "file": git_gate.POLICY, "detail": str(exc)})
+        return {}, violations, True
+    schema_errors = static_quality_gate.policy_schema_errors(raw)
+    if schema_errors:
+        for err in schema_errors:
+            violations.append({
+                "code": "POLICY_INVALID",
+                "file": git_gate.POLICY,
+                "detail": f"Invalid policy schema: {err}",
+            })
+        return {}, violations, True
+    return {**git_gate.DEFAULT_POLICY, **raw}, violations, True
+
+
 def ci_verify(
     repo: str | Path,
     base_sha: str,
@@ -780,8 +872,15 @@ def ci_verify(
     *,
     proof_path: str | Path | None = None,
     providers: Sequence[str] | None = None,
+    typecheck: bool = False,
+    require_tools: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof."""
+    """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof.
+
+    Every content check (invariants, ratchet, architecture boundaries, toolchain
+    probes, diff comment/custom rules) runs against an exact snapshot of the
+    ``head`` commit, never the live working directory.
+    """
     root = Path(repo).expanduser().resolve()
     violations: list[dict[str, str]] = []
 
@@ -790,10 +889,9 @@ def ci_verify(
     tree_sha = _resolve_tree(root, resolved_head)
     revision = f"{resolved_base}..{resolved_head}"
 
-    try:
-        policy = {**git_gate.DEFAULT_POLICY, **git_gate.main_json(root, git_gate.POLICY, resolved_base)}
-    except git_gate.GateError:
-        policy = dict(git_gate.DEFAULT_POLICY)
+    policy, policy_violations, policy_present = _validated_base_policy(root, resolved_base)
+    violations.extend(policy_violations)
+    policy_ok = not policy_violations
 
     totals = git_gate._numstat_totals(root, revision)
     decision = git_gate.classify(root, policy, totals, revision)
@@ -816,23 +914,41 @@ def ci_verify(
                 "detail": issue["detail"],
             })
 
-    inv_res = invariants.check_invariants(root)
-    if inv_res["status"] != "pass":
-        for v in inv_res["violations"]:
-            violations.append({
-                "code": "INVARIANT_VIOLATION",
-                "file": str(v.get("file", "")),
-                "detail": str(v.get("detail", "Invariant violation.")),
-            })
+    inv_summary: dict[str, Any] = {"status": "SKIP", "present": False, "checked": 0}
+    ratchet_summary: dict[str, Any] = {"status": "SKIP", "present": False}
+    sq_summary: dict[str, Any] = {"status": "SKIP", "files_scanned": 0, "violations": 0, "tool_checks": []}
+    with tempfile.TemporaryDirectory(prefix="riglock-civerify-") as tmp:
+        snapshot = Path(tmp) / "head"
+        git_gate.snapshot_revision(root, resolved_head, snapshot)
 
-    rat_res = ratchet.check_ratchet(root)
-    if rat_res["status"] != "pass":
-        for v in rat_res["violations"]:
-            violations.append({
-                "code": str(v.get("rule_id", "RATCHET_REGRESSION")),
-                "file": str(v.get("location", "")),
-                "detail": str(v.get("detail", "Ratchet regression.")),
-            })
+        inv_res = invariants.check_invariants(snapshot)
+        inv_summary = {"status": inv_res["status"], "present": inv_res["present"], "checked": inv_res["checked"]}
+        if inv_res["status"] != "pass":
+            for v in inv_res["violations"]:
+                violations.append({
+                    "code": "INVARIANT_VIOLATION",
+                    "file": str(v.get("file", "")),
+                    "detail": str(v.get("detail", "Invariant violation.")),
+                })
+
+        rat_res = ratchet.check_ratchet(snapshot)
+        ratchet_summary = {"status": rat_res["status"], "present": rat_res["present"]}
+        if rat_res["status"] != "pass":
+            for v in rat_res["violations"]:
+                violations.append({
+                    "code": str(v.get("rule_id", "RATCHET_REGRESSION")),
+                    "file": str(v.get("location", "")),
+                    "detail": str(v.get("detail", "Ratchet regression.")),
+                })
+
+        sq_policy = policy if policy_ok else {}
+        sq_violations, sq_summary = _static_quality_section(
+            snapshot, sq_policy, typecheck=typecheck, require_tools=require_tools, local_root=root,
+        )
+        violations.extend(sq_violations)
+
+        diff_text = git_gate.git(root, "diff", "--unified=0", "--no-color", revision).stdout
+        violations.extend(_diff_rule_violations(snapshot, sq_policy, diff_text))
 
     proof_checked = False
     proof_valid = False
@@ -959,8 +1075,10 @@ def ci_verify(
         "tree_sha": tree_sha,
         "assertion_preserved": assert_res["assertion_preserved"],
         "assertion_issues": assert_res["issues"],
-        "invariants": {"status": inv_res["status"], "present": inv_res["present"], "checked": inv_res["checked"]},
-        "ratchet": {"status": rat_res["status"], "present": rat_res["present"]},
+        "policy": {"present": policy_present, "valid": policy_ok},
+        "invariants": inv_summary,
+        "ratchet": ratchet_summary,
+        "static_quality": sq_summary,
         "proof_required": proof_checked,
         "proof_valid": proof_valid if proof_checked else True,
         "proof_classification": proof_classification,

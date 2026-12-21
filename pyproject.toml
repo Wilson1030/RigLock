@@ -1,0 +1,20 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["node_modules", "dist", "dist-release"]
+
+[tool.ruff.lint]
+# High-confidence correctness rules only; stylistic churn is owned by review.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["riglock"]
+exclude = ["(?:^|/)tests/", "(?:^|/)scripts/", "(?:^|/)node_modules/", "(?:^|/)dist/"]
+strict = true
+# JSON payloads are deliberately bare dict/list; strictness stays on everywhere else.
+disallow_any_generics = false
+warn_unused_ignores = true
+no_implicit_reexport = true
+show_error_codes = true

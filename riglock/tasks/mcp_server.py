@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, TextIO
 
 from riglock import __version__
@@ -269,7 +270,8 @@ class RigLockMCPServer:
         method = message.get("method")
         req_id = message.get("id")
         is_notification = "id" not in message
-        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        raw_params = message.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
         if method == "notifications/initialized":
             return None
@@ -340,6 +342,7 @@ def serve_stdio(
         manifest=manifest,
     )
 
+    raw_lines: Iterable[str]
     if stdin is not None:
         raw_lines = stdin
     else:
@@ -358,8 +361,8 @@ def serve_stdio(
         except json.JSONDecodeError as exc:
             err_stream.write(f"riglock mcp: parse error: {exc}\n")
             err_stream.flush()
-            resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
-            out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            error_resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
+            out_stream.write(json.dumps(error_resp, ensure_ascii=False) + "\n")
             out_stream.flush()
             continue
 

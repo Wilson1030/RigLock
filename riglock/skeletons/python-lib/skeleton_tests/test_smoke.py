@@ -13,7 +13,7 @@ import python_lib  # noqa: E402
 
 
 class TestSkeleton(unittest.TestCase):
-    def test_happy_package_imports(self):
+    def test_happy_package_imports(self) -> None:
         self.assertTrue(python_lib.__doc__)
 
 

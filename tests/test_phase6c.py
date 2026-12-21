@@ -794,7 +794,10 @@ class TestTightenedTemplatesAndSkeleton(unittest.TestCase):
     def test_package_files_allowlist_covers_new_modules_skeletons_and_templates(self) -> None:
         pkg = json.loads((PROJECT_ROOT / "package.json").read_text(encoding="utf-8"))
         files = pkg["files"]
-        self.assertIn("riglock/skeletons/**", files)
+        # Skeleton assets ship via explicit extension globs so nested __pycache__ never leaks into tarballs.
+        for pattern in ("riglock/skeletons/**/*.json", "riglock/skeletons/**/*.toml", "riglock/skeletons/**/*.md"):
+            self.assertIn(pattern, files)
+        self.assertNotIn("riglock/skeletons/**", files)
         self.assertIn("riglock/**/*.py", files)
         self.assertIn("riglock/**/*.tmpl", files)
         # Every new Phase 6C module is a .py under riglock/ and the skeleton tree is covered.

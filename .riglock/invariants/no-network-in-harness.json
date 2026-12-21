@@ -1,0 +1,12 @@
+{
+  "schema": "riglock-invariant-v1",
+  "id": "no-network-in-harness",
+  "description": "Harness modules must stay offline: no socket/HTTP/requests imports in the deterministic gate layer.",
+  "rule_type": "forbidden_regex",
+  "pattern": "^\\s*(?:import|from)\\s+(?:socket|urllib|http|requests|httpx)\\b",
+  "path_globs": [
+    "riglock/harnesses/**/*.py"
+  ],
+  "red_example": "import socket\n",
+  "green_example": "import os\n"
+}

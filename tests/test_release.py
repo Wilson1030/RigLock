@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os  # CHANGED
+import os
 import shutil
 import subprocess
 import tarfile
@@ -134,7 +134,7 @@ class TestReleaseBuilder(unittest.TestCase):
                                   encoding="utf-8", errors="replace", check=False)
             self.assertEqual(proc.returncode, 0, f"{ps_name} parse failed: {proc.stderr}\n{proc.stdout}")
 
-    def test_install_sh_safe_staging_refuses_non_riglock_destination(self) -> None:  # CHANGED
+    def test_install_sh_safe_staging_refuses_non_riglock_destination(self) -> None:
         sh_bin = shutil.which("sh")
         if not sh_bin and os.name == "nt":
             git_exec = subprocess.check_output(["git", "--exec-path"], encoding="utf-8").strip()

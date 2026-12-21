@@ -1,0 +1,12 @@
+{
+  "schema": "riglock-invariant-v1",
+  "id": "no-print-in-lib",
+  "description": "Libraries return values instead of printing to stdout.",
+  "rule_type": "forbidden_call",
+  "pattern": "print",
+  "path_globs": [
+    "src/**/*.py"
+  ],
+  "red_example": "print('debug')\n",
+  "green_example": "value = 1\n"
+}

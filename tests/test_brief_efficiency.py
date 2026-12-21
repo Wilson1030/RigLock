@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline pinned-review navigation and bounded-ingestion regressions."""
 
-# // CHANGED: All Git repositories, source fixtures and evidence stay under caller-owned temporary roots.
+# All Git repositories, source fixtures and evidence stay under caller-owned temporary roots.
 from __future__ import annotations
 
 import hashlib
@@ -197,7 +197,7 @@ class BriefEfficiencyTests(unittest.TestCase):
             self.assertTrue(brief.with_name("AUDIT_INDEX.md").is_file())
             self.assertIn("MUTATION_SURVIVOR", brief.read_text())
 
-    # // CHANGED: Within a single gate, classification and checks share pinned statistics and commands.
+    # Within a single gate, classification and checks share pinned statistics and commands.
     def test_gate_snapshot_removes_duplicate_numstats_and_command_reads(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo, summary = _repo(Path(td))
@@ -233,7 +233,7 @@ class BriefEfficiencyTests(unittest.TestCase):
             self.assertEqual(sum(f"{base}:{git_gate.VERIFY}" in c.args for c in separate.call_args_list), 2)
             self.assertEqual((evidence, skipped, mode, decision), (original_ev, original_skip, original_mode, original_decision))
 
-    # // CHANGED: Each call refreshes source state; existing tree-stability rejection is retained.
+    # Each call refreshes source state; existing tree-stability rejection is retained.
     def test_gate_snapshot_refreshes_for_changed_tree_and_rejects_stale_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo, summary = _repo(Path(td))
@@ -252,7 +252,7 @@ class BriefEfficiencyTests(unittest.TestCase):
             self.assertNotEqual(original[3], refreshed[3])
             self.assertEqual(refreshed[4], git_gate.classify(repo, refreshed[0]))
 
-    # // CHANGED: Moving main cannot swap policy or verifier definitions into an existing pinned snapshot.
+    # Moving main cannot swap policy or verifier definitions into an existing pinned snapshot.
     def test_gate_snapshot_keeps_original_main_policy_and_command_definitions(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo, summary = _repo(Path(td))

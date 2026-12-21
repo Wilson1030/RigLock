@@ -320,8 +320,9 @@ class InstallerSupplyChainTests(unittest.TestCase):
             base = Path(tmp)
             archive = base / "riglock-v0.1.0.tar.gz"
             archive.write_bytes(b"payload\n")
+            digest = hashlib.sha256(b"payload\n").hexdigest()
             good = base / "good.txt"
-            good.write_text(f"{hashlib.sha256(b'payload\n').hexdigest()}  riglock-v0.1.0.tar.gz\n", encoding="utf-8")
+            good.write_text(f"{digest}  riglock-v0.1.0.tar.gz\n", encoding="utf-8")
             bad = base / "bad.txt"
             bad.write_text(f"{'0' * 64}  riglock-v0.1.0.tar.gz\n", encoding="utf-8")
             empty = base / "empty.txt"

@@ -141,9 +141,9 @@ class TestModels(unittest.TestCase):
             self.assertEqual(_probe("orca", "codex"), {"codex": [{"id": "gpt-6.8-sol", "efforts": []}]})
             self.assertNotIn("OPENAI_API_KEY", run.call_args.kwargs["env"])
             self.assertNotIn("ANTHROPIC_API_KEY", run.call_args.kwargs["env"])
-            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 5.0)  # CHANGED
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 5.0)
 
-    def test_unversioned_and_multi_version_model_upgrades(self) -> None:  # CHANGED
+    def test_unversioned_and_multi_version_model_upgrades(self) -> None:
         self.assertEqual(model_identity("gemini-helium"), ("", "gemini-helium", ()))
         self.assertEqual(model_identity("gemini-helium-2.1"), ("", "gemini-helium", (2, 1)))
         self.assertEqual(model_identity("gemini-4-hydrogen-2"), ("", "gemini-hydrogen", (4, 2)))
@@ -163,7 +163,7 @@ class TestModels(unittest.TestCase):
                 self.assertEqual((status, err), (0, ""))
                 self.assertEqual([u["new"] for u in json.loads(out)["updates"]], [expected])
 
-    def test_failed_probe_and_fetch_are_not_cached(self) -> None:  # CHANGED
+    def test_failed_probe_and_fetch_are_not_cached(self) -> None:
         url = "https://example.invalid/models"
         with (
             patch("riglock.models.shutil.which", return_value="orca"),
@@ -184,7 +184,7 @@ class TestModels(unittest.TestCase):
                 self.model_command("check", "--json")
             self.assertEqual(probe.call_count, 1)
 
-    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:  # CHANGED
+    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:
         with (
             patch("riglock.models.shutil.which", return_value="orca"),
             patch("riglock.models._probe", return_value={"codex": ["gpt-6.8-sol"]}) as probe,

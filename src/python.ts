@@ -26,7 +26,7 @@ let cachedPython: PythonCandidate | null = null;
 
 function buildPythonEnv(): NodeJS.ProcessEnv {
   const sep = process.platform === "win32" ? ";" : ":";
-  const env = Object.fromEntries( // CHANGED
+  const env = Object.fromEntries(
     Object.keys(process.env).map((name) => [name, /_API_KEY$/i.test(name) ? "" : process.env[name]])
   );
   return {
@@ -45,7 +45,7 @@ export function findPython(): PythonCandidate {
   if (cachedPython) {
     return cachedPython;
   }
-  const probeEnv = Object.fromEntries( // CHANGED
+  const probeEnv = Object.fromEntries(
     ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA"]
       .map((name) => [name, process.env[name]])
   );
@@ -63,7 +63,7 @@ export function findPython(): PythonCandidate {
   throw new Error("Python 3.10+ is required for RigLock core execution but was not found on PATH.");
 }
 
-export function runRiglock(args: string[]): { status: number; stdout: string; stderr: string } { // CHANGED
+export function runRiglock(args: string[]): { status: number; stdout: string; stderr: string } {
   const py = findPython();
   const env = buildPythonEnv();
   const res = spawnSync(py.cmd, [...py.prefixArgs, "-B", "-m", "riglock", ...args], {
@@ -75,7 +75,7 @@ export function runRiglock(args: string[]): { status: number; stdout: string; st
   return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 
-export function runRiglockInTerminal(args: string[]): number { // CHANGED
+export function runRiglockInTerminal(args: string[]): number {
   const py = findPython();
   const res = spawnSync(py.cmd, [...py.prefixArgs, "-B", "-m", "riglock", ...args], {
     env: buildPythonEnv(),
@@ -85,7 +85,7 @@ export function runRiglockInTerminal(args: string[]): number { // CHANGED
   return res.status ?? 1;
 }
 
-export class PythonProcessError extends Error { // CHANGED
+export class PythonProcessError extends Error {
   constructor(readonly status: number, readonly stderr: string, message: string) {
     super(message);
   }

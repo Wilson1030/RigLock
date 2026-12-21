@@ -600,7 +600,8 @@ def verify_public_signature_lock(repo: str | Path, snapshot: Mapping[str, Any]) 
         locked = interfaces.get(fid)
         if not isinstance(locked, list) or not locked:
             continue
-        feat = features.get(fid) if isinstance(features.get(fid), Mapping) else {}
+        raw_feat = features.get(fid)
+        feat: Mapping[str, Any] = raw_feat if isinstance(raw_feat, Mapping) else {}
         owned = [str(p) for p in (feat.get("owned_files") or []) if isinstance(p, str)]
         default_file = next((_norm_rel(p) for p in owned if _norm_rel(p) and str(_norm_rel(p)).endswith(".py")), None)
         for raw_sig in locked:
@@ -1154,7 +1155,7 @@ def validate_closed_loop_contract(repo: str | Path) -> dict[str, Any]:
         "non_goals": [item.strip() for item in non_goals],
         "io_contract": io_contract if io_ok else "",
         "unmeasured": [str(item) for item in unmeasured],
-        "skeleton_defaults": {str(k): str(v) for k, v in dict(skeleton_defaults).items()},
+        "skeleton_defaults": {str(k): str(v) for k, v in dict(skeleton_defaults or {}).items()},
         "skeleton_defaults_hash": str(skeleton_hash or ""),
         "skeleton": skeleton["files"],
         "feature_map_sha256": sha256_hex(feature_map_bytes),

@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import subprocess
-import sys  # CHANGED
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestWizard(unittest.TestCase):
-    def setUp(self) -> None:  # CHANGED
+    def setUp(self) -> None:
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
         root = Path(state.name)
@@ -37,7 +37,7 @@ class TestWizard(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:  # CHANGED
+    def test_dry_run_reconfigure_writes_no_model_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target = root / "workspace"
@@ -56,7 +56,7 @@ class TestWizard(unittest.TestCase):
             self.assertEqual(res["status"], "ok")
             self.assertEqual(list(state.rglob("*.json")) if state.exists() else [], [])
 
-    def test_python_optional_actions_require_interactive_init(self) -> None:  # CHANGED
+    def test_python_optional_actions_require_interactive_init(self) -> None:
         cases = ((True, False, True, "", False), (False, True, True, "", False),
                  (False, False, False, "", False), (False, False, True, "1", False),
                  (False, False, True, "", True))
@@ -87,7 +87,7 @@ class TestWizard(unittest.TestCase):
                 self.assertEqual(install.call_count, int(offered))
                 self.assertEqual(star.call_count, int(offered))
 
-    def test_node_optional_actions_are_skipped_in_automation(self) -> None:  # CHANGED
+    def test_node_optional_actions_are_skipped_in_automation(self) -> None:
         node = shutil.which("node")
         entry = REPO_ROOT / "dist" / "wizard.js"
         if not node or not entry.is_file():
@@ -202,7 +202,7 @@ process.exitCode = await runNodeWizard({targetDir, host: 'generic', preset: 'gat
             self.assertFalse((repo / ".git" / "hooks" / "pre-commit").exists())
             self.assertFalse(unsafe_key.exists())
 
-    def test_existing_invalid_key_and_external_evidence_fail_before_install(self) -> None:  # CHANGED
+    def test_existing_invalid_key_and_external_evidence_fail_before_install(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo = base / "repo"
@@ -333,7 +333,7 @@ process.exitCode = await runNodeWizard({targetDir, host: 'generic', preset: 'gat
         self.assertEqual(bad_theme.returncode, 2)
 
         for args in (["doctor", "--bogus"], ["upgrade", "--host", "bogus"], ["demo", "--bogus"],
-                     ["init", "--yes", "--bogus"], ["reconfigure", "--yes", "--bogus"]):  # CHANGED
+                     ["init", "--yes", "--bogus"], ["reconfigure", "--yes", "--bogus"]):
             with self.subTest(args=args):
                 node = subprocess.run([node_bin, str(REPO_ROOT / "bin" / "riglock.js"), *args], cwd=REPO_ROOT,
                                       capture_output=True, encoding="utf-8", errors="replace")

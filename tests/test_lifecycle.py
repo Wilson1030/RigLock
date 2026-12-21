@@ -77,7 +77,7 @@ class TestLifecycle(unittest.TestCase):
             self.assertTrue((repo / ".riglock" / "manifest.json").is_file())
             self.assertTrue((repo / ".riglock" / "install-state.json").is_file())
 
-            nested = repo / "nested"  # CHANGED
+            nested = repo / "nested"
             nested.mkdir()
             # Bare upgrade from a subdirectory without --host or --target.
             up_proc = subprocess.run(
@@ -168,7 +168,7 @@ class TestLifecycle(unittest.TestCase):
                 )
                 os.chmod(fake_bin, 0o755)
 
-            (repo / ".project").mkdir()  # CHANGED
+            (repo / ".project").mkdir()
             (repo / ".project" / "RISK_POLICY.json").write_text("{}", encoding="utf-8")
             res_bl = spine_adapter.run_with_spine(
                 "auto",
@@ -233,7 +233,7 @@ class TestLifecycle(unittest.TestCase):
                     subprocess.run(["git", "add", "b.py"], cwd=str(wt2), check=True)
                     subprocess.run(["git", "commit", "-m", "feat: b"], cwd=str(wt2), check=True, capture_output=True)
                     _run_gate("gate", "--repo", str(repo), "--task", "t2", "--requested-mode", "fast", "--hmac-key-file", str(key_file))
-                    # // CHANGED: a clean branch at the same commit is still the wrong destination.
+                    # a clean branch at the same commit is still the wrong destination.
                     merge_args = ("merge", "--repo", str(repo), "--task", "t2", "--hmac-key-file", str(key_file))
                     subprocess.run(["git", "switch", "-qc", "other"], cwd=repo, check=True)
                     with self.assertRaises(subprocess.CalledProcessError) as failed:

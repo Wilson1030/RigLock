@@ -40,6 +40,7 @@ class TestSanitization(unittest.TestCase):
                 or rel.startswith("node_modules/")
                 or rel.startswith("dist/")
                 or rel.startswith("dist-release/")
+                or rel.startswith((".mypy_cache/", ".ruff_cache/", ".pytest_cache/"))
                 or "__pycache__/" in rel
             ):
                 continue
@@ -51,7 +52,7 @@ class TestSanitization(unittest.TestCase):
                 if match:
                     violations.append(f"{rel}:{idx}: matched {match.group(0)!r}")
 
-        self.assertEqual(violations, [], f"Personal data leakage detected:\n" + "\n".join(violations))
+        self.assertEqual(violations, [], "Personal data leakage detected:\n" + "\n".join(violations))
 
 
 if __name__ == "__main__":

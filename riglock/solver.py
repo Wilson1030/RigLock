@@ -17,7 +17,7 @@ TIERS: tuple[str, ...] = (
     "TIER_RESEARCH_EXTERNAL",
 )
 
-TIER_ROLES: dict[str, str] = {  # // CHANGED: sent only for the selected role.
+TIER_ROLES: dict[str, str] = {  # sent only for the selected role.
     "TIER_ORCHESTRATE": "Check ownership once per wave. Dispatch disjoint ready scopes and deliver verified results.",
     "TIER_RECON": "Resolve unmapped questions with paths, line ranges, tests and remaining gaps.",
     "TIER_BUILD_LIGHT": "Own bounded docs, config or formatting edits through validation and one repair.",
@@ -73,8 +73,8 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "strong": "gemini-4-hydrogen",
         "heavy": "gemini-4-neon",
         "fast": "gemini-4-flash",
-        "coding": "gemini-helium",  # CHANGED
-        "alternatives": ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-flash"],  # CHANGED
+        "coding": "gemini-helium",
+        "alternatives": ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-flash"],
     },
     "deepseek": {
         "agent": "pi",
@@ -169,7 +169,8 @@ def _slot(provider: str, cost_profile: str, tier: str) -> str:
 
 
 def _model(provider: str, cost_profile: str, tier: str) -> str:
-    return PROVIDER_CATALOG[provider][_slot(provider, cost_profile, tier)]
+    model_id: str = PROVIDER_CATALOG[provider][_slot(provider, cost_profile, tier)]
+    return model_id
 
 
 def _tier_entry(

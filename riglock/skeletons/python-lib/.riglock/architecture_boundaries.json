@@ -1,0 +1,11 @@
+{
+  "schema": "riglock-architecture-boundaries-v1",
+  "architecture_boundaries": [
+    {
+      "rule_id": "LIB_MUST_NOT_IMPORT_TESTS",
+      "from_glob": "src/**/*.py",
+      "forbid_import": "tests",
+      "fix_hint": "Library code must not depend on test modules; move shared fixtures into src/python_lib/."
+    }
+  ]
+}

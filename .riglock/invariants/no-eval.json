@@ -1,0 +1,12 @@
+{
+  "schema": "riglock-invariant-v1",
+  "id": "no-eval",
+  "description": "Never call eval() anywhere in RigLock.",
+  "rule_type": "forbidden_call",
+  "pattern": "eval",
+  "path_globs": [
+    "riglock/**/*.py"
+  ],
+  "red_example": "eval('1')\n",
+  "green_example": "int('1')\n"
+}

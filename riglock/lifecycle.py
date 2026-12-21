@@ -23,7 +23,7 @@ from riglock.adapters import (
     load_owned_install_state,
     resolve_git_hooks_dir,
     resolve_git_toplevel,
-    uninstall_git_resources,  # CHANGED
+    uninstall_git_resources,
 )
 from riglock.detect import detect_environment
 from riglock.dispatch import DispatchError, resolve_hmac_key_file, validate_hmac_key
@@ -73,7 +73,7 @@ def infer_install_context(
     """Infer target_root, host, dept_dir, manifest_path, install_state, and repo_root."""
     resolved_target = Path(target_root or repo_root or Path.cwd()).expanduser().resolve()
     git_candidate = Path(repo_root).expanduser().resolve() if repo_root is not None else resolved_target
-    resolved_repo = resolve_git_toplevel(git_candidate) if is_git_repo(git_candidate) else None  # CHANGED
+    resolved_repo = resolve_git_toplevel(git_candidate) if is_git_repo(git_candidate) else None
     if target_root is None and repo_root is None and dept_dir is None and resolved_repo is not None:
         if not any(load_owned_install_state(resolved_target / name / "install-state.json", resolved_target)
                    for name in (".riglock", "dept")):
@@ -179,7 +179,7 @@ def run_doctor(
     from riglock.harnesses import spine_adapter
 
     bitelock_bin = spine_adapter.detect_bitelock_binary()
-    spine_backend = "python"  # CHANGED
+    spine_backend = "python"
     checks.append(
         _check_entry(
             "spine",
@@ -277,7 +277,7 @@ def run_upgrade(
     )
     resolved_host = ctx["host"]
     root: Path = ctx["target_root"]
-    if not resolved_host or (host is None and not ctx["state"]):  # CHANGED
+    if not resolved_host or (host is None and not ctx["state"]):
         return {
             "status": "error",
             "error": f"No existing RigLock installation found in {root}; pass --host explicitly or run `riglock init` first.",
@@ -378,7 +378,7 @@ def run_uninstall(
     hook_result: dict[str, Any] | None = None
     exclude_result: dict[str, Any] | None = None
 
-    if state and resolved_repo is not None and is_git_repo(root) and resolve_git_toplevel(root) == resolved_repo:  # CHANGED
+    if state and resolved_repo is not None and is_git_repo(root) and resolve_git_toplevel(root) == resolved_repo:
         hook_result, exclude_result = uninstall_git_resources(resolved_repo)
 
     root_res = root.resolve()

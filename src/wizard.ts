@@ -1,8 +1,8 @@
 import * as p from "@clack/prompts";
-import { spawn } from "node:child_process"; // CHANGED
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { findPython, PACKAGE_ROOT, runRiglockInTerminal, runRiglockJson } from "./python.js"; // CHANGED
+import { findPython, PACKAGE_ROOT, runRiglockInTerminal, runRiglockJson } from "./python.js";
 import { Palette, ThemeName, createPalette } from "./theme.js";
 
 export type HostName = "orca" | "claude-code" | "codex" | "cursor" | "grok" | "gemini" | "deepseek" | "generic";
@@ -22,7 +22,7 @@ export interface WizardOptions {
   costProfile?: CostProfile;
   force?: boolean;
   installHook?: boolean;
-  catalogFlags?: string[]; // CHANGED
+  catalogFlags?: string[];
 }
 
 interface DetectOutput {
@@ -134,7 +134,7 @@ function formatRoutingLines(solved: SolvedOutput, pal: Palette): string[] {
   return lines;
 }
 
-async function runOptionalAction(action: "_install_bitelock" | "_star_riglock"): Promise<void> { // CHANGED
+async function runOptionalAction(action: "_install_bitelock" | "_star_riglock"): Promise<void> {
   const python = findPython();
   const child = spawn(
     python.cmd,
@@ -188,7 +188,7 @@ function runDoctorChecks(applied: ApplyOutput, targetDir: string, dryRun: boolea
 export async function runNodeWizard(options: WizardOptions): Promise<number> {
   const pal = createPalette(options.theme ?? "blue", Boolean(options.noColor));
   const interactive = !options.yes && Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
-  const offerExtras = interactive && !options.dryRun && !options.reconfigure && !process.env.CI; // CHANGED
+  const offerExtras = interactive && !options.dryRun && !options.reconfigure && !process.env.CI;
 
   const defaultsArgs = ["defaults", "--preset", options.preset ?? "auto"];
   if (options.reconfigure) defaultsArgs.push("--reconfigure");
@@ -205,35 +205,35 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   let userLanguage = defaults.user_language;
   let providers = defaults.providers;
   let costProfile: CostProfile = defaults.cost_profile;
-  let preserveManifest = (options.preset ?? "auto") === "auto" && !options.costProfile; // CHANGED
-  const checkModels = () => runRiglockInTerminal([ // CHANGED
+  let preserveManifest = (options.preset ?? "auto") === "auto" && !options.costProfile;
+  const checkModels = () => runRiglockInTerminal([
     "models", "check", "--startup", "--target-dir", targetDir, "--host", host,
-    ...(!interactive || options.dryRun ? ["--yes"] : []), ...(options.dryRun ? ["--no-cache"] : []), // CHANGED
+    ...(!interactive || options.dryRun ? ["--yes"] : []), ...(options.dryRun ? ["--no-cache"] : []),
     ...(options.catalogFlags ?? []),
   ]);
-  const routingArgs = () => preserveManifest ? ["--target-dir", targetDir, "--host", host] : []; // CHANGED
+  const routingArgs = () => preserveManifest ? ["--target-dir", targetDir, "--host", host] : [];
 
   const headerTitle = options.reconfigure
     ? "RigLock Reconfigure - Local Only · Zero Telemetry"
     : "RigLock Init - Local Only · Zero Telemetry";
 
   if (!interactive) {
-    const modelStatus = checkModels(); // CHANGED
+    const modelStatus = checkModels();
     if (modelStatus) return modelStatus;
     console.log();
     console.log(`  ${pal.pill(" RigLock v0.2.0 ")}  ${pal.gray(headerTitle)}`);
-    console.log(`  ${pal.rail("│")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
-    console.log(`  ${pal.rail("│")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 2/5")}  ${pal.bold("Local Environment & Subscription Scan")}`);
-    console.log(`  ${pal.rail("│")}  ${pal.gray("100% local · zero telemetry · keys never read")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}  ${pal.gray("100% local · zero telemetry · keys never read")}`);
     console.log(`  ${pal.green("✓")}  Confirmed providers: ${providers.length ? providers.join(", ") : "none (gate-only)"}`);
-    console.log(`  ${pal.rail("│")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}`);
 
     const { data: solved } = runRiglockJson<SolvedOutput>([
       "solve",
-      ...routingArgs(), // CHANGED
+      ...routingArgs(),
       "--cost-profile",
       costProfile,
       "--providers",
@@ -241,10 +241,10 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     ]);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 3/5")}  ${pal.bold("Deterministic Tier Routing")}`);
     for (const line of formatRoutingLines(solved, pal)) {
-      console.log(`  ${pal.rail("│")}  ${line}`); // CHANGED
+      console.log(`  ${pal.rail("│")}  ${line}`);
     }
     console.log(`  ${pal.green("✓")}  Routing locked (${solved.mode}, ${solved.cost_profile})`);
-    console.log(`  ${pal.rail("│")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}`);
 
     const installHook = options.installHook ?? false;
     const { data: applied } = runRiglockJson<ApplyOutput>(
@@ -254,24 +254,24 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 4/5")}  ${pal.bold(options.dryRun ? "Dry-Run Simulation (no files written)" : "Non-Invasive Installation")}`);
     if (options.dryRun) {
       for (const act of applied.planned_actions ?? []) {
-        console.log(`  ${pal.rail("│")}  [dry-run] ${act}`); // CHANGED
+        console.log(`  ${pal.rail("│")}  [dry-run] ${act}`);
       }
-      console.log(`  ${pal.rail("│")}  [dry-run] No target configuration files modified`); // CHANGED
+      console.log(`  ${pal.rail("│")}  [dry-run] No target configuration files modified`);
       console.log(`  ${pal.green("✓")}  Dry-run complete (no target configuration files modified)`);
     } else {
-      console.log(`  ${pal.rail("│")}  Rendered ${applied.adapter?.written_files.length ?? 0} managed file(s) for ${host}`); // CHANGED
+      console.log(`  ${pal.rail("│")}  Rendered ${applied.adapter?.written_files.length ?? 0} managed file(s) for ${host}`);
       const preservedCount = applied.adapter?.preserved_user_files?.length ?? 0;
       if (preservedCount > 0) {
         console.log(`  ${pal.yellow("●")}  ${pal.yellow(`Preserved ${preservedCount} existing user file(s) (pass --force to overwrite)`)}`);
       }
       if (applied.hook) {
-        console.log(`  ${pal.rail("│")}  Git pre-commit hook: ${applied.hook.action}`); // CHANGED
+        console.log(`  ${pal.rail("│")}  Git pre-commit hook: ${applied.hook.action}`);
       } else if (applied.is_git_repo) {
-        console.log(`  ${pal.rail("│")}  Git pre-commit hook: hook-free mode (run 'riglock check' manually or in CI)`); // CHANGED
+        console.log(`  ${pal.rail("│")}  Git pre-commit hook: hook-free mode (run 'riglock check' manually or in CI)`);
       }
       console.log(`  ${pal.green("✓")}  Installation complete`);
     }
-    console.log(`  ${pal.rail("│")}`); // CHANGED
+    console.log(`  ${pal.rail("│")}`);
 
     const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 5/5")}  ${pal.bold("Health Check (riglock doctor)")}`);
@@ -324,7 +324,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return 1;
   }
   userLanguage = String(langAns);
-  const modelStatus = checkModels(); // CHANGED
+  const modelStatus = checkModels();
   if (modelStatus) return modelStatus;
 
   p.log.info(
@@ -342,7 +342,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     p.cancel("Setup cancelled.");
     return 1;
   }
-  const selectedProviders = provAns as string[]; // CHANGED
+  const selectedProviders = provAns as string[];
   if (providers.length !== selectedProviders.length || providers.some((provider) => !selectedProviders.includes(provider))) {
     preserveManifest = false;
   }
@@ -350,7 +350,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
 
   let { data: solved } = runRiglockJson<SolvedOutput>([
     "solve",
-    ...routingArgs(), // CHANGED
+    ...routingArgs(),
     "--cost-profile",
     costProfile,
     "--providers",
@@ -372,12 +372,13 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return 1;
   }
   if (routeAction === "lean" || routeAction === "full") {
-    preserveManifest = false; // CHANGED
+    preserveManifest = false;
     costProfile = routeAction;
     solved = runRiglockJson<SolvedOutput>(["solve", "--cost-profile", costProfile, "--providers", ...providers]).data;
   } else if (routeAction === "single") {
-    preserveManifest = false; // CHANGED
-    const primary = providers.length ? [providers[0]] : ["anthropic"];
+    preserveManifest = false;
+    const [primaryProvider] = providers;
+    const primary = primaryProvider ? [primaryProvider] : ["anthropic"];
     solved = runRiglockJson<SolvedOutput>(["solve", "--cost-profile", costProfile, "--providers", ...primary]).data;
   }
 
@@ -411,7 +412,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   );
   spin.stop(options.dryRun ? "[dry-run] No target configuration files modified" : "Installation complete");
 
-  if (offerExtras && !envInfo.tools.bitelock.available) { // CHANGED
+  if (offerExtras && !envInfo.tools.bitelock.available) {
     const install = await p.confirm({ message: "Optional: Install BiteLock Rust spine now?", initialValue: false });
     if (install === true) await runOptionalAction("_install_bitelock");
   }
@@ -419,7 +420,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
   p.note(doc.lines.join("\n"), `Step 5/5 · Doctor (${doc.status})`);
 
-  if (offerExtras && doc.status !== "fail") { // CHANGED
+  if (offerExtras && doc.status !== "fail") {
     const star = await p.confirm({ message: "Optional: Star Wilson1030/riglock (and BiteLock) on GitHub?", initialValue: false });
     if (star === true) await runOptionalAction("_star_riglock");
   }

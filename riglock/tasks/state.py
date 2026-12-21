@@ -13,8 +13,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,7 @@ _GUARD_DEPTH: dict[str, int] = {}
 
 
 @contextmanager
-def _repo_guard(repo: Path, root: Path):
+def _repo_guard(repo: Path, root: Path) -> Iterator[None]:
     """Serialize lock/state transactions across threads and processes for one repo."""
     lock_path = ledger.repo_state_dir(repo, root) / ".tasks.lock"
     key = str(lock_path)
@@ -247,7 +247,7 @@ def _pid_alive(pid: Any) -> bool:
         return False
     if pid <= 0:
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
 
         kernel32 = ctypes.windll.kernel32
@@ -458,7 +458,7 @@ class TaskManager:
                 states.append(data)
         return states
 
-    def _guard(self):
+    def _guard(self) -> AbstractContextManager[None]:
         return _repo_guard(self.repo, self.root)
 
     # --- locks ---------------------------------------------------------

@@ -90,9 +90,9 @@ def _import_fan_in(repo: Path, files: list[tuple[str, Path]]) -> Counter[str]:
                             targets.add(target)
         elif fpath.suffix.lower() in ratchet.TS_JS_EXTS:
             for match in ratchet._TS_IMPORT_RE.finditer(source):
-                target = ratchet._resolve_ts_import(rel, match.group(1), path_set)
-                if target and target != rel:
-                    targets.add(target)
+                ts_target = ratchet._resolve_ts_import(rel, match.group(1), path_set)
+                if ts_target and ts_target != rel:
+                    targets.add(ts_target)
         for target in targets:
             fan_in[target] += 1
     return fan_in

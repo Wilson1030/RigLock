@@ -12,11 +12,11 @@ from typing import Any, Sequence
 from riglock import __version__
 from riglock.adapters import (
     SUPPORTED_HOSTS,
-    install_git_resources,  # CHANGED
+    install_git_resources,
     install_host_adapter,
     is_git_repo,
 )
-from riglock.detect import PROVIDER_BY_KEY, _sanitized_probe_env, detect_environment  # CHANGED
+from riglock.detect import PROVIDER_BY_KEY, _sanitized_probe_env, detect_environment
 from riglock.dispatch import ensure_hmac_key, resolve_hmac_key_file
 from riglock.lifecycle import infer_install_context, run_doctor
 from riglock.solver import COST_PROFILES, PROVIDER_PRIORITY, TIERS, canonical_hash, solve_tiers
@@ -67,7 +67,7 @@ def _enable_windows_vt() -> None:
     try:
         import ctypes
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32
         handle = kernel32.GetStdHandle(-11)
         mode = ctypes.c_uint32()
         if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
@@ -102,17 +102,17 @@ class ThemePalette:
         self.dim = "\x1b[2m"
         if self.theme == "purple":
             self.accent = "\x1b[38;2;167;139;250m" if tc else "\x1b[95m"
-            self.accent_bg = "\x1b[48;2;139;108;193m\x1b[38;2;10;10;13m" if tc else "\x1b[45m\x1b[97m"  # CHANGED
+            self.accent_bg = "\x1b[48;2;139;108;193m\x1b[38;2;10;10;13m" if tc else "\x1b[45m\x1b[97m"
         else:
             self.accent = "\x1b[38;2;10;132;255m" if tc else "\x1b[94m"
-            self.accent_bg = "\x1b[48;2;10;132;255m\x1b[38;2;10;10;13m" if tc else "\x1b[44m\x1b[97m"  # CHANGED
+            self.accent_bg = "\x1b[48;2;10;132;255m\x1b[38;2;10;10;13m" if tc else "\x1b[44m\x1b[97m"
 
         self.green = "\x1b[38;2;48;209;88m" if tc else "\x1b[32m"
         self.yellow = "\x1b[38;2;255;159;10m" if tc else "\x1b[33m"
         self.red = "\x1b[38;2;255;69;58m" if tc else "\x1b[31m"
-        self.gray = "\x1b[38;2;161;161;166m" if tc else "\x1b[90m"  # CHANGED
-        self.rail = "\x1b[38;2;99;99;102m" if tc else self.gray  # CHANGED
-        self.white = "\x1b[38;2;245;245;247m" if tc else "\x1b[97m"  # CHANGED
+        self.gray = "\x1b[38;2;161;161;166m" if tc else "\x1b[90m"
+        self.rail = "\x1b[38;2;99;99;102m" if tc else self.gray
+        self.white = "\x1b[38;2;245;245;247m" if tc else "\x1b[97m"
 
     def paint(self, text: str, *codes: str) -> str:
         if not self.enabled or not codes:
@@ -177,7 +177,7 @@ def _safe_print(text: str = "") -> None:
         print(text.encode(enc, errors="replace").decode(enc, errors="replace"))
 
 
-def _confirm_optional(prompt: str) -> bool:  # CHANGED
+def _confirm_optional(prompt: str) -> bool:
     try:
         return input(f"  {prompt} [y/N] ").strip().lower() in {"y", "yes"}
     except (EOFError, KeyboardInterrupt):
@@ -185,7 +185,7 @@ def _confirm_optional(prompt: str) -> bool:  # CHANGED
         return False
 
 
-def _install_bitelock() -> None:  # CHANGED
+def _install_bitelock() -> None:
     import hashlib
     import subprocess
     import tempfile
@@ -212,7 +212,7 @@ def _install_bitelock() -> None:  # CHANGED
         _safe_print("BiteLock installation did not complete. Continuing with the Python gate.")
 
 
-def _star_riglock() -> None:  # CHANGED
+def _star_riglock() -> None:
     import subprocess
 
     env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
@@ -239,7 +239,7 @@ class WizardUI:
         self.interactive = interactive
 
     def rail(self) -> str:
-        return self.p.paint("│", self.p.rail)  # CHANGED
+        return self.p.paint("│", self.p.rail)
 
     def header(self, subtitle: str = "RigLock Init - Local Only · Zero Telemetry") -> None:
         _safe_print()
@@ -411,7 +411,7 @@ def smart_default_target(host: str, explicit_target: str | None = None) -> Path:
     if explicit_target:
         return Path(explicit_target).expanduser().resolve()
     cwd = Path.cwd().resolve()
-    if is_git_repo(cwd) or any((cwd / dept / "manifest.json").is_file() for dept in ("dept", ".riglock")):  # CHANGED
+    if is_git_repo(cwd) or any((cwd / dept / "manifest.json").is_file() for dept in ("dept", ".riglock")):
         return cwd
     if host == "orca":
         return (Path.home() / ".orca" / "bots" / "riglock-coordinator").resolve()
@@ -433,7 +433,7 @@ def resolve_wizard_defaults(
     initial_host = host or (detected_hosts[0] if detected_hosts else "generic")
     initial_target = smart_default_target(initial_host, target_dir)
 
-    ctx = infer_install_context(target_root=initial_target, host=host)  # CHANGED
+    ctx = infer_install_context(target_root=initial_target, host=host)
     existing = ctx["manifest"]
     state = ctx["state"]
 
@@ -451,7 +451,7 @@ def resolve_wizard_defaults(
     )
 
     detected_providers = infer_detected_providers(env_info)
-    if isinstance(existing.get("model_tiers"), dict):  # CHANGED
+    if isinstance(existing.get("model_tiers"), dict):
         rank = {p: idx for idx, p in enumerate(PROVIDER_PRIORITY)}
         found_existing = {
             spec.get("provider")
@@ -478,7 +478,7 @@ def resolve_wizard_defaults(
     }
 
 
-def existing_routing(target_dir: str, host: str | None, solved: dict) -> dict:  # CHANGED
+def existing_routing(target_dir: str, host: str | None, solved: dict) -> dict:
     manifest = infer_install_context(target_root=target_dir, host=host)["manifest"]
     tiers = manifest.get("model_tiers")
     if not isinstance(tiers, dict):
@@ -596,7 +596,7 @@ def apply_configuration(
             ],
         }
 
-    # CHANGED: Validate the location and existing key before writing adapter files or hooks.
+# Validate the location and existing key before writing adapter files or hooks.
     hmac_res = ensure_hmac_key(hmac_path, repo_root=target if is_git else None)
 
     adapter_res = install_host_adapter(
@@ -642,12 +642,12 @@ def run_wizard(
     force: bool = False,
     install_hook: bool | None = None,
     json_output: bool = False,
-    catalog_options: argparse.Namespace | None = None,  # CHANGED
+    catalog_options: argparse.Namespace | None = None,
 ) -> dict[str, Any]:
     """Run the 5-step RigLock setup/reconfigure wizard."""
     palette = ThemePalette(theme=theme, no_color=no_color)
     interactive = _is_interactive_tty(assume_yes) and not json_output
-    offer_extras = interactive and not (assume_yes or dry_run or reconfigure or os.environ.get("CI"))  # CHANGED
+    offer_extras = interactive and not (assume_yes or dry_run or reconfigure or os.environ.get("CI"))
     ui = WizardUI(palette, interactive=interactive)
 
     defaults = resolve_wizard_defaults(
@@ -662,13 +662,13 @@ def run_wizard(
     selected_cost_profile = defaults["cost_profile"]
     selected_providers = list(defaults["providers"])
     solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
-    preserve_manifest = preset == "auto" and cost_profile is None  # CHANGED
+    preserve_manifest = preset == "auto" and cost_profile is None
     checked_manifests: set[Path] = set()
     model_options = catalog_options or argparse.Namespace(
         yes=assume_yes, dry_run=dry_run, json=json_output, no_color=no_color,
         no_cache=False, offline=False, catalog=None, catalog_url=None, ttl_hours=24.0)
-    if dry_run:  # CHANGED
-        model_options.no_cache = True  # CHANGED
+    if dry_run:
+        model_options.no_cache = True
 
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
@@ -696,7 +696,7 @@ def run_wizard(
             step = 2
 
         elif step == 2:
-            manifest = infer_install_context(target_root=selected_target, host=selected_host)["manifest_path"]  # CHANGED
+            manifest = infer_install_context(target_root=selected_target, host=selected_host)["manifest_path"]
             if manifest and manifest not in checked_manifests:
                 from riglock.models import startup_check
 
@@ -721,7 +721,7 @@ def run_wizard(
                 if went_back:
                     step = 1
                     continue
-                if set(chosen_providers) != set(selected_providers):  # CHANGED
+                if set(chosen_providers) != set(selected_providers):
                     preserve_manifest = False
                 selected_providers = chosen_providers
                 solved = solve_tiers(selected_providers, cost_profile=selected_cost_profile)
@@ -732,7 +732,7 @@ def run_wizard(
             step = 3
 
         elif step == 3:
-            if preserve_manifest:  # CHANGED
+            if preserve_manifest:
                 solved = existing_routing(selected_target, selected_host, solved)
             if not json_output:
                 ui.step_start(3, 5, "Deterministic Tier Routing", "Preview of the 8-tier assignment and verification boundary.")
@@ -748,10 +748,10 @@ def run_wizard(
                     step = 2
                     continue
                 if action == "custom":
-                    preserve_manifest = False  # CHANGED
+                    preserve_manifest = False
                     solved = _customize_tiers(ui, solved, selected_providers)
                 elif action == "single":
-                    preserve_manifest = False  # CHANGED
+                    preserve_manifest = False
                     primary = [selected_providers[0]] if selected_providers else ["anthropic"]
                     solved = solve_tiers(primary, cost_profile=selected_cost_profile)
             if not json_output:
@@ -779,7 +779,7 @@ def run_wizard(
             install_res = apply_configuration(
                 host=selected_host, target_dir=selected_target, solved=solved,
                 user_language=selected_lang, dry_run=dry_run,
-                preserve_manifest=preserve_manifest, force=force, install_hook=effective_install_hook,  # CHANGED
+                preserve_manifest=preserve_manifest, force=force, install_hook=effective_install_hook,
             )
             if not json_output:
                 if dry_run:
@@ -804,7 +804,7 @@ def run_wizard(
             step = 5
 
         elif step == 5:
-            if offer_extras and not env_info["tools"]["bitelock"]["available"]:  # CHANGED
+            if offer_extras and not env_info["tools"]["bitelock"]["available"]:
                 if _confirm_optional("Optional: Install BiteLock Rust spine now?"):
                     _install_bitelock()
             if not json_output:
@@ -823,7 +823,7 @@ def run_wizard(
                     sym, color = glyphs.get(chk["status"], ("●", ui.p.red))
                     ui.info(f"{ui.p.paint(sym, color)} {chk['name']:<10} {chk['detail']}")
                 ui.step_done(f"Doctor status: {doctor_res['status']}")
-                if offer_extras and doctor_res["status"] != "fail":  # CHANGED
+                if offer_extras and doctor_res["status"] != "fail":
                     if _confirm_optional("Optional: Star Wilson1030/riglock (and BiteLock) on GitHub?"):
                         _star_riglock()
                 ui.outro("RigLock is ready." if not dry_run else "RigLock dry-run finished.", [
@@ -843,15 +843,31 @@ def run_wizard(
 
 def add_wizard_arguments(parser: argparse.ArgumentParser) -> None:
     """Attach shared wizard CLI flags to an argparse parser."""
-    from riglock.cli import add_wizard_arguments as _add_wizard_arguments
+    parser.add_argument("--theme", choices=THEMES, default="blue", help="UI accent theme (default: blue)")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+    parser.add_argument("--yes", "-y", action="store_true", help="Accept defaults non-interactively")
+    parser.add_argument("--preset", choices=PRESETS, default="auto", help="Provider preset for non-interactive runs")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
+    parser.add_argument("--target-dir", default=None, help="Target workspace or repository directory")
+    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default=None, help="Target host runtime")
+    parser.add_argument("--user-language", "--language", dest="user_language", default=None, help="User-reply language")
+    parser.add_argument("--cost-profile", choices=COST_PROFILES, default=None, help="Solver cost profile")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing user-owned host files")
+    hook_group = parser.add_mutually_exclusive_group()
+    hook_group.add_argument("--with-hook", dest="install_hook", action="store_true", default=None,
+                            help="Install opt-in pre-commit Git hook (chains existing hooks)")
+    hook_group.add_argument("--no-hook", dest="install_hook", action="store_false",
+                            help="Skip Git hook installation (default; use 'riglock check' manually or in CI)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON result instead of wizard UI")
+    from riglock.models import add_catalog_arguments
 
-    _add_wizard_arguments(parser)
+    add_catalog_arguments(parser)
 
 
 def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int:
-    from riglock.cli import _configure_utf8_stdio
+    from riglock.stdio import configure_utf8_stdio
 
-    _configure_utf8_stdio()
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="riglock-init", description="RigLock Interactive Setup Wizard")
     add_wizard_arguments(parser)
     args = parser.parse_args(argv)
@@ -869,7 +885,7 @@ def main(argv: Sequence[str] | None = None, *, reconfigure: bool = False) -> int
         force=args.force,
         install_hook=args.install_hook,
         json_output=args.json,
-        catalog_options=args,  # CHANGED
+        catalog_options=args,
     )
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
