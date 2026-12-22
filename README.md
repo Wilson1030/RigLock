@@ -11,7 +11,7 @@ Coding agents frequently verify their own edits, skip checks under context press
 
 https://github.com/user-attachments/assets/093bf743-50d0-4e1d-b059-e7f89d7c39f4
 
-The 40-second walkthrough covers installation options, the five-step wizard, owner-approved model updates, and a zero-token gate that passes after a local Strike-1 fix.
+The 40-second walkthrough covers installation options, provider discovery, deterministic 8-tier routing, opt-in guardrails and model updates, and the offline zero-key `riglock demo` verification flow.
 
 ## Installation
 
