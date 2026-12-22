@@ -9,7 +9,7 @@
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-https://github.com/user-attachments/assets/093bf743-50d0-4e1d-b059-e7f89d7c39f4
+https://github.com/user-attachments/assets/b8390b1c-6338-4d9a-a7ce-853e0f011a4d
 
 这段 40 秒的演示视频展示了安装方式、服务商探测、确定性 8 层路由、按需启用的护栏与模型更新检查，以及离线零 Key 的 `riglock demo` 端到端验证流程。
 

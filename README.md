@@ -9,7 +9,7 @@ Coding agents frequently verify their own edits, skip checks under context press
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-https://github.com/user-attachments/assets/093bf743-50d0-4e1d-b059-e7f89d7c39f4
+https://github.com/user-attachments/assets/b8390b1c-6338-4d9a-a7ce-853e0f011a4d
 
 The 40-second walkthrough covers installation options, provider discovery, deterministic 8-tier routing, opt-in guardrails and model updates, and the offline zero-key `riglock demo` verification flow.
 
