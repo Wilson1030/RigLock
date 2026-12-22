@@ -1,126 +1,241 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="970" viewBox="0 0 1200 970" role="img" aria-labelledby="title description">
-  <title id="title">RigLock Architecture</title>
-  <desc id="description">End-to-end execution and governance flow. One resident coordinator dispatches isolated workers to parallel or serial lanes. Deterministic guardrails route failures through two retries and a hard stop, and route passes through Oracle-Direct or independent verification and the external HMAC boundary before merging.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="940" viewBox="0 0 1200 940" role="img" aria-labelledby="title description">
+  <title id="title">RigLock Architecture (PED 6.0)</title>
+  <desc id="description">End-to-end execution and governance flow for RigLock. One resident coordinator dispatches ephemeral isolated workers across parallel or serial lanes. Zero-token deterministic guardrails route failures through a three-strike circuit breaker and route passing changes through Oracle-Direct or cold-start independent verification and an external coordinator HMAC boundary before merging to main.</desc>
   <style>
     svg {
-      --canvas: #F5F5F7; --panel: #FFFFFF; --card: #F3F4F7; --border: #D1D1D6;
-      --ink: #1D1D1F; --muted: #50515A; --rail: #676A75;
-      --blue: #0056B3; --green: #1C6639; --red: #AB2525;
-      --sign: #EBF3FF; --sign-border: #8BACCF;
+      --canvas: #FAFAFA;
+      --surface: #FFFFFF;
+      --subtle: #F4F4F5;
+      --border: #E4E4E7;
+      --border-strong: #D4D4D8;
+      --ink: #18181B;
+      --muted: #52525B;
+      --faint: #71717A;
+      --rail: #A1A1AA;
+      --accent: #1D5FCC;
+      --pass: #166534;
+      --pass-bg: #F0F9F4;
+      --pass-border: #C3E2CF;
+      --fail: #B4232C;
+      --fail-dot: #B4232C;
+      --hmac-bg: #F0F5FF;
+      --hmac-border: #BFD3F5;
+      --badge-bg: #F4F4F5;
     }
     @media (prefers-color-scheme: dark) {
       svg {
-        --canvas: #101014; --panel: #1C1C20; --card: #27272E; --border: #3D3D47;
-        --ink: #F5F5F7; --muted: #B7B8C2; --rail: #878B9B;
-        --blue: #8BC5FF; --green: #82DCA2; --red: #FF9C99;
-        --sign: #17283D; --sign-border: #4E78A5;
+        --canvas: #0C0C0E;
+        --surface: #131316;
+        --subtle: #1A1A1E;
+        --border: #27272B;
+        --border-strong: #34343A;
+        --ink: #F4F4F5;
+        --muted: #A1A1AA;
+        --faint: #71717A;
+        --rail: #52525B;
+        --accent: #609AF8;
+        --pass: #4CC38A;
+        --pass-bg: #111F18;
+        --pass-border: #1E3E2E;
+        --fail: #E56B6F;
+        --fail-dot: #E56B6F;
+        --hmac-bg: #121A26;
+        --hmac-border: #263B59;
+        --badge-bg: #1A1A1E;
       }
     }
-    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink); }
+    text {
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      fill: var(--ink);
+    }
+    .mono {
+      font-family: "Cascadia Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
     .canvas { fill: var(--canvas); }
-    .panel, .card, .sign { stroke: var(--border); }
-    .panel { fill: var(--panel); }
-    .card { fill: var(--card); }
-    .sign { fill: var(--sign); stroke: var(--sign-border); }
-    .title { font-size: 41px; font-weight: 680; }
-    .subtitle { font-size: 21px; fill: var(--muted); }
-    .heading { font-size: 22px; font-weight: 660; }
-    .label { font-size: 17px; font-weight: 650; }
-    .detail { font-size: 16px; fill: var(--muted); }
-    .compact { font-size: 15px; }
-    .code { font: 15px ui-monospace, "Cascadia Mono", Consolas, monospace; }
-    .blue { fill: var(--blue); }
-    .green { fill: var(--green); }
-    .red { fill: var(--red); }
-    .rail { fill: none; stroke: var(--rail); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .surface { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+    .subtle { fill: var(--subtle); stroke: var(--border); stroke-width: 1; }
+    .hmac { fill: var(--hmac-bg); stroke: var(--hmac-border); stroke-width: 1; }
+    .pass-box { fill: var(--pass-bg); stroke: var(--pass-border); stroke-width: 1; }
+    .badge { fill: var(--badge-bg); stroke: var(--border); stroke-width: 1; }
+    .divider { stroke: var(--border); stroke-width: 1; }
+    .rail { fill: none; stroke: var(--rail); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+    .rail-dash { fill: none; stroke: var(--rail); stroke-width: 1.15; stroke-dasharray: 4 4; stroke-linecap: round; stroke-linejoin: round; }
     .tip { fill: var(--rail); }
+
+    .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; fill: var(--accent); }
+    .title { font-size: 32px; font-weight: 600; letter-spacing: -0.025em; }
+    .subtitle { font-size: 14.5px; fill: var(--muted); }
+    .section-title { font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; }
+    .card-title { font-size: 13.5px; font-weight: 600; }
+    .body { font-size: 12.5px; fill: var(--muted); }
+    .meta { font-size: 11.5px; fill: var(--faint); }
+    .code { font-size: 12px; fill: var(--accent); }
+    .code-ink { font-size: 12px; fill: var(--ink); }
+    .code-muted { font-size: 11.5px; fill: var(--muted); }
+    .accent { fill: var(--accent); }
+    .pass-text { fill: var(--pass); }
+    .fail-text { fill: var(--fail); }
   </style>
+
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" viewBox="0 0 7 7">
-      <path d="M0 0L7 3.5L0 7Z" class="tip"/>
+      <path d="M0.5 1L6 3.5L0.5 6Z" class="tip"/>
     </marker>
   </defs>
 
-  <rect width="1200" height="970" rx="26" class="canvas"/>
-  <text x="40" y="61" class="title">RigLock Architecture</text>
-  <text x="41" y="93" class="subtitle">End-to-End Execution &amp; Governance Flow</text>
-  <text x="1159" y="93" text-anchor="end" class="label blue">Startup Model-Update Check · Ask Before Upgrade</text>
+  <!-- Canvas -->
+  <rect width="1200" height="940" rx="16" class="canvas"/>
+  <rect x="0.5" y="0.5" width="1199" height="939" rx="15.5" fill="none" class="divider"/>
 
-  <g>
-    <rect x="40" y="121" width="1120" height="91" rx="16" class="panel"/>
-    <text x="62" y="154" class="heading">Resident Coordinator</text>
-    <text x="1138" y="154" text-anchor="end" class="code blue">TIER_ORCHESTRATE</text>
-    <text x="62" y="184" class="detail">One human-facing coordinator aligns scope, dispatches disjoint work directly, and signs merges. Target: 2–4 turns per task.</text>
-    <path d="M600 212v25" class="rail" marker-end="url(#arrow)"/>
-  </g>
+  <!-- Header -->
+  <text x="64" y="54" class="eyebrow mono">RIGLOCK  ·  PED 6.0</text>
+  <text x="64" y="88" class="title">Execution &amp; Governance Architecture</text>
+  <text x="64" y="112" class="subtitle">Local-first tier routing, 0-token static guardrails, and cold-start verification before merge.</text>
 
-  <g>
-    <rect x="40" y="240" width="1120" height="210" rx="16" class="panel"/>
-    <text x="62" y="273" class="heading">Ephemeral Isolated Workers</text>
-    <text x="1138" y="273" text-anchor="end" class="detail">Task-scoped context · Disposable Git worktrees</text>
-    <rect x="62" y="291" width="514" height="96" rx="11" class="card"/>
-    <text x="79" y="319" class="label">Parallel for Disjoint Work</text>
-    <text x="79" y="346" class="code blue">TIER_RECON · TIER_BUILD_LIGHT · TIER_BUILD</text>
-    <text x="79" y="370" class="detail">Read-only discovery, light edits, and scoped implementation</text>
-    <rect x="593" y="291" width="545" height="96" rx="11" class="card"/>
-    <text x="610" y="319" class="label">Serial for Shared Contracts</text>
-    <text x="610" y="346" class="code blue">TIER_CORE</text>
-    <text x="610" y="370" class="detail">Shared schemas, public APIs, and coupled core changes</text>
-    <text x="79" y="424" class="code blue">TIER_RESEARCH_EXTERNAL</text>
-    <text x="308" y="424" class="detail">On demand, outside the default engineering path</text>
-    <path d="M600 450v25" class="rail" marker-end="url(#arrow)"/>
-  </g>
+  <rect x="926" y="56" width="210" height="30" rx="15" class="badge"/>
+  <text x="1031" y="75" text-anchor="middle" class="meta mono">0 forced hooks · local-only</text>
 
-  <g>
-    <rect x="40" y="478" width="1120" height="94" rx="16" class="panel"/>
-    <text x="62" y="510" class="heading">0-Token Deterministic Guardrails</text>
-    <text x="1138" y="510" text-anchor="end" class="detail">Optional BiteLock Spine · 0 Forced Hooks by Default</text>
-    <text x="62" y="546" class="code blue">riglock check  /  git_gate  /  static_quality_gate  /  mutation_probe</text>
-    <path d="M600 572v22M309 594h616" class="rail"/>
-    <path d="M309 594v25" class="rail" marker-end="url(#arrow)"/>
-    <path d="M925 594v25" class="rail" marker-end="url(#arrow)"/>
-  </g>
+  <line x1="64" y1="132" x2="1136" y2="132" class="divider"/>
 
-  <g>
-    <rect x="40" y="622" width="538" height="307" rx="16" class="panel"/>
-    <text x="62" y="654" class="heading red">Fail · Strike-1 / 2 / 3 Circuit Breaker</text>
-    <rect x="62" y="675" width="494" height="62" rx="10" class="card"/>
-    <text x="79" y="699" class="label">Strike-1 · Local Repair</text>
-    <text x="79" y="723" class="detail">Compact hunk JSON guides one bounded repair.</text>
-    <path d="M309 737v14" class="rail" marker-end="url(#arrow)"/>
-    <rect x="62" y="754" width="494" height="62" rx="10" class="card"/>
-    <text x="79" y="778" class="label">Strike-2 · Cold-Start Rescue</text>
-    <text x="79" y="802" class="code blue">TIER_AUDIT</text>
-    <text x="185" y="802" class="detail">Takes over after a failed rerun.</text>
-    <path d="M309 816v14" class="rail" marker-end="url(#arrow)"/>
-    <rect x="62" y="833" width="494" height="62" rx="10" class="card"/>
-    <text x="79" y="857" class="label red">Strike-3 · Hard Auto-Halt</text>
-    <text x="79" y="881" class="detail">Stop retries and return control to the coordinator.</text>
-    <path d="M62 705H20V526h17" class="rail" marker-end="url(#arrow)"/>
-    <path d="M62 785H20V705" class="rail"/>
-    <text x="62" y="916" class="detail">Rerun the same gates after either repair.</text>
-  </g>
+  <!-- Tier 1: Resident Coordinator -->
+  <rect x="64" y="156" width="1072" height="84" rx="10" class="surface"/>
+  <circle cx="88" cy="184" r="3.5" fill="var(--accent)"/>
+  <text x="102" y="189" class="section-title">Resident Coordinator</text>
+  <text x="1112" y="189" text-anchor="end" class="code mono">TIER_ORCHESTRATE</text>
+  <text x="102" y="216" class="body">Single human-facing session. Aligns scope, dispatches disjoint work directly, holds HMAC signing and merge authority. Target: 2–4 turns per task.</text>
 
-  <g>
-    <rect x="602" y="622" width="558" height="307" rx="16" class="panel"/>
-    <text x="624" y="654" class="heading green">Pass · Risk-Based Merge Paths</text>
-    <rect x="624" y="675" width="176" height="82" rx="10" class="card"/>
-    <text x="639" y="700" class="label">Low Risk</text>
-    <text x="639" y="725" class="detail compact">Oracle-Direct Merge</text>
-    <text x="639" y="745" class="detail compact">on gate evidence</text>
-    <rect x="816" y="675" width="322" height="111" rx="10" class="card"/>
-    <text x="831" y="700" class="label">High Risk · Independent Verifier</text>
-    <text x="831" y="725" class="code blue">TIER_VERIFY</text>
-    <text x="946" y="725" class="detail">Cold Start</text>
-    <text x="831" y="754" class="code">author_dispatch_id !=</text>
-    <text x="831" y="774" class="code">verifier_dispatch_id</text>
-    <path d="M977 786v13" class="rail" marker-end="url(#arrow)"/>
-    <rect x="816" y="802" width="322" height="53" rx="10" class="sign"/>
-    <text x="977" y="826" text-anchor="middle" class="label compact blue">External Coordinator HMAC Boundary</text>
-    <text x="977" y="846" text-anchor="middle" class="detail">Validate signed dispatch evidence.</text>
-    <path d="M712 757v107" class="rail" marker-end="url(#arrow)"/>
-    <path d="M977 855v9" class="rail" marker-end="url(#arrow)"/>
-    <rect x="624" y="869" width="514" height="42" rx="10" class="card"/>
-    <text x="881" y="896" text-anchor="middle" class="label green">Merge to Main</text>
-  </g>
+  <!-- Connector 1 -> 2 -->
+  <path d="M600 240 V268" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Tier 2: Ephemeral Isolated Workers -->
+  <rect x="64" y="272" width="1072" height="190" rx="10" class="surface"/>
+  <text x="88" y="302" class="section-title">Ephemeral Isolated Workers</text>
+  <text x="1112" y="302" text-anchor="end" class="meta">Task-scoped context · Disposable Git worktrees</text>
+
+  <!-- Parallel Card -->
+  <rect x="88" y="320" width="504" height="90" rx="8" class="subtle"/>
+  <text x="108" y="346" class="card-title">Parallel Lane · Disjoint Work</text>
+  <text x="108" y="372" class="code mono">TIER_RECON  ·  TIER_BUILD_LIGHT  ·  TIER_BUILD</text>
+  <text x="108" y="395" class="body">Read-only discovery, bounded light edits, and scoped implementation.</text>
+
+  <!-- Serial Card -->
+  <rect x="608" y="320" width="504" height="90" rx="8" class="subtle"/>
+  <text x="628" y="346" class="card-title">Serial Lane · Shared Contracts</text>
+  <text x="628" y="372" class="code mono">TIER_CORE</text>
+  <text x="628" y="395" class="body">Shared schemas, public APIs, and tightly coupled core logic.</text>
+
+  <!-- External Research Footnote -->
+  <line x1="88" y1="426" x2="1112" y2="426" class="divider"/>
+  <text x="88" y="448" class="code-muted mono">TIER_RESEARCH_EXTERNAL</text>
+  <text x="276" y="448" class="meta">On demand · Isolated from default engineering pipeline</text>
+  <text x="1112" y="448" text-anchor="end" class="meta mono">on demand only</text>
+
+  <!-- Connector 2 -> 3 -->
+  <path d="M600 462 V490" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Tier 3: Zero-Token Guardrails -->
+  <rect x="64" y="494" width="1072" height="82" rx="10" class="surface"/>
+  <text x="88" y="524" class="section-title">0-Token Deterministic Guardrails</text>
+  <text x="1112" y="524" text-anchor="end" class="meta">Optional BiteLock Rust spine (--spine auto)</text>
+
+  <rect x="88" y="537" width="1024" height="27" rx="6" class="subtle"/>
+  <text x="104" y="555" class="code-ink mono">riglock check</text>
+  <text x="220" y="555" class="meta">·</text>
+  <text x="236" y="555" class="code-ink mono">git_gate</text>
+  <text x="310" y="555" class="meta">·</text>
+  <text x="326" y="555" class="code-ink mono">static_quality_gate</text>
+  <text x="488" y="555" class="meta">·</text>
+  <text x="504" y="555" class="code-ink mono">mutation_probe</text>
+  <text x="1096" y="555" text-anchor="end" class="meta mono">AST · skip/assert · cycles · boundaries</text>
+
+  <!-- Split Connector 3 -> 4 -->
+  <path d="M600 576 V594" class="rail"/>
+  <path d="M318 594 H862" class="rail"/>
+  <path d="M318 594 V620" class="rail" marker-end="url(#arrow)"/>
+  <path d="M862 594 V620" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Branch Labels -->
+  <rect x="280" y="585" width="76" height="18" rx="9" class="canvas"/>
+  <text x="318" y="598" text-anchor="middle" class="meta mono fail-text">FAIL</text>
+  <rect x="824" y="585" width="76" height="18" rx="9" class="canvas"/>
+  <text x="862" y="598" text-anchor="middle" class="meta mono pass-text">PASS</text>
+
+  <!-- Tier 4 Left: Fail Circuit Breaker -->
+  <rect x="64" y="624" width="508" height="252" rx="10" class="surface"/>
+  <circle cx="88" cy="651" r="3.5" fill="var(--fail-dot)"/>
+  <text x="102" y="656" class="section-title">Circuit Breaker · Strike 1 / 2 / 3</text>
+  <text x="548" y="656" text-anchor="end" class="meta mono fail-text">bounded retries</text>
+
+  <!-- Strike 1 -->
+  <rect x="88" y="676" width="460" height="50" rx="7" class="subtle"/>
+  <text x="106" y="697" class="card-title">Strike-1 · Local Hunk Repair</text>
+  <text x="530" y="697" text-anchor="end" class="meta mono">same lane</text>
+  <text x="106" y="715" class="body">Compact JSON diagnostic guides one bounded fix.</text>
+
+  <path d="M318 726 V738" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Strike 2 -->
+  <rect x="88" y="741" width="460" height="50" rx="7" class="subtle"/>
+  <text x="106" y="762" class="card-title">Strike-2 · Cold-Start Rescue</text>
+  <text x="530" y="762" text-anchor="end" class="code mono">TIER_AUDIT</text>
+  <text x="106" y="780" class="body">Fresh session rescues after a repeated gate failure.</text>
+
+  <path d="M318 791 V803" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Strike 3 -->
+  <rect x="88" y="806" width="460" height="50" rx="7" class="subtle"/>
+  <text x="106" y="827" class="card-title fail-text">Strike-3 · Hard Auto-Halt</text>
+  <text x="530" y="827" text-anchor="end" class="meta mono">escalate</text>
+  <text x="106" y="845" class="body">Stop automated retries; return control to coordinator.</text>
+
+  <!-- Rerun Loopback Rail (generous outer margin at x=34) -->
+  <path d="M88 701 H40 Q34 701 34 695 V541 Q34 535 40 535 H60" class="rail-dash" marker-end="url(#arrow)"/>
+  <path d="M88 766 H40 Q34 766 34 760 V695" class="rail-dash"/>
+  <text x="26" y="618" text-anchor="middle" transform="rotate(-90 26 618)" class="meta mono">rerun gate</text>
+
+  <!-- Tier 4 Right: Pass Risk-Based Merge Paths -->
+  <rect x="596" y="624" width="540" height="252" rx="10" class="surface"/>
+  <circle cx="620" cy="651" r="3.5" fill="var(--pass)"/>
+  <text x="634" y="656" class="section-title">Risk-Based Merge Paths</text>
+  <text x="1112" y="656" text-anchor="end" class="meta mono pass-text">evidence required</text>
+
+  <!-- Low Risk Column -->
+  <rect x="620" y="676" width="186" height="122" rx="7" class="subtle"/>
+  <text x="638" y="700" class="card-title">Low Risk</text>
+  <text x="638" y="720" class="code-muted mono">Oracle-Direct</text>
+  <text x="638" y="748" class="body">Merges on deterministic</text>
+  <text x="638" y="766" class="body">gate evidence and</text>
+  <text x="638" y="784" class="body">coordinator approval.</text>
+
+  <!-- High Risk Column -->
+  <rect x="822" y="676" width="290" height="76" rx="7" class="subtle"/>
+  <text x="840" y="699" class="card-title">High Risk · Independent Verifier</text>
+  <text x="840" y="719" class="code mono">TIER_VERIFY</text>
+  <text x="942" y="719" class="meta">· Cold start</text>
+  <text x="840" y="740" class="code-muted mono" style="font-size: 9.5px">author_dispatch_id != verifier_dispatch_id</text>
+
+  <path d="M967 752 V762" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- HMAC Boundary -->
+  <rect x="822" y="764" width="290" height="34" rx="7" class="hmac"/>
+  <text x="967" y="785" text-anchor="middle" class="mono code">External Coordinator HMAC Boundary</text>
+
+  <!-- Merge arrows into final bar -->
+  <path d="M713 798 V813" class="rail" marker-end="url(#arrow)"/>
+  <path d="M967 798 V813" class="rail" marker-end="url(#arrow)"/>
+
+  <!-- Merge to Main -->
+  <rect x="620" y="816" width="492" height="40" rx="7" class="pass-box"/>
+  <text x="866" y="841" text-anchor="middle" class="card-title pass-text">Merge to main  ·  signed dispatch &amp; proof envelope</text>
+
+  <!-- Footer Legend -->
+  <line x1="64" y1="896" x2="1136" y2="896" class="divider"/>
+  <text x="64" y="918" class="meta mono">DEGRADATION MODES:</text>
+  <text x="220" y="918" class="meta mono">3+  full-heterogeneous</text>
+  <text x="415" y="918" class="meta mono">·</text>
+  <text x="435" y="918" class="meta mono">2  dual-vendor</text>
+  <text x="580" y="918" class="meta mono">·</text>
+  <text x="600" y="918" class="meta mono">1  single-vendor (isolated)</text>
+  <text x="835" y="918" class="meta mono">·</text>
+  <text x="855" y="918" class="meta mono">0  gate-only</text>
 </svg>
