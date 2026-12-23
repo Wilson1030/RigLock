@@ -770,6 +770,53 @@ code {
   text-overflow: ellipsis;
 }
 
+/* GitHub Actions 5-line snippet */
+.ci-snippet-panel {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px 24px;
+}
+
+.ci-snippet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.ci-snippet-head h3 {
+  margin: 4px 0 0;
+  font-size: 1.02rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.ci-snippet-code {
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.ci-snippet-code code {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.ci-snippet-note {
+  margin: 0;
+  font-size: 0.87rem;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
 /* Tables */
 .tables-stack {
   display: flex;

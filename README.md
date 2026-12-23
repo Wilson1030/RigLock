@@ -18,6 +18,19 @@ npx @wilson1030/riglock demo   # 5s offline walkthrough, zero API keys
 npx @wilson1030/riglock check  # 0-token static check, zero writes
 ```
 
+### Use in GitHub Actions (5 lines)
+
+Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm (pin to a release tag once published):
+
+```yaml
+- uses: Wilson1030/RigLock@main
+  with:
+    mode: check        # default: 0-token static guardrails
+    # mode: ci-verify  # verify riglock-proof-v1 on pull requests
+```
+
+See [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) for three concrete, reproducible failure modes and the exact CLI commands that verify each guardrail.
+
 Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default.
 
 ## Installation
@@ -135,7 +148,7 @@ Each orchestrated workflow has one resident coordinator (`TIER_ORCHESTRATE`). It
 | `TIER_AUDIT` | Lock high-risk red tests, interrogate assumptions or make the cold-start Strike-2 rescue. | On demand. A rescue follows Strike-1 on the same task. | Uses deeper reasoning only where risk or a repeated failure warrants it. A rescue author still needs a distinct verifier on the high-risk path. |
 | `TIER_RESEARCH_EXTERNAL` | Gather external evidence when explicitly needed. | On demand and parallel for independent questions. | Keeps external research context out of the default engineering path. |
 
-After local gates pass, the low-risk Oracle-Direct path needs only deterministic evidence for coordinator approval. The high-risk path adds a cold-start verifier and validates signed evidence at the external coordinator HMAC boundary before merging to `main`. On failure, a compact Strike-1 repair or cold-start Strike-2 rescue must pass the gates again. Strike-3 halts automated retries. See [RigLock Architecture](docs/ARCHITECTURE.md) for the host, worktree and hook contracts.
+After local gates pass, the low-risk Oracle-Direct path needs only deterministic evidence for coordinator approval. The high-risk path adds a cold-start verifier and validates signed evidence at the external coordinator HMAC boundary before merging to `main`. On failure, a compact Strike-1 repair or cold-start Strike-2 rescue must pass the gates again. Strike-3 halts automated retries. See [RigLock Architecture](docs/ARCHITECTURE.md) for the host, worktree and hook contracts, and [Failure Modes](docs/FAILURE_MODES.md) for reproducible checks.
 
 ## Key Engineering Designs
 

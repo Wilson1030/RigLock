@@ -77,3 +77,44 @@ jobs:
 
       - name: Build and verify release archives
         run: python -B scripts/build_release.py --check
+
+  action-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Smoke test composite action (demo)
+        id: action_demo
+        uses: ./
+        with:
+          mode: demo
+          extra-args: --json
+
+      - name: Smoke test composite action (check)
+        id: action_check
+        uses: ./
+        with:
+          mode: check
+          extra-args: --format json
+
+      - name: Verify action outputs
+        shell: bash
+        env:
+          DEMO_CODE: ${{ steps.action_demo.outputs.exit-code }}
+          DEMO_SUMMARY: ${{ steps.action_demo.outputs.summary }}
+          CHECK_CODE: ${{ steps.action_check.outputs.exit-code }}
+          CHECK_SUMMARY: ${{ steps.action_check.outputs.summary }}
+        run: |
+          echo "demo: exit-code=$DEMO_CODE summary=$DEMO_SUMMARY"
+          echo "check: exit-code=$CHECK_CODE summary=$CHECK_SUMMARY"
+          test "$DEMO_CODE" = "0"
+          test -n "$DEMO_SUMMARY"
+          test "$CHECK_CODE" = "0"
+          test -n "$CHECK_SUMMARY"

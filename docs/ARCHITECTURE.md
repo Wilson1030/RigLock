@@ -116,3 +116,7 @@ All three gates are diff-scoped in `git_gate` (`gate` + `pre-commit-check`) and 
 ### Opt-In Telemetry
 
 Local merge telemetry (`telemetry.jsonl`) is strictly disabled by default. It is recorded only when `RIGLOCK_TELEMETRY=1` or `--telemetry` is explicitly passed, and never leaves the local machine.
+
+### Reproducible Failure Modes
+
+See [docs/FAILURE_MODES.md](FAILURE_MODES.md) for three concrete, zero-API-key reproducible failure modes (self-approval rejection, skipped/weakened test & static tampering checks, and bounded context/model burn via the Step 11 benchmark).

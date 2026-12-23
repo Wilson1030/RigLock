@@ -1,0 +1,155 @@
+name: "RigLock Guardrails"
+author: "Wilson"
+description: "Run 0-token static guardrails (check), proof-envelope PR verification (ci-verify), or the offline governance demo in CI."
+branding:
+  icon: "shield"
+  color: "gray-dark"
+
+inputs:
+  mode:
+    description: "Command mode to run: 'check' (default, 0-token static guardrails), 'ci-verify' (PR hard gate & riglock-proof-v1 verification), or 'demo' (offline smoke test)."
+    required: false
+    default: "check"
+  python-version:
+    description: "Python version to configure via actions/setup-python."
+    required: false
+    default: "3.12"
+  extra-args:
+    description: "Additional arguments passed to the selected RigLock command (parsed safely with shlex.split)."
+    required: false
+    default: ""
+  working-directory:
+    description: "Directory in which to run RigLock."
+    required: false
+    default: "."
+
+outputs:
+  exit-code:
+    description: "Exit code returned by the RigLock CLI."
+    value: ${{ steps.run.outputs.exit-code }}
+  summary:
+    description: "Single-line execution summary."
+    value: ${{ steps.run.outputs.summary }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run RigLock
+      id: run
+      shell: bash
+      env:
+        RIGLOCK_ACTION_PATH: ${{ github.action_path }}
+        RIGLOCK_MODE: ${{ inputs.mode }}
+        RIGLOCK_EXTRA_ARGS: ${{ inputs.extra-args }}
+        RIGLOCK_WORKDIR: ${{ inputs.working-directory }}
+        RIGLOCK_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        RIGLOCK_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: |
+        python -B - <<'PY'
+        import json
+        import os
+        import shlex
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        action_path = Path(os.environ["RIGLOCK_ACTION_PATH"]).resolve()
+        mode = os.environ.get("RIGLOCK_MODE", "check").strip() or "check"
+        raw_extra = os.environ.get("RIGLOCK_EXTRA_ARGS", "")
+        workdir = Path(os.environ.get("RIGLOCK_WORKDIR", ".") or ".").resolve()
+        output_file = os.environ.get("GITHUB_OUTPUT", "")
+
+        def write_outputs(code: int, summary: str) -> None:
+            clean = " ".join(summary.replace("\r", " ").replace("\n", " ").split())
+            if len(clean) > 240:
+                clean = clean[:237] + "..."
+            if output_file:
+                with open(output_file, "a", encoding="utf-8") as fh:
+                    fh.write(f"exit-code={code}\n")
+                    fh.write(f"summary={clean}\n")
+
+        allowed = {"check", "ci-verify", "demo"}
+        if mode not in allowed:
+            msg = f"Invalid mode '{mode}'. Expected one of: check, ci-verify, demo."
+            print(msg, file=sys.stderr)
+            write_outputs(2, msg)
+            sys.exit(2)
+
+        if not workdir.is_dir():
+            msg = f"Working directory does not exist: {workdir}"
+            print(msg, file=sys.stderr)
+            write_outputs(2, msg)
+            sys.exit(2)
+
+        try:
+            extra = shlex.split(raw_extra, posix=True) if raw_extra.strip() else []
+        except ValueError as exc:
+            msg = f"Invalid extra-args: {exc}"
+            print(msg, file=sys.stderr)
+            write_outputs(2, msg)
+            sys.exit(2)
+
+        cmd_args = [mode]
+        if mode == "ci-verify":
+            has_base = any(a == "--base" or a.startswith("--base=") for a in extra)
+            has_head = any(a == "--head" or a.startswith("--head=") for a in extra)
+            has_proof = any(a == "--proof" or a.startswith("--proof=") for a in extra)
+            pr_base = os.environ.get("RIGLOCK_PR_BASE", "").strip()
+            pr_head = os.environ.get("RIGLOCK_PR_HEAD", "").strip()
+            if not has_base and pr_base:
+                cmd_args.extend(["--base", pr_base])
+            if not has_head and pr_head:
+                cmd_args.extend(["--head", pr_head])
+            if not has_proof and (workdir / ".riglock" / "proof.json").is_file():
+                cmd_args.extend(["--proof", ".riglock/proof.json"])
+        cmd_args.extend(extra)
+
+        child_env = os.environ.copy()
+        existing_pp = child_env.get("PYTHONPATH", "")
+        child_env["PYTHONPATH"] = (
+            f"{action_path}{os.pathsep}{existing_pp}" if existing_pp else str(action_path)
+        )
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        proc = subprocess.run(
+            [sys.executable, "-B", "-m", "riglock", *cmd_args],
+            cwd=str(workdir),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+
+        summary = f"riglock {mode}: exit {proc.returncode}"
+        stdout_text = proc.stdout.strip()
+        if stdout_text.startswith("{"):
+            try:
+                parsed = json.loads(stdout_text)
+                status = parsed.get("status")
+                if status:
+                    summary = f"riglock {mode}: {status}"
+                violations = parsed.get("violations")
+                if isinstance(violations, list):
+                    summary += f" ({len(violations)} violations)"
+            except json.JSONDecodeError:
+                pass
+        elif stdout_text:
+            first_line = stdout_text.splitlines()[0].strip()
+            if first_line:
+                summary = f"riglock {mode}: {first_line}"
+
+        write_outputs(proc.returncode, summary)
+        sys.exit(proc.returncode)
+        PY

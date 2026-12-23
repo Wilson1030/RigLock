@@ -18,6 +18,19 @@ npx @wilson1030/riglock demo   # 5 秒离线演示，零 API Key
 npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 ```
 
+### 在 GitHub Actions 中使用（5 行配置）
+
+在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖（新版本发布后建议固定到对应 Release tag）：
+
+```yaml
+- uses: Wilson1030/RigLock@main
+  with:
+    mode: check        # 默认：零 Token 静态护栏
+    # mode: ci-verify  # 在 PR 中校验 riglock-proof-v1 证明包
+```
+
+三个可复现的失效模式对比与验证命令见 [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md)。
+
 写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 根据你已订阅的模型服务商把任务确定性地路由到 8 个层级，强制冷启动独立验证（作者派发不能自审通过），并以**零强制 Git Hook** 运行零 Token 静态检查（手动、CI 或通过 `--with-hook` 主动接入）。默认零遥测。
 
 ## 安装
@@ -135,7 +148,7 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `TIER_AUDIT` | 锁定高风险红测、质疑前置假设，或执行冷启动 Strike-2 救援。 | 按需触发；救援在同一任务 Strike-1 之后执行。 | 仅在风险高或反复失败时动用更深层推理；高风险路径下救援作者仍需独立验证者复核。 |
 | `TIER_RESEARCH_EXTERNAL` | 在明确需要时收集外部资料与证据。 | 按需触发；独立问题可并行。 | 将外部调研上下文隔离在默认工程路径之外。 |
 
-本地门禁通过后，低风险的 Oracle-Direct 路径只需要确定性证据即可由协调器批准；高风险路径则会追加一名冷启动验证者，并在合并到 `main` 前于外部协调器的 HMAC 边界校验签名证据。如果门禁失败，紧凑的 Strike-1 修复或冷启动 Strike-2 救援必须重新通过门禁；触发 Strike-3 则停止自动重试。更多关于宿主、worktree 和 Hook 契约的细节，见 [RigLock 架构文档](docs/ARCHITECTURE.md)。
+本地门禁通过后，低风险的 Oracle-Direct 路径只需要确定性证据即可由协调器批准；高风险路径则会追加一名冷启动验证者，并在合并到 `main` 前于外部协调器的 HMAC 边界校验签名证据。如果门禁失败，紧凑的 Strike-1 修复或冷启动 Strike-2 救援必须重新通过门禁；触发 Strike-3 则停止自动重试。更多关于宿主、worktree 和 Hook 契约的细节，见 [RigLock 架构文档](docs/ARCHITECTURE.md)；可复现失效模式见 [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md)。
 
 ## 核心工程设计
 
