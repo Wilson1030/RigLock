@@ -23,7 +23,7 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖（新版本发布后建议固定到对应 Release tag）：
 
 ```yaml
-- uses: Wilson1030/RigLock@main
+- uses: Wilson1030/RigLock@v0.2.1
   with:
     mode: check        # 默认：零 Token 静态护栏
     # mode: ci-verify  # 在 PR 中校验 riglock-proof-v1 证明包
@@ -70,20 +70,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.0) 下载 `riglock-v0.2.0.tar.gz`（macOS/Linux）或 `riglock-v0.2.0.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.1) 下载 `riglock-v0.2.1.tar.gz`（macOS/Linux）或 `riglock-v0.2.1.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.0.tar.gz && cd riglock-v0.2.0
+tar -xzf riglock-v0.2.1.tar.gz && cd riglock-v0.2.1
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.0.zip
-Expand-Archive .\riglock-v0.2.0.zip -DestinationPath .
-cd riglock-v0.2.0
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.1.zip
+Expand-Archive .\riglock-v0.2.1.zip -DestinationPath .
+cd riglock-v0.2.1
 .\install.ps1
 ```
 
