@@ -1,0 +1,34 @@
+name: Host adapter request
+description: Request or propose support for a new coding agent host or IDE.
+title: "[Host]: "
+labels: ["host-adapter"]
+body:
+  - type: input
+    id: host-name
+    attributes:
+      label: Host / Agent name
+      placeholder: e.g. Windsurf, Cline, Aider, OpenCode
+    validations:
+      required: true
+
+  - type: input
+    id: entrypoint
+    attributes:
+      label: Config / instruction entrypoint file
+      placeholder: e.g. AGENTS.md, .windsurfrules, .clinerules
+    validations:
+      required: true
+
+  - type: input
+    id: skills-dir
+    attributes:
+      label: Skills or rules directory (if supported)
+      placeholder: e.g. .agents/skills/ or none
+
+  - type: textarea
+    id: discovery
+    attributes:
+      label: Detection signals & preservation rules
+      description: How can RigLock detect this host locally without reading API keys, and which existing user files must be preserved?
+    validations:
+      required: true

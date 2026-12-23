@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/Wilson1030/RigLock/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories.
+  - name: Documentation & Architecture
+    url: https://github.com/Wilson1030/RigLock/tree/main/docs
+    about: Installation guides, architecture contracts, and troubleshooting docs.

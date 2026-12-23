@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 是一套本地优先的编排与护栏层：它根据你已经订阅的模型服务商，把任务确定性地路由到 8 个层级；强制执行冷启动独立验证（写代码的派发不能自己批准自己）；并通过 `riglock check` 运行零 Token 静态检查，**不强制安装任何 Git Hook**（可以手动跑、放进 CI，也可以用 `--with-hook` 主动接入 pre-commit 链）。所有流程都在本机运行，默认零遥测。
+本地优先的护栏与 8 层确定性编排工具，防止写代码的 Agent 自己批准自己的改动。
 
 [![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
@@ -11,7 +11,14 @@
 
 https://github.com/user-attachments/assets/b8390b1c-6338-4d9a-a7ce-853e0f011a4d
 
-这段 40 秒的演示视频展示了安装方式、服务商探测、确定性 8 层路由、按需启用的护栏与模型更新检查，以及离线零 Key 的 `riglock demo` 端到端验证流程。
+**示例仓库基准**（`riglock benchmark --json`）：相对未切片基线提示字节比 **4.49x 最大 / 6.63x 平均** · **0** 次人工干预 · **0** 协调器 Token *（仅代表示例基准仓库实测值，详参下方说明）*。
+
+```sh
+npx @wilson1030/riglock demo   # 5 秒离线演示，零 API Key
+npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
+```
+
+写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 根据你已订阅的模型服务商把任务确定性地路由到 8 个层级，强制冷启动独立验证（作者派发不能自审通过），并以**零强制 Git Hook** 运行零 Token 静态检查（手动、CI 或通过 `--with-hook` 主动接入）。默认零遥测。
 
 ## 安装
 

@@ -2,6 +2,23 @@
   "name": "@wilson1030/riglock",
   "version": "0.2.0",
   "description": "Platform-agnostic multi-model orchestration, 0-token Git guardrails, and cold-start blind verification.",
+  "keywords": [
+    "ai-agents",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "guardrails",
+    "orchestration",
+    "verification",
+    "static-analysis",
+    "local-first",
+    "mcp",
+    "cli",
+    "devtools",
+    "multi-agent",
+    "ai-safety"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a deterministic guardrail, workflow improvement, or CLI feature.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What failure mode, friction, or gap does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected CLI interface, check rule, or contract. Prefer zero-token deterministic checks where possible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any existing commands, skills, or workarounds you tried.

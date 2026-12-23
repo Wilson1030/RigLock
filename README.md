@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock is a local-first orchestration and guardrail layer: it routes work across 8 deterministic tiers based on the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks via `riglock check` with **zero forced Git hooks** (run manually or in CI, or opt in to pre-commit chaining with `--with-hook`). It runs on your machine with zero telemetry by default.
+Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits.
 
 [![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
@@ -11,7 +11,14 @@ Coding agents frequently verify their own edits, skip checks under context press
 
 https://github.com/user-attachments/assets/b8390b1c-6338-4d9a-a7ce-853e0f011a4d
 
-The 40-second walkthrough covers installation options, provider discovery, deterministic 8-tier routing, opt-in guardrails and model updates, and the offline zero-key `riglock demo` verification flow.
+**Sample repo benchmark** (`riglock benchmark --json`): **4.49x max / 6.63x mean** prompt-byte ratio vs un-sliced baseline · **0** human interventions · **0** coordinator tokens *(baseline numbers apply to the benchmark sample only — see caveats below)*.
+
+```sh
+npx @wilson1030/riglock demo   # 5s offline walkthrough, zero API keys
+npx @wilson1030/riglock check  # 0-token static check, zero writes
+```
+
+Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default.
 
 ## Installation
 
