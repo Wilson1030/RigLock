@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,8 +8,8 @@
   <meta property="og:title" content="RigLock — Guardrails before merge.">
   <meta property="og:description" content="Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits.">
   <meta property="og:type" content="website">
-  <meta name="theme-color" content="#FAFAFA" id="theme-color-meta">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111111'/%3E%3Cpath d='M11 15v-3a5 5 0 0 1 10 0v3M9 15h14v9a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2v-9Z' fill='none' stroke='%23FAFAFA' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#0D0E10" id="theme-color-meta">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230D0E10' stroke='%23303136' stroke-width='1'/%3E%3Cpath d='M11 15v-3a5 5 0 0 1 10 0v3M9 15h14v9a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2v-9Z' fill='none' stroke='%23F2EFE9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -18,10 +18,14 @@
     (function () {
       try {
         var saved = localStorage.getItem('riglock-theme');
-        if (saved === 'dark' || saved === 'light') {
+        if (saved === 'light' || saved === 'dark') {
           document.documentElement.setAttribute('data-theme', saved);
+        } else {
+          document.documentElement.setAttribute('data-theme', 'dark');
         }
-      } catch (_) {}
+      } catch (_) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
     })();
   </script>
 </head>
@@ -31,10 +35,10 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="#top" aria-label="RigLock home">
-        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="10" width="16" height="10" rx="2.5" stroke="currentColor" stroke-width="2"/>
-          <path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-          <circle cx="12" cy="15" r="1.4" fill="currentColor"/>
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="4" y="10" width="16" height="10" rx="2" stroke="currentColor" stroke-width="1.9"/>
+          <path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          <circle cx="12" cy="15" r="1.2" fill="currentColor"/>
         </svg>
         <span class="brand-name">RigLock</span>
       </a>
@@ -51,13 +55,13 @@
       <div class="header-actions">
         <a class="header-link" href="https://github.com/Wilson1030/RigLock" rel="noopener noreferrer">GitHub</a>
         <a class="header-link" href="https://www.npmjs.com/package/@wilson1030/riglock" rel="noopener noreferrer">npm</a>
-        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false" title="Toggle color theme">
-          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to light mode" aria-pressed="true" title="Toggle color theme">
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
         </button>
       </div>
@@ -68,6 +72,7 @@
     <section class="hero" id="top">
       <div class="wrap hero-grid">
         <div class="hero-copy">
+          <p class="eyebrow">PED 6.0 &middot; LOCAL-FIRST ORCHESTRATION</p>
           <h1>Guardrails before merge.</h1>
           <p class="lead">
             Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits. Runs on your machine with zero telemetry and zero forced Git hooks.
@@ -79,7 +84,7 @@
               <button class="copy-btn" type="button" data-copy="npx @wilson1030/riglock demo" aria-label="Copy demo command">Copy</button>
             </div>
             <div class="hero-links">
-              <a class="btn-secondary" href="#adopt">See 3-step adoption</a>
+              <a class="btn-primary" href="#adopt">See 3-step adoption</a>
               <a class="text-link" href="https://github.com/Wilson1030/RigLock/blob/main/README.zh-CN.md" rel="noopener noreferrer">简体中文 README</a>
             </div>
           </div>
@@ -90,7 +95,7 @@
               <dd>Python 3.10+ &middot; Git</dd>
             </div>
             <div>
-              <dt>Version</dt>
+              <dt>Release</dt>
               <dd>v0.2.0 &middot; MIT</dd>
             </div>
             <div>
@@ -104,54 +109,69 @@
           </dl>
         </div>
 
-        <div class="terminal-window" role="region" aria-label="Offline riglock demo output">
-          <div class="terminal-bar">
-            <div class="terminal-dots" aria-hidden="true">
-              <span></span><span></span><span></span>
+        <aside class="ledger-panel" aria-label="Offline riglock demo verification ledger">
+          <div class="ledger-header">
+            <div class="ledger-title-group">
+              <span class="ledger-kicker">VERIFICATION LEDGER</span>
+              <span class="ledger-command">riglock demo --json</span>
             </div>
-            <span class="terminal-title">riglock demo --json</span>
-            <span class="terminal-meta">offline &middot; 4.88s</span>
+            <span class="ledger-meta">OFFLINE &middot; 4.88s</span>
           </div>
-          <div class="terminal-body">
-            <div class="term-row term-cmd">
-              <span>$ npx @wilson1030/riglock demo</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">bootstrap</span>
-              <span class="term-badge badge-pass">ok &middot; 2 files</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">high_risk_escalation</span>
-              <span class="term-badge badge-accent">fast &rarr; high</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">self_approval_check</span>
-              <span class="term-badge badge-fail">SELF_APPROVAL</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">independent_verify</span>
-              <span class="term-badge badge-pass">ready_to_merge</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">ci-verify &middot; proof-v1</span>
-              <span class="term-badge badge-pass">pass</span>
-            </div>
-            <div class="term-row">
-              <span class="term-key">rejected_hmac_records</span>
-              <span class="term-val">0</span>
-            </div>
-            <div class="term-foot">
-              <span class="term-status"><span class="dot-pass" aria-hidden="true"></span>riglock-proof-v1 verified</span>
-              <span class="term-hash">sha256: 38387121</span>
-            </div>
+
+          <div class="ledger-subhead" aria-hidden="true">
+            <span>#</span>
+            <span>CHECK</span>
+            <span class="ledger-col-right">OUTCOME</span>
           </div>
-        </div>
+
+          <ol class="ledger-rows">
+            <li class="ledger-row">
+              <span class="ledger-idx">01</span>
+              <span class="ledger-key">bootstrap</span>
+              <span class="ledger-status status-nominal">OK &middot; 2 FILES</span>
+            </li>
+            <li class="ledger-row">
+              <span class="ledger-idx">02</span>
+              <span class="ledger-key">high_risk_escalation</span>
+              <span class="ledger-status status-note">FAST &rarr; HIGH</span>
+            </li>
+            <li class="ledger-row">
+              <span class="ledger-idx">03</span>
+              <span class="ledger-key">self_approval_check</span>
+              <span class="ledger-status status-blocked">BLOCKED: SELF_APPROVAL</span>
+            </li>
+            <li class="ledger-row">
+              <span class="ledger-idx">04</span>
+              <span class="ledger-key">independent_verify</span>
+              <span class="ledger-status status-nominal">READY_TO_MERGE</span>
+            </li>
+            <li class="ledger-row">
+              <span class="ledger-idx">05</span>
+              <span class="ledger-key">ci-verify &middot; proof-v1</span>
+              <span class="ledger-status status-nominal">PASS</span>
+            </li>
+            <li class="ledger-row">
+              <span class="ledger-idx">06</span>
+              <span class="ledger-key">rejected_hmac_records</span>
+              <span class="ledger-status status-val">0</span>
+            </li>
+          </ol>
+
+          <div class="ledger-footer">
+            <span class="ledger-verdict">
+              <span class="verdict-mark" aria-hidden="true"></span>
+              VERIFIED &middot; riglock-proof-v1
+            </span>
+            <span class="ledger-hash">sha256: 38387121</span>
+          </div>
+        </aside>
       </div>
     </section>
 
     <section class="section" id="walkthrough">
       <div class="wrap">
         <div class="section-head">
+          <p class="section-index">01 &middot; WALKTHROUGH</p>
           <h2>Forty-second walkthrough</h2>
           <p class="section-desc">
             Installation options, provider discovery, deterministic 8-tier routing, opt-in guardrails and model updates, and the offline zero-key demo flow.
@@ -169,6 +189,7 @@
     <section class="section" id="compare">
       <div class="wrap">
         <div class="section-head">
+          <p class="section-index">02 &middot; COMPARISON</p>
           <h2>Bare coding agent vs RigLock</h2>
           <p class="section-desc">
             Deterministic checks and process boundaries catch the failure modes that prose prompts miss under context pressure.
@@ -177,7 +198,10 @@
 
         <div class="compare-grid">
           <article class="compare-col compare-bare">
-            <h3>Bare coding agent</h3>
+            <div class="compare-head">
+              <h3>Bare coding agent</h3>
+              <span class="compare-tag">UNVERIFIED</span>
+            </div>
             <ul class="compare-list">
               <li>
                 <strong>Self-approval under context pressure</strong>
@@ -199,7 +223,10 @@
           </article>
 
           <article class="compare-col compare-riglock">
-            <h3>RigLock</h3>
+            <div class="compare-head">
+              <h3>RigLock</h3>
+              <span class="compare-tag compare-tag-strong">ENFORCED</span>
+            </div>
             <ul class="compare-list">
               <li>
                 <strong>Cold-start blind verification</strong>
@@ -226,6 +253,7 @@
     <section class="section" id="adopt">
       <div class="wrap">
         <div class="section-head">
+          <p class="section-index">03 &middot; ADOPTION</p>
           <h2>Start without touching your hooks</h2>
           <p class="section-desc">
             Adopt RigLock incrementally: sandbox first, read-only check second, full orchestration only when you want it.
@@ -235,7 +263,7 @@
         <div class="steps-grid">
           <article class="step-card">
             <div class="step-top">
-              <span class="step-label">Step 1</span>
+              <span class="step-label">STEP 01</span>
               <span class="step-tag">5s &middot; temp repo</span>
             </div>
             <h3>Run the offline demo</h3>
@@ -248,7 +276,7 @@
 
           <article class="step-card">
             <div class="step-top">
-              <span class="step-label">Step 2</span>
+              <span class="step-label">STEP 02</span>
               <span class="step-tag">0 writes &middot; 0 tokens</span>
             </div>
             <h3>Audit staged changes</h3>
@@ -261,7 +289,7 @@
 
           <article class="step-card">
             <div class="step-top">
-              <span class="step-label">Step 3</span>
+              <span class="step-label">STEP 03</span>
               <span class="step-tag">5-step wizard</span>
             </div>
             <h3>Enable 8-tier orchestration</h3>
@@ -279,6 +307,7 @@
       <div class="wrap">
         <div class="section-head section-head-row">
           <div>
+            <p class="section-index">04 &middot; ARCHITECTURE</p>
             <h2>PED 6.0 execution and governance flow</h2>
             <p class="section-desc">
               One resident coordinator dispatches ephemeral workers in isolated worktrees. Zero-token gates route failures through a three-strike circuit breaker before verification and HMAC signing.
@@ -296,6 +325,7 @@
     <section class="section" id="hosts">
       <div class="wrap">
         <div class="section-head">
+          <p class="section-index">05 &middot; COMPATIBILITY</p>
           <h2>Supported hosts and degradation modes</h2>
           <p class="section-desc">
             Existing user-owned host files and skills are preserved automatically unless <code>--force</code> is passed.
@@ -406,6 +436,7 @@
     <section class="section" id="benchmark">
       <div class="wrap">
         <div class="section-head">
+          <p class="section-index">06 &middot; BENCHMARK</p>
           <h2>Sample repo benchmark (Step 11)</h2>
           <p class="section-desc">
             Measured with <code>riglock benchmark --json</code> on the <code>python-lib</code> skeleton using deterministic mock workers and zero API keys.

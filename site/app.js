@@ -11,11 +11,11 @@
       toggle.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
     }
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#0E0E10' : '#FAFAFA');
+      metaTheme.setAttribute('content', theme === 'dark' ? '#0D0E10' : '#F7F6F2');
     }
   }
 
-  var initial = root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  var initial = root.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
   applyTheme(initial);
 
   if (toggle) {
