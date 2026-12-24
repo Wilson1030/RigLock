@@ -56,6 +56,8 @@ def parse_duration_seconds(value: str | int | float) -> int:
 
 
 def _windows_locale_is_zh() -> bool:
+    if sys.platform != "win32":
+        return False
     try:
         buf = ctypes.create_unicode_buffer(85)
         n = ctypes.windll.kernel32.GetUserDefaultLocaleName(buf, len(buf))
