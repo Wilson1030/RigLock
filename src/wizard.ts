@@ -221,7 +221,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     const modelStatus = checkModels();
     if (modelStatus) return modelStatus;
     console.log();
-    console.log(`  ${pal.pill(" RigLock v0.2.1 ")}  ${pal.gray(headerTitle)}`);
+    console.log(`  ${pal.pill(" RigLock v0.2.2 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
@@ -284,7 +284,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return doc.status === "fail" ? 1 : 0;
   }
 
-  p.intro(`${pal.pill(" RigLock v0.2.1 ")}  ${pal.gray(headerTitle)}`);
+  p.intro(`${pal.pill(" RigLock v0.2.2 ")}  ${pal.gray(headerTitle)}`);
 
   const targetAns = await p.text({
     message: "Step 1/5 · Workspace / target directory",

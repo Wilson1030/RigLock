@@ -19,6 +19,12 @@ from typing import Any
 from riglock.harnesses import git_gate
 import riglock.tasks.invariants as invariants
 import riglock.tasks.ratchet as ratchet
+from riglock.tasks.verdict_collection import (
+    COLLISION_CODE,
+    EMPTY_CODE,
+    UNREADABLE_CODE,
+    verify_verdict_collection,
+)
 
 PROOF_SCHEMA = "riglock-proof-v1"
 HARD_POLICY_FILES = {git_gate.POLICY, git_gate.VERIFY, "RISK_POLICY.json", "VERIFY_COMMANDS.json"}
@@ -874,6 +880,8 @@ def ci_verify(
     providers: Sequence[str] | None = None,
     typecheck: bool = False,
     require_tools: Sequence[str] = (),
+    verifier_artifacts: Sequence[str | Path] = (),
+    verifier_dispatch_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof.
 
@@ -883,6 +891,16 @@ def ci_verify(
     """
     root = Path(repo).expanduser().resolve()
     violations: list[dict[str, str]] = []
+
+    artifact_entries: list[tuple[str, str, str | Path]] = []
+    if verifier_artifacts:
+        dispatch_ids = list(verifier_dispatch_ids or ())
+        for idx, art_path in enumerate(verifier_artifacts):
+            disp = dispatch_ids[idx] if idx < len(dispatch_ids) else ""
+            artifact_entries.append((f"verifier_{idx + 1}", disp, art_path))
+    collection = verify_verdict_collection(artifact_entries) if artifact_entries else None
+    if collection is not None:
+        violations.extend(collection["violations"])
 
     resolved_base = _resolve_rev(root, base_sha)
     resolved_head = _resolve_rev(root, head_sha)
@@ -1062,11 +1080,16 @@ def ci_verify(
                             "detail": "Behavior-proven envelope requires red_to_green.verified == true (classified as unmeasured).",
                         })
                     proof_valid = ok_hash and not any(
-                        v["code"].startswith("PROOF_") or v["code"] == "SPEC_TEST_MODIFIED"
+                        v["code"].startswith("PROOF_")
+                        or v["code"] == "SPEC_TEST_MODIFIED"
+                        or v["code"] in {COLLISION_CODE, EMPTY_CODE, UNREADABLE_CODE}
                         for v in violations
                     )
                     proof_classification = "behavior_proven" if proof_valid else "unmeasured"
 
+    artifact_invalid = any(
+        v["code"] in {COLLISION_CODE, EMPTY_CODE, UNREADABLE_CODE} for v in violations
+    )
     return {
         "status": "fail" if violations else "pass",
         "risk": risk,
@@ -1080,7 +1103,8 @@ def ci_verify(
         "ratchet": ratchet_summary,
         "static_quality": sq_summary,
         "proof_required": proof_checked,
-        "proof_valid": proof_valid if proof_checked else True,
+        "proof_valid": (proof_valid if proof_checked else True) and not artifact_invalid,
         "proof_classification": proof_classification,
+        "verifier_collection": collection,
         "violations": violations,
     }

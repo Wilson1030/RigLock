@@ -686,6 +686,55 @@ def _render_feature_delta(
     return "\n".join(lines) + "\n"
 
 
+def _render_verify_delta(
+    state: dict[str, Any],
+    contract: dict[str, Any] | None,
+) -> str:
+    """Render a cold-start verification brief with zero author retry/Shot-1 chatter."""
+    fid = str(state.get("feature") or "").strip()
+    features = (contract or {}).get("features") or {}
+    feat = features.get(fid) if isinstance(features, dict) and isinstance(features.get(fid), dict) else {}
+
+    raw_cmd = feat.get("fast_test_cmd") if isinstance(feat, dict) else None
+    if isinstance(raw_cmd, str):
+        locked_command = raw_cmd.strip()
+    elif isinstance(raw_cmd, list):
+        locked_command = " ".join(str(part) for part in raw_cmd)
+    else:
+        locked_command = ""
+    locked_command = locked_command or "(not locked in contract)"
+
+    owned = [str(p) for p in ((feat.get("owned_files") if isinstance(feat, dict) else None) or []) if str(p).strip()]
+    if not owned:
+        owned = [str(p) for p in (state.get("paths") or []) if str(p).strip()]
+
+    lines: list[str] = [
+        f"{PER_FEATURE_DELTA_MARKER} (cold-start verify; author retry history excluded)",
+        f"- **Feature**: `{fid or 'none'}`",
+        f"- **Locked Acceptance Command**: `{locked_command}`",
+        f"- **Allowed Owned Files**: {', '.join(f'`{p}`' for p in owned) if owned else '(none declared)'}",
+    ]
+    spec_hashes = state.get("spec_test_hashes") or {}
+    if isinstance(spec_hashes, dict) and spec_hashes:
+        lines.append("")
+        lines.append("### Hash-Locked Spec Tests")
+        for rel in sorted(spec_hashes):
+            digest = str(spec_hashes[rel])[:12]
+            lines.append(f"- `{rel}` (`sha256:{digest}...`)")
+    return "\n".join(lines) + "\n"
+
+
+def _render_verify_part4(state: dict[str, Any]) -> str:
+    risk = str(state.get("risk") or "fast").lower()
+    return "\n".join([
+        "## Part 4: Cold-Start Verification Contract",
+        f"- **Risk Tier**: `{risk}`",
+        "- Operate read-only against the exact target diff and locked contract; do not edit code.",
+        "- Verify behavior independently against the locked acceptance commands and hash-locked spec tests.",
+        "- Reject any unverified claim, weakened assertion, or copied verdict artifact.",
+    ])
+
+
 def assemble_prompt_pack(
     state: dict[str, Any],
     *,
@@ -693,8 +742,12 @@ def assemble_prompt_pack(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     include_diff: bool = True,
     max_bytes: int | None = None,
+    role: str = "build",
 ) -> dict[str, Any]:
     """Assemble a deterministic byte-stable prefix + per-feature delta prompt pack."""
+    norm_role = (role or "build").strip().lower()
+    if norm_role not in {"build", "verify"}:
+        raise ValueError(f"Unsupported prompt role: {role!r} (expected 'build' or 'verify')")
     budget = max(1, int(max_tokens))
     byte_cap = budget * 4
     if max_bytes is not None:
@@ -783,9 +836,15 @@ def assemble_prompt_pack(
     prefix = _render_immutable_prefix(contract)
     part1 = _render_part1(state, goal)
     diff_text = _git_diff_summary(worktree_root, str(state.get("base_sha") or "")) if include_diff else ""
-    part3_core, part3_diff = _render_part3(state, diff_text)
-    part4 = _render_part4(state)
-    delta_core = _render_feature_delta(state, contract, diff_text, skeleton_blocks)
+    if norm_role == "verify":
+        part3_core = ""
+        part3_diff = ("### Diff Summary\n```\n" + diff_text.strip() + "\n```") if diff_text.strip() else ""
+        part4 = _render_verify_part4(state)
+        delta_core = _render_verify_delta(state, contract)
+    else:
+        part3_core, part3_diff = _render_part3(state, diff_text)
+        part4 = _render_part4(state)
+        delta_core = _render_feature_delta(state, contract, diff_text, skeleton_blocks)
 
     def join_prompt(
         p1: str,
@@ -821,6 +880,8 @@ def assemble_prompt_pack(
         sections.append("\n".join(p2_lines))
         if p3_core:
             sections.append(p3_core + ("\n\n" + p3_diff if p3_diff else ""))
+        elif p3_diff:
+            sections.append(p3_diff)
         sections.append(p4)
         return "\n\n".join(sections) + "\n"
 
@@ -877,6 +938,7 @@ def assemble_prompt_pack(
     return {
         "status": "ok",
         "task_id": state.get("task_id"),
+        "role": norm_role,
         "prompt": rendered,
         "prompt_bytes": prompt_bytes,
         "estimated_tokens": est_tokens,
@@ -900,10 +962,13 @@ def build_task_prompt(
     goal: str = "",
     max_tokens: int = DEFAULT_MAX_TOKENS,
     max_bytes: int | None = None,
+    role: str = "build",
 ) -> dict[str, Any]:
     """Load task state, assemble safe prompt pack, and append signed ledger telemetry."""
     state = manager.load(task_id)
-    pack = assemble_prompt_pack(state, goal=goal, max_tokens=max_tokens, max_bytes=max_bytes)
+    pack = assemble_prompt_pack(
+        state, goal=goal, max_tokens=max_tokens, max_bytes=max_bytes, role=role
+    )
     ledger.append_ledger_record(
         manager.repo,
         task_id,

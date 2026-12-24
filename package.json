@@ -1,6 +1,6 @@
 {
   "name": "@wilson1030/riglock",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Platform-agnostic multi-model orchestration, 0-token Git guardrails, and cold-start blind verification.",
   "keywords": [
     "ai-agents",

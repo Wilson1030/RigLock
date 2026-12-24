@@ -23,7 +23,7 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖（新版本发布后建议固定到对应 Release tag）：
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.1
+- uses: Wilson1030/RigLock@v0.2.2
   with:
     mode: check        # 默认：零 Token 静态护栏
     # mode: ci-verify  # 在 PR 中校验 riglock-proof-v1 证明包
@@ -70,20 +70,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.1) 下载 `riglock-v0.2.1.tar.gz`（macOS/Linux）或 `riglock-v0.2.1.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.2) 下载 `riglock-v0.2.2.tar.gz`（macOS/Linux）或 `riglock-v0.2.2.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.1.tar.gz && cd riglock-v0.2.1
+tar -xzf riglock-v0.2.2.tar.gz && cd riglock-v0.2.2
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.1.zip
-Expand-Archive .\riglock-v0.2.1.zip -DestinationPath .
-cd riglock-v0.2.1
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.2.zip
+Expand-Archive .\riglock-v0.2.2.zip -DestinationPath .
+cd riglock-v0.2.2
 .\install.ps1
 ```
 
@@ -154,7 +154,9 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 
 ### 1. 冷启动防自审与协调器 HMAC 信任边界
 
-写代码的人已经带入了实现时的假设，很难像旁观者一样挑刺。RigLock 的流程会把验证交给另一个冷启动派发，只要发现 `author_dispatch_id == verifier_dispatch_id` 就直接拒绝通过结果。协调器使用 HMAC-SHA256 对派发元数据和验收结论绑定签名，密钥存放在所有 Git 仓库和 worktree 之外，Worker 无法改动或提交它。即使不通过 Orca 运行，RigLock 也会强制执行这条路径边界。
+写代码的人已经带入了实现时的假设，很难像旁观者一样挑刺。RigLock 的流程会把验证交给另一个冷启动派发（`riglock task prompt --role verify` 会剥离作者重试/Shot-1 修复对话），只要发现 `author_dispatch_id == verifier_dispatch_id` 就直接拒绝通过结果。协调器使用 HMAC-SHA256 对派发元数据和验收结论绑定签名，密钥存放在所有 Git 仓库和 worktree 之外，Worker 无法改动或提交它。即使不通过 Orca 运行，RigLock 也会强制执行这条路径边界。
+
+**验证者工件碰撞门禁（`VERIFIER_COLLISION_IDENTICAL_BYTES`）：** 当同一任务或批次收集多份验证者判决工件时（`riglock ci-verify --verifier-artifact ...`、`riglock verify-batch` 或 `TaskManager.verify(..., verifier_artifacts=...)`），RigLock 会对原始序列化字节执行成对精确相等检查（二进制读取，不做解码、去空白或 JSON 重序列化），并配合非空守卫（`VERIFIER_ARTIFACT_EMPTY`）和不可读检查（`VERIFIER_ARTIFACT_UNREADABLE`）。任意两份非空工件逐字节相同即失败关闭（退出码 `1`，`proof_valid=false`），同时保持 `riglock-proof-v1` schema 完全不变。该门禁借鉴自 [`@inkandchoice`](https://github.com/PvPro2008/interactive-stories)（`PvPro2008/interactive-stories`）公开的盲评分仪器纪律：run9 中由"同一证据字节一致性检查"抓到的 runtime 会话碰撞（[`audit/SYNTHESIS.md`](https://pvpro2008.github.io/interactive-stories/audit/SYNTHESIS.md)），以及禁令压缩审计（[`audit/run9/FP1_GATE_PINNING.md`](https://pvpro2008.github.io/interactive-stories/audit/run9/FP1_GATE_PINNING.md)）。文中的 14/14 禁令压缩观察仅限于该研究冻结的 16 条目语料与编码规程，仅作为"比较原始序列化字节而非解释后字段"的经验动机引用，不表述为普适定律。
 
 ### 2. 零 Token 护栏优先与可选的 BiteLock Rust 核心
 
@@ -219,13 +221,14 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock reconfigure` | 预加载现有 `manifest.json` 并重新运行配置向导 |
 | `riglock bootstrap` | 初始化 `.riglock/baseline.json`，并根据近期 `git log` 变更/回滚热点和导入扇入生成初始 `.project/FEATURE_MAP.json`（支持 `--repo`、`--force`、`--json`） |
 | `riglock demo` | 在临时仓库中运行零 Key 离线端到端治理演示（支持 `--keep-dir`、`--json`） |
-| `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`、`gate`（含同门禁边界崩溃探针）、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
+| `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`（`--role build\|verify`）、`gate`（含同门禁边界崩溃探针）、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
 | `riglock render` | 从单一契约源渲染 6 份衍生契约文档（支持 `--repo`、`--out-dir`、`--check` 对任意 1 字节漂移报错、`--json`） |
 | `riglock confirm` | 校验闭合条件并写入不可变的 `riglock-snapshot-v1` 确认快照（支持 `--repo`、`--out`、`--timeout`、`--json`） |
 | `riglock queue <run\|status>` | 基于已确认快照的闭环状态机队列：按 `prerequisites` 与单路径写锁生成确定性就绪批次；清单层级两枪阶梯（Shot 1 用 `TIER_BUILD`/`TIER_BUILD_LIGHT`，仅当 `TIER_CORE`/`TIER_AUDIT` 已启用时才有 Shot 2）；失败后回滚并将其传递依赖标记为未完成（零模型调用）；收尾仅本地合并且用 `riglock render --check` 验证（支持 `--repo`、`--manifest`、`--executor path.py::func`、`--max-tokens`、`--max-bytes`、`--json`） |
 | `riglock skeleton init` | 将唯一的 `python-lib` 骨架（`src/` + `tests/` 布局、`.project/FEATURE_MAP.json`、`.riglock/baseline.json`）复制到 `--target`（支持 `--force`、`--json`） |
 | `riglock benchmark` | 用确定性模拟 Worker 和零 API Key 运行可复现的 Step 11 多特征闭环基准（支持 `--json`、`--keep`） |
-| `riglock ci-verify` | 远端 CI 硬门禁：校验风险升级、AST 断言保留、不变量、架构棘轮和 `riglock-proof-v1` 证明包（支持 `--base`、`--head`、`--proof`、`--json`） |
+| `riglock ci-verify` | 远端 CI 硬门禁：校验风险升级、AST 断言保留、不变量、架构棘轮、`riglock-proof-v1` 证明包，以及可选的成对验证者工件字节碰撞检查（支持 `--base`、`--head`、`--proof`、`--verifier-artifact`、`--verifier-dispatch-id`、`--json`） |
+| `riglock verify-batch` | 对验证者判决工件集合执行成对原始字节碰撞检查（支持 `--artifact PATH\|LABEL:DISPATCH_ID:PATH`、`--dispatch-id`、`--json`） |
 | `riglock ratchet <init\|check>` | 维护并检查 `.riglock/baseline.json` 单调架构基线（循环导入、公开 API 签名、最大圈复杂度） |
 | `riglock invariant <add\|verify\|check>` | 添加并自验证可移植规则到 `.riglock/invariants/<id>.json`（`red_example` 必挂，`green_example` 必过），并检查仓库文件 |
 | `riglock mcp` | 零依赖 stdio JSON-RPC 2.0 MCP 服务，暴露 4 个原子工具：`acquire_scope`、`get_sliced_context`、`verify_change`、`record_invariant`（支持 `--repo`） |
@@ -239,7 +242,7 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
 | `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 
-CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`render`、`confirm`、`queue`、`skeleton`、`benchmark`、`ci-verify`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`render`、`confirm`、`queue`、`skeleton`、`benchmark`、`ci-verify`、`verify-batch`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
 
 ## 闭环队列基准（Step 11）
 

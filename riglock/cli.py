@@ -197,6 +197,8 @@ def build_parser() -> argparse.ArgumentParser:
     tp_prompt.add_argument("task_id_pos", nargs="?", default="", metavar="task_id",
                            help="Task ID (positional alternative to --task)")
     tp_prompt.add_argument("--goal", default="", help="Task goal included in Part 1")
+    tp_prompt.add_argument("--role", choices=["build", "verify"], default="build",
+                           help="Prompt role: build (default) or cold-start verify")
     tp_prompt.add_argument("--max-tokens", type=int, default=8000, help="Hard estimated token budget (default: 8000)")
     tp_prompt.add_argument("--max-bytes", type=int, default=None, help="Hard UTF-8 byte cap for the assembled prompt")
     tp_prompt.add_argument("--json", action="store_true", help="Emit JSON payload instead of Markdown text")
@@ -218,7 +220,18 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Run the auto-detected lint/typecheck toolchain probe")
     p_civerify.add_argument("--require-tool", action="append", default=[],
                             help="Require named tool to be installed and pass (fail closed if missing)")
+    p_civerify.add_argument("--verifier-artifact", action="append", default=[],
+                            help="Verifier verdict artifact for pairwise raw-byte collision detection (repeatable)")
+    p_civerify.add_argument("--verifier-dispatch-id", action="append", default=[],
+                            help="Verifier dispatch id matching --verifier-artifact order (repeatable)")
     p_civerify.add_argument("--json", action="store_true", help="Emit compact JSON report")
+
+    p_vbatch = sub.add_parser("verify-batch", help="Pairwise raw-byte collision check across verifier artifacts")
+    p_vbatch.add_argument("--artifact", action="append", required=True,
+                          help="Artifact spec: PATH or LABEL:DISPATCH_ID:PATH (repeatable)")
+    p_vbatch.add_argument("--dispatch-id", action="append", default=[],
+                          help="Fallback dispatch id matching --artifact order when omitted from spec (repeatable)")
+    p_vbatch.add_argument("--json", action="store_true", help="Emit JSON report")
 
     p_ratchet = sub.add_parser("ratchet", help="Monotonic architectural ratchet (.riglock/baseline.json)")
     rat_sub = p_ratchet.add_subparsers(dest="ratchet_command", required=True)
@@ -354,7 +367,8 @@ def _run_task_command(args: argparse.Namespace) -> int:
                                  indent=2, ensure_ascii=False))
                 return 2
             out = build_task_prompt(
-                manager, task_id, goal=args.goal, max_tokens=args.max_tokens, max_bytes=args.max_bytes
+                manager, task_id, goal=args.goal, max_tokens=args.max_tokens,
+                max_bytes=args.max_bytes, role=args.role,
             )
             if args.json:
                 print(json.dumps(out, indent=2, ensure_ascii=False))
@@ -426,11 +440,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             out = ci_verify(
                 args.repo, args.base, args.head, proof_path=args.proof or None,
                 typecheck=bool(args.typecheck), require_tools=list(args.require_tool),
+                verifier_artifacts=[str(p) for p in (args.verifier_artifact or ())],
+                verifier_dispatch_ids=list(args.verifier_dispatch_id or ()),
             )
         except Exception as exc:
             print(json.dumps({"status": "fail", "code": "CI_VERIFY_ERROR", "error": str(exc)},
                              indent=2, ensure_ascii=False))
             return 1
+        _emit_json(out)
+        return 0 if out["status"] == "pass" else 1
+
+    if args.command == "verify-batch":
+        from riglock.tasks.verdict_collection import verify_verdict_collection
+
+        entries: list[tuple[str, str, str]] = []
+        fallback_ids = list(args.dispatch_id or ())
+        for idx, raw_spec in enumerate(args.artifact or ()):
+            raw_artifact = str(raw_spec)
+            fallback_disp = fallback_ids[idx] if idx < len(fallback_ids) else ""
+            # Support LABEL:DISPATCH_ID:PATH without breaking Windows drive letters (e.g. C:\...)
+            parts = raw_artifact.split(":", 2)
+            if len(parts) == 3 and len(parts[0]) > 1 and not parts[1].startswith(("\\", "/")):
+                label, disp, path_str = parts[0], parts[1], parts[2]
+            else:
+                label, disp, path_str = f"verifier_{idx + 1}", fallback_disp, raw_artifact
+            entries.append((label, disp, path_str))
+        out = verify_verdict_collection(entries)
         _emit_json(out)
         return 0 if out["status"] == "pass" else 1
 

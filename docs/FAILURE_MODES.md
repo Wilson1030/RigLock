@@ -7,6 +7,7 @@ RigLock replaces prose reminders with deterministic checks and process boundarie
 | 1. Author self-approval under context pressure | Same session edits code and declares its own diff verified | Rejects passing verdict when `author_dispatch_id == verifier_dispatch_id` (`SELF_APPROVAL`) | `npx @wilson1030/riglock demo` |
 | 2. Skipped/weakened tests & static tampering | Under failure or token pressure, agent adds skip markers, drops assertions, or leaves broken/noisy code | 0-token `riglock check` static gate + AST assertion preservation in `riglock ci-verify` | `npx @wilson1030/riglock check` |
 | 3. Unbounded context/model burn | Full-repo prompts and expensive reasoning models run on every edit and retry loop | Deterministic 8-tier routing, AST context slicing, and 2-shot ladder with rollback | `python -B -m riglock benchmark --json` |
+| 4. Verifier session collision / copied verdict artifacts | Distinct verifier dispatches reuse the same session or copy an existing artifact verbatim | Pairwise exact raw-byte collision guard fails closed (`VERIFIER_COLLISION_IDENTICAL_BYTES`, exit `1`) | `python -B -m riglock verify-batch --artifact G2:d1:<file> --artifact G3:d2:<file> --json` |
 
 ## 1. Author Self-Approval Under Context Pressure
 
@@ -66,3 +67,19 @@ Observed results on this repository's `python-lib` benchmark sample (Windows run
 - `calls_per_feature`: `alpha=1`, `beta=1`, `gamma=2`, `delta=2` (rolled back), `epsilon=0` (dependent marked `incomplete`)
 
 Absolute prompt byte counts vary slightly across operating systems and temp-path lengths (see [README.md](../README.md#closed-loop-queue-benchmark-step-11) for Linux vs Windows sample numbers). No KV-Cache discount or larger-repository multiplier is claimed.
+
+## 4. Verifier Session Collision / Copied Verdict Artifacts
+
+- **Failure mode:** Two supposedly independent verifier dispatches (or an author and verifier) produce byte-for-byte identical non-empty serialized verdict artifacts due to a runtime session collision or artifact copying. Field-level comparison misses serialization entropy and false-positives on legitimate agreement, whereas stripping/re-serializing erases formatting signals.
+- **Guardrail:** `riglock/tasks/verdict_collection.py` reads exact raw bytes (`Path.read_bytes()`) and checks every unordered pair (`itertools.combinations`). Non-empty identical pairs fail closed with `VERIFIER_COLLISION_IDENTICAL_BYTES` in `riglock verify-batch`, `riglock ci-verify --verifier-artifact`, and `TaskManager.verify(..., verifier_artifacts=...)`. Empty/whitespace-only files emit `VERIFIER_ARTIFACT_EMPTY` instead of colliding; unreadable files emit `VERIFIER_ARTIFACT_UNREADABLE`.
+- **Attribution & scope:** Adapted from the identical-evidence byte-identity check documented by `@inkandchoice` (`PvPro2008/interactive-stories`: [`audit/SYNTHESIS.md`](https://pvpro2008.github.io/interactive-stories/audit/SYNTHESIS.md) and [`audit/run9/FP1_GATE_PINNING.md`](https://pvpro2008.github.io/interactive-stories/audit/run9/FP1_GATE_PINNING.md)). The cited 14/14 prohibition-compression finding applies to that study's frozen 16-item corpus and encoding protocol, not as a universal law.
+- **Reproduce (0 writes, 0 tokens):**
+
+```sh
+python -B -m riglock verify-batch \
+  --artifact G2:disp_a:verdict.json \
+  --artifact G3:disp_b:verdict_copy.json \
+  --json
+```
+
+When `verdict.json` and `verdict_copy.json` contain identical non-empty bytes, `riglock verify-batch` exits `1` with `status: "fail"` and `VERIFIER_COLLISION_IDENTICAL_BYTES`.

@@ -1219,6 +1219,8 @@ class TaskManager:
         self, task_id: str, *, verifier_dispatch_id: str, verifier_provider: str = "",
         verifier_worktree: str = "", verdict: str = "PASS",
         timeout: float = 120.0, allow_env: Sequence[str] = (),
+        verifier_artifacts: Sequence[str | Path] = (),
+        verifier_dispatch_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
         state = self.load(task_id)
         if state.get("state") not in {"gated", "ready_to_merge"}:
@@ -1317,6 +1319,21 @@ class TaskManager:
         # A verifier may still explicitly reject with FAIL.
         caller_verdict_ignored = bool(caller_verdict == "PASS" and not machine_passed)
         derived_verdict = "PASS" if (machine_passed and caller_verdict != "FAIL") else "FAIL"
+
+        # Fail closed on pairwise raw-byte collisions across verifier verdict artifacts
+        # before authorizing any verification binding.
+        if verifier_artifacts:
+            from riglock.tasks.verdict_collection import verify_verdict_collection
+
+            disp_ids = list(verifier_dispatch_ids or ())
+            entries = [
+                (f"verifier_{idx + 1}", disp_ids[idx] if idx < len(disp_ids) else "", art_path)
+                for idx, art_path in enumerate(verifier_artifacts)
+            ]
+            collection = verify_verdict_collection(entries)
+            if collection["violations"]:
+                first = collection["violations"][0]
+                raise TaskError(first["code"], first["detail"])
 
         try:
             binding = dispatch.authorize_verification(

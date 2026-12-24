@@ -23,7 +23,7 @@ npx @wilson1030/riglock check  # 0-token static check, zero writes
 Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm (pin to a release tag once published):
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.1
+- uses: Wilson1030/RigLock@v0.2.2
   with:
     mode: check        # default: 0-token static guardrails
     # mode: ci-verify  # verify riglock-proof-v1 on pull requests
@@ -70,20 +70,20 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.2.1.tar.gz` (macOS/Linux) or `riglock-v0.2.1.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.1).
+Download `riglock-v0.2.2.tar.gz` (macOS/Linux) or `riglock-v0.2.2.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.2).
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.1.tar.gz && cd riglock-v0.2.1
+tar -xzf riglock-v0.2.2.tar.gz && cd riglock-v0.2.2
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.1.zip
-Expand-Archive .\riglock-v0.2.1.zip -DestinationPath .
-cd riglock-v0.2.1
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.2.zip
+Expand-Archive .\riglock-v0.2.2.zip -DestinationPath .
+cd riglock-v0.2.2
 .\install.ps1
 ```
 
@@ -154,7 +154,9 @@ After local gates pass, the low-risk Oracle-Direct path needs only deterministic
 
 ### 1. Cold-Start Anti-Self-Approval and the Coordinator HMAC Trust Boundary
 
-An author has already seen the implementation decisions that a reviewer needs to question. RigLock's workflow sends verification to a separate, cold-start dispatch and rejects a passing verdict when `author_dispatch_id == verifier_dispatch_id`. The coordinator signs dispatch metadata and verdict bindings with HMAC-SHA256. Its key lives outside every Git repository and worktree, so it stays outside the tree the worker can change and commit. RigLock enforces that path boundary even when run without Orca.
+An author has already seen the implementation decisions that a reviewer needs to question. RigLock's workflow sends verification to a separate, cold-start dispatch (`riglock task prompt --role verify` excludes author retry/Shot-1 repair chatter) and rejects a passing verdict when `author_dispatch_id == verifier_dispatch_id`. The coordinator signs dispatch metadata and verdict bindings with HMAC-SHA256. Its key lives outside every Git repository and worktree, so it stays outside the tree the worker can change and commit. RigLock enforces that path boundary even when run without Orca.
+
+**Verifier Artifact Collision Guard (`VERIFIER_COLLISION_IDENTICAL_BYTES`):** When multiple verifier verdict artifacts are collected (`riglock ci-verify --verifier-artifact ...`, `riglock verify-batch`, or `TaskManager.verify(..., verifier_artifacts=...)`), RigLock runs a pairwise exact raw-byte equality check (no decoding, stripping, or JSON re-serialization) with a non-empty guard (`VERIFIER_ARTIFACT_EMPTY`) and unreadable-file check (`VERIFIER_ARTIFACT_UNREADABLE`). Any byte-identical non-empty pair fails closed (exit `1`, `proof_valid=false`) while leaving the `riglock-proof-v1` schema unchanged. This guard is adapted from the blind-grading instrument discipline documented by [`@inkandchoice`](https://github.com/PvPro2008/interactive-stories) (`PvPro2008/interactive-stories`), specifically the identical-evidence byte-identity check that caught a runtime session collision in run9 ([`audit/SYNTHESIS.md`](https://pvpro2008.github.io/interactive-stories/audit/SYNTHESIS.md)) and the prohibition-compression audit ([`audit/run9/FP1_GATE_PINNING.md`](https://pvpro2008.github.io/interactive-stories/audit/run9/FP1_GATE_PINNING.md)). The cited 14/14 prohibition-compression observation is scoped to that study's frozen 16-item corpus and encoding protocol and is cited only as empirical motivation for checking raw serialized artifacts rather than interpreted fields—not as a universal law.
 
 ### 2. Zero-Token Guardrails First and the Optional BiteLock Rust Spine
 
@@ -219,13 +221,14 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
 | `riglock bootstrap` | Initialize `.riglock/baseline.json` and infer a starter `.project/FEATURE_MAP.json` from recent `git log` churn/reverts and import fan-in (`--repo`, `--force`, `--json`) |
 | `riglock demo` | Run a zero-key offline end-to-end walkthrough in a temporary repo (`--keep-dir`, `--json`) |
-| `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt`, `gate` (includes the same-gate boundary crash probe), `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
+| `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt` (`--role build\|verify`), `gate` (includes the same-gate boundary crash probe), `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
 | `riglock render` | Render the 6 derived contract docs from the single contract source (`--repo`, `--out-dir`, `--check` fails on any 1-byte drift, `--json`) |
 | `riglock confirm` | Validate closure and write the immutable `riglock-snapshot-v1` confirmation snapshot (`--repo`, `--out`, `--timeout`, `--json`) |
 | `riglock queue <run\|status>` | Closed-loop state-machine queue over a confirmed snapshot: deterministic ready batches from `prerequisites` + single-path write locks, manifest-tier 2-shot ladder (Shot 1 `TIER_BUILD`/`TIER_BUILD_LIGHT`, Shot 2 only when `TIER_CORE`/`TIER_AUDIT` is enabled), rollback plus transitive dependents with 0 model calls, local-only merge and `riglock render --check` finalization (`--repo`, `--manifest`, `--executor path.py::func`, `--max-tokens`, `--max-bytes`, `--json`) |
 | `riglock skeleton init` | Copy the single `python-lib` skeleton (`src/` + `tests/` layout, `.project/FEATURE_MAP.json`, `.riglock/baseline.json`) into `--target` (`--force`, `--json`) |
 | `riglock benchmark` | Run the reproducible Step 11 multi-feature closed-loop benchmark with deterministic mock workers and zero API keys (`--json`, `--keep`) |
-| `riglock ci-verify` | Remote CI hard gate verifying risk escalation, AST assertion preservation, invariants, ratchet, and `riglock-proof-v1` envelope (`--base`, `--head`, `--proof`, `--json`) |
+| `riglock ci-verify` | Remote CI hard gate verifying risk escalation, AST assertion preservation, invariants, ratchet, `riglock-proof-v1` envelope, and optional pairwise verifier artifact collision checks (`--base`, `--head`, `--proof`, `--verifier-artifact`, `--verifier-dispatch-id`, `--json`) |
+| `riglock verify-batch` | Pairwise raw-byte collision guard across verifier verdict artifacts (`--artifact PATH\|LABEL:DISPATCH_ID:PATH`, `--dispatch-id`, `--json`) |
 | `riglock ratchet <init\|check>` | Maintain and enforce the monotonic architectural baseline at `.riglock/baseline.json` (import cycles, public API signatures, max cyclomatic complexity) |
 | `riglock invariant <add\|verify\|check>` | Add self-verifying portable rules under `.riglock/invariants/<id>.json` (`red_example` must fail, `green_example` must pass) and check repo files |
 | `riglock mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing 4 atomic tools: `acquire_scope`, `get_sliced_context`, `verify_change`, `record_invariant` (`--repo`) |
@@ -239,7 +242,7 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 
-Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `render`, `confirm`, `queue`, `skeleton`, `benchmark`, `ci-verify`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `render`, `confirm`, `queue`, `skeleton`, `benchmark`, `ci-verify`, `verify-batch`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
 
 ## Closed-Loop Queue Benchmark (Step 11)
 
