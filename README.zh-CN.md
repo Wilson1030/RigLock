@@ -269,7 +269,7 @@ RigLock 的 Git Hook 默认以 `--spine auto` 运行，由内置的零依赖 Pyt
 
 ## 隐私、安全与边界
 
-- **100% 本地运行，默认零遥测**：所有环境探测、路由求解、模板渲染和门禁检查均在本机完成，无任何外发网络请求。本地合并遥测默认关闭，仅在显式设置 `RIGLOCK_TELEMETRY=1` 或传入 `--telemetry` 时开启。
+- **本地优先，默认零遥测**：所有环境探测、路由求解、模板渲染和门禁检查均在本机完成，零遥测、不发送任何机器标识。交互式 CLI 运行会执行轻量的只读版本检查（24 小时缓存、`1.5s` 超时），并对 `npm-global` 与 `archive` 安装默认开启自动更新；可随时通过 `--offline`、`RIGLOCK_NO_UPDATE_CHECK=1`、`RIGLOCK_NO_AUTO_UPDATE=1`、`riglock config set update_check false` 或 `riglock config set auto_update false` 关闭。本地合并遥测默认关闭，仅在显式设置 `RIGLOCK_TELEMETRY=1` 或传入 `--telemetry` 时开启。
 - **Prompt 目录隔离与子进程环境变量清洗**：`riglock task prompt` 只读取任务 worktree 内的常规文件（拒绝外部符号链接和联接点）；门禁与验证子进程通过环境变量白名单清洗运行，剥离密钥与 Token 变量。
 - **绝不读取 API Key**：`detect` 只检查环境变量名是否存在（`key in source`），不读取其值。
 - **仓库外的 HMAC 边界**：协调器派发签名使用的 HMAC-SHA256 密钥保存在仓库之外（`~/.riglock_secrets/coordinator_hmac.key`），在 POSIX 系统上以 `0600` 权限创建。如果检测到密钥路径位于任何 Git 仓库或 worktree 内部，RigLock 会在写入文件前直接失败退出（fail-closed）。

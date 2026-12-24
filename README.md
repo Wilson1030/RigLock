@@ -269,7 +269,7 @@ RigLock's Git hook runs with `--spine auto`. By default, the built-in 0-dependen
 
 ## Privacy, Security & Scope
 
-- **100% local & zero telemetry by default:** All detection, solving, template rendering, and gate checks run locally with zero outbound network calls. Local merge telemetry is disabled unless explicitly enabled with `RIGLOCK_TELEMETRY=1` or `--telemetry`.
+- **Local-first & zero telemetry by default:** All detection, solving, template rendering, and gate checks run locally with zero telemetry or machine identifiers. Interactive CLI runs perform a lightweight read-only version check (24h cache, `1.5s` timeout) and opt-out auto-update for `npm-global` and `archive` installs; disable anytime with `--offline`, `RIGLOCK_NO_UPDATE_CHECK=1`, `RIGLOCK_NO_AUTO_UPDATE=1`, `riglock config set update_check false`, or `riglock config set auto_update false`. Local merge telemetry is disabled unless explicitly enabled with `RIGLOCK_TELEMETRY=1` or `--telemetry`.
 - **Confined prompt assembly & scrubbed subprocesses:** `riglock task prompt` only reads regular files inside the task worktree (external symlinks and junctions are refused), and gate/verification subprocesses run with a scrubbed environment allowlist that strips secret and token variables.
 - **API keys never read:** `detect` checks environment variable presence only (`key in source`) without reading values.
 - **HMAC boundary outside repo:** Coordinator dispatch signatures use an HMAC-SHA256 key stored outside repositories (`~/.riglock_secrets/coordinator_hmac.key`), created with `0600` permissions on POSIX. RigLock fails closed before writing files if a key path lies inside any Git repo or worktree.

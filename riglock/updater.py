@@ -452,6 +452,7 @@ def run_self_upgrade(
     check_only: bool = False,
     yes: bool = False,
     offline: bool = False,
+    cached: bool = False,
     current_version: str = __version__,
     package_root: Path | None = None,
     install_method: str | None = None,
@@ -459,7 +460,7 @@ def run_self_upgrade(
     """Check for updates and upgrade safely according to install method."""
     root = (package_root or Path(__file__).resolve().parent.parent).resolve()
     method = install_method or detect_install_method(root)
-    info = check_for_update(current_version=current_version, offline=offline, force=not offline)
+    info = check_for_update(current_version=current_version, offline=offline, force=not (offline or cached))
     info["install_method"] = method
 
     if check_only:

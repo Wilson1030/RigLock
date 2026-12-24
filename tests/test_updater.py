@@ -289,8 +289,11 @@ class TestUpdaterCLI(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.home = Path(self._tmp.name) / "riglock_home"
         self.home.mkdir()
+        self._env_patch = patch.dict(os.environ, {"RIGLOCK_HOME": str(self.home)}, clear=False)
+        self._env_patch.start()
 
     def tearDown(self) -> None:
+        self._env_patch.stop()
         self._tmp.cleanup()
 
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -333,6 +336,44 @@ class TestUpdaterCLI(unittest.TestCase):
         self.assertIn("current", d)
         self.assertIn("install_method", d)
         self.assertFalse(d["update_available"])
+
+    def test_upgrade_check_cached_respects_update_check_disabled_and_ttl(self) -> None:
+        from riglock.updater import run_self_upgrade, save_update_state, set_config
+
+        # Disabled update_check -> cached check skips network and reports disabled
+        set_config("update_check", False)
+        with patch.dict(os.environ, {"CI": "", "GITHUB_ACTIONS": "", "PYTEST_CURRENT_TEST": "", "RIGLOCK_NO_UPDATE_CHECK": ""}):
+            with patch("riglock.updater.fetch_latest_version", side_effect=AssertionError("network must not be called")):
+                res_disabled = run_self_upgrade(check_only=True, cached=True, current_version="0.2.3")
+        self.assertEqual(res_disabled["status"], "disabled")
+        self.assertFalse(res_disabled["update_available"])
+
+        # CLI path: riglock upgrade --check --cached --json honors update_check=false
+        p = self._run_cli("upgrade", "--check", "--cached", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        d = json.loads(p.stdout)
+        self.assertEqual(d["status"], "disabled")
+        self.assertFalse(d["update_available"])
+
+        # Enabled update_check + fresh 24h cache -> zero network call, returns cached result
+        save_update_state({
+            "update_check": True,
+            "auto_update": True,
+            "last_checked_at": time.time(),
+            "latest_version": "0.9.9",
+            "source": "npm",
+        })
+        with patch.dict(os.environ, {"CI": "", "GITHUB_ACTIONS": "", "PYTEST_CURRENT_TEST": "", "RIGLOCK_NO_UPDATE_CHECK": ""}):
+            with patch("riglock.updater.fetch_latest_version", side_effect=AssertionError("network must not be called")):
+                res_cached = run_self_upgrade(check_only=True, cached=True, current_version="0.2.3")
+        self.assertEqual(res_cached["status"], "ok")
+        self.assertTrue(res_cached["cached"])
+        self.assertTrue(res_cached["update_available"])
+        self.assertEqual(res_cached["latest"], "0.9.9")
+
+        # Node wizard calls upgrade --check --cached --json
+        wizard_ts = (REPO_ROOT / "src" / "wizard.ts").read_text(encoding="utf-8")
+        self.assertIn('["upgrade", "--check", "--cached", "--json"', wizard_ts)
 
 
 if __name__ == "__main__":

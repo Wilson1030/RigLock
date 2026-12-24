@@ -69,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_upgrade = sub.add_parser("upgrade", help="Upgrade RigLock package or host templates while preserving manifest.json")
     p_upgrade.add_argument("--check", action="store_true", help="Check for newer RigLock releases without modifying files")
+    p_upgrade.add_argument("--cached", action="store_true", help="Respect update_check config and 24h cache TTL")
     p_upgrade.add_argument("--yes", "-y", action="store_true", help="Upgrade without prompting")
     p_upgrade.add_argument("--offline", action="store_true", help="Skip network requests")
     p_upgrade.add_argument("--json", action="store_true", help="Emit JSON result")
@@ -386,7 +387,7 @@ def _run_upgrade_command(args: argparse.Namespace) -> int:
         args.templates, args.host, args.target, args.dept_dir,
         args.manifest, args.user_language, args.force,
     ))
-    self_flags = any((args.check, args.yes, args.offline, args.json, args.self))
+    self_flags = any((args.check, args.cached, args.yes, args.offline, args.json, args.self))
     use_templates = template_flags
     if not template_flags and not self_flags:
         from riglock.lifecycle import infer_install_context
@@ -403,7 +404,7 @@ def _run_upgrade_command(args: argparse.Namespace) -> int:
 
     from riglock.updater import run_self_upgrade
 
-    out = run_self_upgrade(check_only=args.check, yes=args.yes, offline=args.offline)
+    out = run_self_upgrade(check_only=args.check, yes=args.yes, offline=args.offline, cached=args.cached)
     if args.json:
         _emit_json(out)
     elif out.get("status") == "error":

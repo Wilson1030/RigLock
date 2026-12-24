@@ -273,17 +273,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     }
     console.log(`  ${pal.rail("│")}`);
 
-    if (offerExtras) {
-    const autoUpd = await p.confirm({
-      message: "Keep automatic updates enabled? (opt out anytime via 'riglock config set auto_update false')",
-      initialValue: true,
-    });
-    if (!p.isCancel(autoUpd) && autoUpd === false) {
-      runRiglockInTerminal(["config", "set", "auto_update", "false"]);
-    }
-  }
-
-  const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
+    const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 5/5")}  ${pal.bold("Health Check (riglock doctor)")}`);
     for (const line of doc.lines) {
       console.log(`  ${pal.rail("│")}  ${line}`);
@@ -298,7 +288,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
 
   if (offerExtras) {
     try {
-      const updFlags = ["upgrade", "--check", "--json", ...(options.catalogFlags?.includes("--offline") ? ["--offline"] : [])];
+      const updFlags = ["upgrade", "--check", "--cached", "--json", ...(options.catalogFlags?.includes("--offline") ? ["--offline"] : [])];
       const { data: upd } = runRiglockJson<{ current?: string; latest?: string | null; update_available?: boolean; install_method?: string }>(updFlags, true);
       if (upd.update_available && upd.latest) {
         const action = await p.select({
