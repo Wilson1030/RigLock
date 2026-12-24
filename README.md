@@ -23,7 +23,7 @@ npx @wilson1030/riglock check  # 0-token static check, zero writes
 Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm (pin to a release tag once published):
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.2
+- uses: Wilson1030/RigLock@v0.2.3
   with:
     mode: check        # default: 0-token static guardrails
     # mode: ci-verify  # verify riglock-proof-v1 on pull requests
@@ -31,7 +31,7 @@ Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification 
 
 See [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) for three concrete, reproducible failure modes and the exact CLI commands that verify each guardrail.
 
-Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default.
+Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default; lightweight read-only update checks and opt-out auto-updates can be disabled anytime (`riglock config set auto_update false`, `RIGLOCK_NO_UPDATE_CHECK=1`, or `--offline`).
 
 ## Installation
 
@@ -70,20 +70,20 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.2.2.tar.gz` (macOS/Linux) or `riglock-v0.2.2.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.2).
+Download `riglock-v0.2.3.tar.gz` (macOS/Linux) or `riglock-v0.2.3.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.3).
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.2.tar.gz && cd riglock-v0.2.2
+tar -xzf riglock-v0.2.3.tar.gz && cd riglock-v0.2.3
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.2.zip
-Expand-Archive .\riglock-v0.2.2.zip -DestinationPath .
-cd riglock-v0.2.2
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.3.zip
+Expand-Archive .\riglock-v0.2.3.zip -DestinationPath .
+cd riglock-v0.2.3
 .\install.ps1
 ```
 

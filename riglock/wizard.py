@@ -673,6 +673,30 @@ def run_wizard(
     if not json_output:
         ui.header("RigLock Reconfigure - Local Only · Zero Telemetry" if reconfigure else "RigLock Init - Local Only · Zero Telemetry")
 
+    if interactive and not dry_run and not os.environ.get("CI"):
+        from riglock.updater import check_for_update, detect_install_method, run_self_upgrade
+
+        upd_info = check_for_update(current_version=__version__, offline=bool(getattr(model_options, "offline", False)))
+        if upd_info.get("update_available") and upd_info.get("latest"):
+            latest_ver = str(upd_info["latest"])
+            upd_choice, _ = ui.select_one(
+                f"Update available ({__version__} -> {latest_ver}):",
+                [
+                    ("update", f"Update now ({__version__} -> {latest_ver})"),
+                    ("skip", "Skip for now"),
+                ],
+                1,
+            )
+            if upd_choice == "update":
+                method = detect_install_method()
+                res = run_self_upgrade(current_version=__version__, install_method=method)
+                if res.get("status") == "upgraded":
+                    ui.info(f"Upgraded to {latest_ver}. Restart riglock to use the new version.")
+                elif res.get("message"):
+                    ui.warn(str(res["message"]))
+                elif res.get("error"):
+                    ui.warn(str(res["error"]))
+
     step = 1
     while step <= 5:
         if step == 1:
@@ -817,6 +841,19 @@ def run_wizard(
                 repo_root=target_path if is_git_repo(target_path) else None,
                 manifest_path=manifest_arg,
             )
+            if interactive and not reconfigure and not dry_run and not os.environ.get("CI"):
+                from riglock.updater import get_config, set_config
+
+                auto_upd_choice, _ = ui.select_one(
+                    "Automatic updates for future CLI runs:",
+                    [
+                        ("on", "Enable auto-update (recommended; opt out anytime via 'riglock config set auto_update false')"),
+                        ("off", "Disable auto-update (keep update reminders only)"),
+                    ],
+                    0 if get_config()["auto_update"] else 1,
+                )
+                set_config("auto_update", auto_upd_choice == "on")
+
             if not json_output:
                 glyphs = {"ok": ("✓", ui.p.green), "warn": ("●", ui.p.yellow)}
                 for chk in doctor_res["checks"]:

@@ -8,7 +8,7 @@ const VALID_COST_PROFILES: readonly CostProfile[] = ["lean", "balanced", "full"]
 const VALID_HOSTS: readonly HostName[] = ["orca", "claude-code", "codex", "cursor", "grok", "gemini", "deepseek", "generic"];
 
 function printHelp(): void {
-  console.log(`RigLock v0.2.2 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
+  console.log(`RigLock v0.2.3 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
 
 Usage:
   riglock [command] [options]
@@ -19,7 +19,8 @@ Commands:
   doctor          Verify Python, Git, hooks, manifest, HMAC key, and spine
   models check    Check for same-family tier model updates
   models update   Approve and apply selected tier model updates
-  upgrade         Upgrade templates/skills while preserving manifest.json
+  upgrade         Upgrade RigLock package or templates while preserving manifest.json
+  config          View or update RigLock updater settings (list, get, set)
   uninstall       Remove RigLock hooks, owned excludes, and managed files
   audit-check     Check agent context, source LOC, and opt-in telemetry
   stats           Show local ROI ledger (guardrails, tokens/cache, context diet, calibration)
@@ -160,7 +161,7 @@ export async function main(argv: string[]): Promise<number> {
   if (command === "models" || command === "doctor" || command === "mcp") {
     return runRiglockInTerminal([command, ...rest]);
   }
-  if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "uninstall", "pre-commit", "check", "task",
+  if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "config", "uninstall", "pre-commit", "check", "task",
        "render", "confirm", "ci-verify", "ratchet", "invariant", "promote", "queue", "skeleton", "benchmark"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
@@ -170,7 +171,7 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (argv.includes("--version") || argv.includes("-v")) {
-    console.log("riglock 0.2.2");
+    console.log("riglock 0.2.3");
     return 0;
   }
 

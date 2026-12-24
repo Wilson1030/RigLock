@@ -67,13 +67,31 @@ def build_parser() -> argparse.ArgumentParser:
             model_parser.add_argument("--tiers", help="Comma-separated tier names or all")
             model_parser.add_argument("--apply", action="store_true", help="Apply eligible updates without prompting")
 
-    p_upgrade = sub.add_parser("upgrade", help="Upgrade RigLock templates while preserving manifest.json")
+    p_upgrade = sub.add_parser("upgrade", help="Upgrade RigLock package or host templates while preserving manifest.json")
+    p_upgrade.add_argument("--check", action="store_true", help="Check for newer RigLock releases without modifying files")
+    p_upgrade.add_argument("--yes", "-y", action="store_true", help="Upgrade without prompting")
+    p_upgrade.add_argument("--offline", action="store_true", help="Skip network requests")
+    p_upgrade.add_argument("--json", action="store_true", help="Emit JSON result")
+    p_upgrade.add_argument("--self", action="store_true", help="Upgrade RigLock package itself")
+    p_upgrade.add_argument("--templates", action="store_true", help="Upgrade host templates only")
     p_upgrade.add_argument("--host", default=None, choices=SUPPORTED_HOSTS)
     p_upgrade.add_argument("--target", "--target-dir", dest="target", default=None, help="Target host/project root")
     p_upgrade.add_argument("--dept-dir", default=None)
     p_upgrade.add_argument("--manifest", default=None)
     p_upgrade.add_argument("--user-language", default=None)
     p_upgrade.add_argument("--force", action="store_true", help="Overwrite user-modified host files")
+
+    p_config = sub.add_parser("config", help="View or update RigLock updater configuration")
+    cfg_sub = p_config.add_subparsers(dest="config_command", required=True)
+    p_cfg_list = cfg_sub.add_parser("list", help="List configuration keys and values")
+    p_cfg_list.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_cfg_get = cfg_sub.add_parser("get", help="Get a single configuration value")
+    p_cfg_get.add_argument("key", help="Configuration key (update_check or auto_update)")
+    p_cfg_get.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_cfg_set = cfg_sub.add_parser("set", help="Set a single configuration value")
+    p_cfg_set.add_argument("key", help="Configuration key (update_check or auto_update)")
+    p_cfg_set.add_argument("value", help="Value (true or false)")
+    p_cfg_set.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_uninstall = sub.add_parser("uninstall", help="Cleanly remove RigLock hooks and managed files")
     p_uninstall.add_argument("--repo", default=None, help="Target git repository root")
@@ -326,6 +344,85 @@ def _emit_json(payload: object) -> int:
     return 0
 
 
+def _run_config_command(args: argparse.Namespace) -> int:
+    from riglock.updater import CONFIG_KEYS, get_config, set_config
+
+    if args.config_command == "list":
+        cfg = get_config()
+        if args.json:
+            return _emit_json(cfg)
+        for k, v in cfg.items():
+            print(f"{k} = {str(v).lower()}")
+        return 0
+    if args.config_command == "get":
+        if args.key not in CONFIG_KEYS:
+            msg = f"Unknown config key '{args.key}' (expected one of: {', '.join(CONFIG_KEYS)})"
+            if args.json:
+                _emit_json({"status": "fail", "error": msg})
+            else:
+                print(msg, file=sys.stderr)
+            return 2
+        val = get_config()[args.key]
+        if args.json:
+            return _emit_json({"key": args.key, "value": val})
+        print(str(val).lower())
+        return 0
+    try:
+        cfg = set_config(args.key, args.value)
+    except ValueError as exc:
+        if args.json:
+            _emit_json({"status": "fail", "error": str(exc)})
+        else:
+            print(str(exc), file=sys.stderr)
+        return 2
+    if args.json:
+        return _emit_json(cfg)
+    print(f"{args.key} = {str(cfg[args.key]).lower()}")
+    return 0
+
+
+def _run_upgrade_command(args: argparse.Namespace) -> int:
+    template_flags = any((
+        args.templates, args.host, args.target, args.dept_dir,
+        args.manifest, args.user_language, args.force,
+    ))
+    self_flags = any((args.check, args.yes, args.offline, args.json, args.self))
+    use_templates = template_flags
+    if not template_flags and not self_flags:
+        from riglock.lifecycle import infer_install_context
+
+        ctx = infer_install_context()
+        use_templates = bool(ctx.get("state_path") and Path(ctx["state_path"]).is_file())
+    if use_templates:
+        from riglock.lifecycle import run_upgrade
+
+        out = run_upgrade(args.host, args.target, dept_dir=args.dept_dir, manifest_path=args.manifest,
+                          user_language=args.user_language, force=args.force)
+        _emit_json(out)
+        return 0 if out.get("status") != "error" else 1
+
+    from riglock.updater import run_self_upgrade
+
+    out = run_self_upgrade(check_only=args.check, yes=args.yes, offline=args.offline)
+    if args.json:
+        _emit_json(out)
+    elif out.get("status") == "error":
+        print(out.get("error", "Upgrade failed."), file=sys.stderr)
+    elif out.get("message"):
+        print(out["message"])
+    elif args.check:
+        cur, lat = out.get("current"), out.get("latest")
+        if out.get("update_available") and lat:
+            print(f"Update available: {cur} -> {lat} ({out.get('install_method')})")
+        else:
+            print(f"RigLock {cur} is up to date ({out.get('install_method')}).")
+    elif out.get("status") == "upgraded":
+        print(f"Upgraded RigLock to {out.get('latest') or 'latest'} ({out.get('install_method')}).")
+    else:
+        print(f"RigLock {out.get('current')} is up to date.")
+    return 0 if out.get("status") != "error" else 1
+
+
 def _run_task_command(args: argparse.Namespace) -> int:
     from riglock.dispatch import DispatchError
     from riglock.tasks import TaskError, TaskManager
@@ -429,6 +526,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command not in ("config", "upgrade", "defaults", "apply", "mcp", "solve", "detect"):
+        from riglock.updater import maybe_notify_update
+
+        maybe_notify_update(
+            offline=bool(getattr(args, "offline", False)),
+            json_output=bool(getattr(args, "json", False) or getattr(args, "format", "") == "json"),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
 
     if args.command == "task":
         return _run_task_command(args)
@@ -643,13 +749,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit_json(out)
         return 0 if out["status"] != "fail" else 1
 
-    if args.command == "upgrade":
-        from riglock.lifecycle import run_upgrade
+    if args.command == "config":
+        return _run_config_command(args)
 
-        out = run_upgrade(args.host, args.target, dept_dir=args.dept_dir, manifest_path=args.manifest,
-                          user_language=args.user_language, force=args.force)
-        _emit_json(out)
-        return 0 if out.get("status") != "error" else 1
+    if args.command == "upgrade":
+        return _run_upgrade_command(args)
 
     if args.command == "uninstall":
         from riglock.lifecycle import run_uninstall

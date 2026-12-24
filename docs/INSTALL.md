@@ -11,7 +11,7 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 ```
 
 What it does:
-1. Downloads `riglock-v0.2.2.zip` from GitHub Releases (or clones the repository if Git is available and the archive is unreachable).
+1. Downloads `riglock-v0.2.3.zip` from GitHub Releases (or clones the repository if Git is available and the archive is unreachable).
 2. Stages into a temporary directory and refuses to overwrite any existing directory at `%USERPROFILE%\.riglock\app` unless it carries the `.riglock-managed-install` marker.
 3. Launches the Node TUI if `node` and `node_modules` are present, otherwise runs `python -B init.py` (supporting `python`, `python3`, and `py -3`).
 
@@ -19,7 +19,7 @@ Override the install path or version with environment variables:
 
 ```powershell
 $env:RIGLOCK_INSTALL_DIR = "$HOME\.riglock\app"
-$env:RIGLOCK_VERSION = "v0.2.2"
+$env:RIGLOCK_VERSION = "v0.2.3"
 ```
 
 ## macOS & Linux
@@ -104,6 +104,20 @@ A catalog maps provider names to model IDs or entries with an optional `efforts`
 ```json
 {"providers":{"openai":[{"id":"gpt-6.3-sol","efforts":["medium"]}]}}
 ```
+
+## Updates, Auto-Update & Configuration (`riglock upgrade`, `riglock config`)
+
+RigLock performs lightweight read-only update checks by default (24h cache at `~/.riglock/update_state.json`, `1.5s` timeout, zero telemetry) and enables safe auto-update on interactive non-CI sessions for `npm-global` and `archive` installs (`git-clone` dev trees are never mutated):
+
+```sh
+riglock upgrade --check          # Check for newer releases without modifying files
+riglock upgrade --yes            # Upgrade using detected method (npm-global or SHA-256 verified archive)
+riglock config list              # Show update_check and auto_update settings
+riglock config set auto_update false
+riglock config set update_check false
+```
+
+Archive upgrades download the release archive and `SHA256SUMS.txt` and fail closed on any checksum mismatch. Skipping an update prompt in the interactive wizard dismisses only the current session and re-prompts on the next launch. To suppress update checks or auto-updates via environment/flags, use `RIGLOCK_NO_UPDATE_CHECK=1`, `RIGLOCK_NO_AUTO_UPDATE=1`, or `--offline`. CI runners (`CI=true`, `GITHUB_ACTIONS=true`, `PYTEST_CURRENT_TEST`) skip all network calls automatically.
 
 ## Upgrading Without Losing Custom Mappings
 

@@ -23,7 +23,7 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖（新版本发布后建议固定到对应 Release tag）：
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.2
+- uses: Wilson1030/RigLock@v0.2.3
   with:
     mode: check        # 默认：零 Token 静态护栏
     # mode: ci-verify  # 在 PR 中校验 riglock-proof-v1 证明包
@@ -31,7 +31,7 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 
 三个可复现的失效模式对比与验证命令见 [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md)。
 
-写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 根据你已订阅的模型服务商把任务确定性地路由到 8 个层级，强制冷启动独立验证（作者派发不能自审通过），并以**零强制 Git Hook** 运行零 Token 静态检查（手动、CI 或通过 `--with-hook` 主动接入）。默认零遥测。
+写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 根据你已订阅的模型服务商把任务确定性地路由到 8 个层级，强制冷启动独立验证（作者派发不能自审通过），并以**零强制 Git Hook** 运行零 Token 静态检查（手动、CI 或通过 `--with-hook` 主动接入）。默认零遥测；轻量的只读版本检查与默认开启的自动更新可随时通过 `riglock config set auto_update false`、`RIGLOCK_NO_UPDATE_CHECK=1` 或 `--offline` 关闭。
 
 ## 安装
 
@@ -70,20 +70,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.2) 下载 `riglock-v0.2.2.tar.gz`（macOS/Linux）或 `riglock-v0.2.2.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.3) 下载 `riglock-v0.2.3.tar.gz`（macOS/Linux）或 `riglock-v0.2.3.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.2.tar.gz && cd riglock-v0.2.2
+tar -xzf riglock-v0.2.3.tar.gz && cd riglock-v0.2.3
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.2.zip
-Expand-Archive .\riglock-v0.2.2.zip -DestinationPath .
-cd riglock-v0.2.2
+Get-FileHash -Algorithm SHA256 .\riglock-v0.2.3.zip
+Expand-Archive .\riglock-v0.2.3.zip -DestinationPath .
+cd riglock-v0.2.3
 .\install.ps1
 ```
 

@@ -221,7 +221,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     const modelStatus = checkModels();
     if (modelStatus) return modelStatus;
     console.log();
-    console.log(`  ${pal.pill(" RigLock v0.2.2 ")}  ${pal.gray(headerTitle)}`);
+    console.log(`  ${pal.pill(" RigLock v0.2.3 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
@@ -273,7 +273,17 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     }
     console.log(`  ${pal.rail("│")}`);
 
-    const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
+    if (offerExtras) {
+    const autoUpd = await p.confirm({
+      message: "Keep automatic updates enabled? (opt out anytime via 'riglock config set auto_update false')",
+      initialValue: true,
+    });
+    if (!p.isCancel(autoUpd) && autoUpd === false) {
+      runRiglockInTerminal(["config", "set", "auto_update", "false"]);
+    }
+  }
+
+  const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 5/5")}  ${pal.bold("Health Check (riglock doctor)")}`);
     for (const line of doc.lines) {
       console.log(`  ${pal.rail("│")}  ${line}`);
@@ -284,7 +294,34 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return doc.status === "fail" ? 1 : 0;
   }
 
-  p.intro(`${pal.pill(" RigLock v0.2.2 ")}  ${pal.gray(headerTitle)}`);
+  p.intro(`${pal.pill(" RigLock v0.2.3 ")}  ${pal.gray(headerTitle)}`);
+
+  if (offerExtras) {
+    try {
+      const updFlags = ["upgrade", "--check", "--json", ...(options.catalogFlags?.includes("--offline") ? ["--offline"] : [])];
+      const { data: upd } = runRiglockJson<{ current?: string; latest?: string | null; update_available?: boolean; install_method?: string }>(updFlags, true);
+      if (upd.update_available && upd.latest) {
+        const action = await p.select({
+          message: `Update available (${upd.current ?? "0.2.3"} -> ${upd.latest})`,
+          initialValue: "skip",
+          options: [
+            { value: "update", label: `Update now (${upd.current ?? "0.2.3"} -> ${upd.latest})` },
+            { value: "skip", label: "Skip for now" },
+          ],
+        });
+        if (action === "update") {
+          const res = runRiglockInTerminal(["upgrade", "--yes"]);
+          if (res === 0) {
+            p.log.success(`Upgraded to ${upd.latest}. Restart riglock to use the new version.`);
+          } else {
+            p.log.warn("Upgrade did not complete. Continuing with current version.");
+          }
+        }
+      }
+    } catch {
+      // Update check failure must never block interactive setup.
+    }
+  }
 
   const targetAns = await p.text({
     message: "Step 1/5 · Workspace / target directory",
@@ -415,6 +452,16 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
   if (offerExtras && !envInfo.tools.bitelock.available) {
     const install = await p.confirm({ message: "Optional: Install BiteLock Rust spine now?", initialValue: false });
     if (install === true) await runOptionalAction("_install_bitelock");
+  }
+
+  if (offerExtras) {
+    const autoUpd = await p.confirm({
+      message: "Keep automatic updates enabled? (opt out anytime via 'riglock config set auto_update false')",
+      initialValue: true,
+    });
+    if (!p.isCancel(autoUpd) && autoUpd === false) {
+      runRiglockInTerminal(["config", "set", "auto_update", "false"]);
+    }
   }
 
   const doc = runDoctorChecks(applied, targetDir, Boolean(options.dryRun), pal);
