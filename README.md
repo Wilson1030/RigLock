@@ -127,9 +127,9 @@ RigLock maps your confirmed providers deterministically across eight tiers. The 
 
 ## Architecture
 
-This source tree implements **PED 6.0**. RigLock packages and release archives have their own version numbers. New manifests record the architecture in `ped_version` and the package in `version`. Upgrades preserve existing user manifests.
+New manifests record the legacy architecture field in `ped_version` (kept for backward compatibility) and the package version in `version`. Upgrades preserve existing user manifests.
 
-[PED 6.0 workflow](docs/ARCHITECTURE.md#ped-60-workflow) covers single-role routing, duplicate dispatch checks, compact source ranges, pinned review handoffs and opt-in per-model accounting.
+[RigLock workflow](docs/ARCHITECTURE.md#riglock-workflow) covers single-role routing, duplicate dispatch checks, compact source ranges, pinned review handoffs and opt-in per-model accounting.
 
 ![RigLock End-to-End Execution & Governance Flow](assets/architecture.svg)
 

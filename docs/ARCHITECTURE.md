@@ -4,9 +4,9 @@ RigLock is organized into three decoupled layers so host conventions, model rout
 
 ![RigLock End-to-End Execution & Governance Flow](../assets/architecture.svg)
 
-## PED 6.0 workflow
+## RigLock workflow
 
-The commands below run from a source checkout. Replace `project`, its manifest path and the example feature with your own paths and ID. Installed host instructions supply the harness directory. From that directory you can run each script directly with Python. The package version remains independent of PED.
+The commands below run from a source checkout. Replace `project`, its manifest path and the example feature with your own paths and ID. Installed host instructions supply the harness directory. From that directory you can run each script directly with Python.
 
 ```sh
 python -B -m riglock.harnesses.ped_dispatch --manifest project/.riglock/manifest.json --role BUILD

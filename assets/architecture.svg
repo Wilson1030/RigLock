@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="960" viewBox="0 0 1200 960" role="img" aria-labelledby="title description">
-  <title id="title">RigLock Architecture (PED 6.0)</title>
+  <title id="title">RigLock Execution &amp; Governance Architecture</title>
   <desc id="description">End-to-end execution and governance flow for RigLock. One resident coordinator dispatches ephemeral isolated workers across parallel or serial lanes. Zero-token deterministic guardrails route failures through a three-strike circuit breaker and route passing changes through Oracle-Direct or cold-start independent verification and an external coordinator HMAC boundary before merging to main.</desc>
   <defs>
     <!-- Stage background: Space Black with subtle top studio light -->
@@ -156,7 +156,7 @@
     <path d="M7.2 9.2V7.6a2.8 2.8 0 0 1 5.6 0v1.6" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
     <rect x="6" y="9.2" width="8" height="5.8" rx="1.6" fill="#FFFFFF" fill-opacity="0.95"/>
   </g>
-  <text x="94" y="54" class="eyebrow mono">RIGLOCK  ·  PED 6.0</text>
+  <text x="94" y="54" class="eyebrow mono">RIGLOCK  ·  ARCHITECTURE</text>
   <text x="64" y="93" class="title">Execution &amp; Governance Architecture</text>
   <text x="64" y="119" class="subtitle">Local-first tier routing, 0-token static guardrails, and cold-start verification before merge.</text>
 

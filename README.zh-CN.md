@@ -127,9 +127,9 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 
 ## 架构概览
 
-当前代码实现的是 **PED 6.0**。RigLock 的安装包和发布归档使用各自的版本号：新生成的 manifest 会在 `ped_version` 中记录架构版本，在 `version` 中记录包版本；升级时会保留用户原有的 manifest。
+新生成的 manifest 会在 `ped_version` 中保留兼容性的架构版本字段（为向后兼容保留），在 `version` 中记录包版本；升级时会保留用户原有的 manifest。
 
-关于单角色路由、重复派发检测、紧凑源码切片、固定版本审查交接以及可选的按模型统计，详见 [PED 6.0 工作流](docs/ARCHITECTURE.md#ped-60-workflow)。
+关于单角色路由、重复派发检测、紧凑源码切片、固定版本审查交接以及可选的按模型统计，详见 [RigLock 工作流](docs/ARCHITECTURE.md#riglock-workflow)。
 
 ![RigLock 端到端执行与治理流程](assets/architecture.svg)
 
