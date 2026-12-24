@@ -219,8 +219,12 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | :--- | :--- |
 | `riglock init` | Run the 5-step setup wizard (`--yes`, `--dry-run`, `--with-hook`, `--no-hook`, `--preset auto\|dual\|single\|gate-only`, `--theme blue\|purple`, `--no-color`, `--force`) |
 | `riglock reconfigure` | Re-run the wizard pre-loaded from your existing `manifest.json` |
+| `riglock defaults` | Resolve wizard defaults as JSON for Node and external launchers (`--reconfigure`, `--preset`, `--target-dir`, `--host`, `--user-language`, `--cost-profile`) |
+| `riglock apply` | Headless non-interactive apply for Node and external launchers (`--host`, `--target-dir`, `--providers`, `--cost-profile`, `--user-language`, `--solved-json`, `--dry-run`, `--with-hook\|--no-hook`, `--force`) |
 | `riglock bootstrap` | Initialize `.riglock/baseline.json` and infer a starter `.project/FEATURE_MAP.json` from recent `git log` churn/reverts and import fan-in (`--repo`, `--force`, `--json`) |
 | `riglock demo` | Run a zero-key offline end-to-end walkthrough in a temporary repo (`--keep-dir`, `--json`) |
+| `riglock detect` | Detect local environment, agent CLIs, and API key presence (`--cwd`, `--json`) |
+| `riglock solve` | Run the deterministic tier degradation solver for confirmed providers (`--providers`, `--cost-profile lean\|balanced\|full`, `--disable-external-research`) |
 | `riglock task <subcmd>` | Task state machine and worktree lifecycle: `init`, `prompt` (`--role build\|verify`), `gate` (includes the same-gate boundary crash probe), `verify`, `prove`, `merge`, `status`, `doctor`, `approve`, `abort`, `list` |
 | `riglock render` | Render the 6 derived contract docs from the single contract source (`--repo`, `--out-dir`, `--check` fails on any 1-byte drift, `--json`) |
 | `riglock confirm` | Validate closure and write the immutable `riglock-snapshot-v1` confirmation snapshot (`--repo`, `--out`, `--timeout`, `--json`) |
@@ -231,18 +235,52 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock verify-batch` | Pairwise raw-byte collision guard across verifier verdict artifacts (`--artifact PATH\|LABEL:DISPATCH_ID:PATH`, `--dispatch-id`, `--json`) |
 | `riglock ratchet <init\|check>` | Maintain and enforce the monotonic architectural baseline at `.riglock/baseline.json` (import cycles, public API signatures, max cyclomatic complexity) |
 | `riglock invariant <add\|verify\|check>` | Add self-verifying portable rules under `.riglock/invariants/<id>.json` (`red_example` must fail, `green_example` must pass) and check repo files |
+| `riglock promote` | Promote a failure pattern into a ready-to-verify invariant or custom diff rule (`--id`, `--pattern`, `--rule-kind regex\|import\|call`, `--target invariant\|custom-diff-rule`, `--path-glob`, `--policy`, `--json`) |
 | `riglock mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing 4 atomic tools: `acquire_scope`, `get_sliced_context`, `verify_change`, `record_invariant` (`--repo`) |
 | `riglock stats` | Show local ROI ledger: 0-token guardrails, token/cache accounting, context diet, and HMAC-verified empirical calibration grouped by `(provider, role, risk)` (`cost_per_verified_pr` stays `null` when unrecorded) |
 | `riglock check` | Run the 0-token staged check manually or in CI (alias for `riglock pre-commit`, `--spine auto\|python\|bitelock`, `--format text\|json`) |
 | `riglock doctor` | Check Python, Git, guardrail mode / hook wrapper, manifest schema, HMAC key, and spine |
 | `riglock models check` | List newer same-family models for configured tiers (`--json`, `--offline`, `--catalog`, `--catalog-url`, `--ttl-hours`, `--no-cache`) |
 | `riglock models update` | Approve model updates interactively or explicitly use `--yes --tiers TIER_VERIFY` (or `--tiers all`). Supports the same catalog and offline options. |
-| `riglock upgrade` | Update rendered rules and skills while preserving `manifest.json` |
+| `riglock upgrade` | Upgrade the RigLock package itself (`--check`, `--cached`, `--yes`, `--offline`, `--self`) or re-render host templates while preserving `manifest.json` (`--templates`, `--host`, `--target`, `--force`, `--json`) |
+| `riglock config <list\|get\|set>` | Read or write updater settings `update_check` and `auto_update` (`--json`) |
 | `riglock uninstall` | Restore original pre-commit hook bytes/mode and remove only RigLock-owned excludes and managed files |
 | `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |
 
-Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `bootstrap`, `mcp`, `stats`, `task`, `render`, `confirm`, `queue`, `skeleton`, `benchmark`, `ci-verify`, `verify-batch`, `ratchet`, `invariant`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+Headless JSON subcommands (`python -B -m riglock detect`, `solve`, `defaults`, `apply`, `bootstrap`, `promote`, `mcp`, `stats`, `task`, `render`, `confirm`, `queue`, `skeleton`, `benchmark`, `ci-verify`, `verify-batch`, `ratchet`, `invariant`, `audit-check`, `models`, `config`, `doctor`, `upgrade`, `uninstall`, `check`, `pre-commit`, `demo`) are available for CI and scripts.
+
+<details>
+<summary>Optional: weekly 0-token context bloat audit (opt-in GitHub Actions)</summary>
+
+RigLock never installs a cron job, Task Scheduler entry, or background timer on your machine. Nothing runs on a schedule unless you set it up yourself.
+
+The built-in monitor reads only local files (agent-facing docs such as `AGENTS.md`, `CLAUDE.md`, `.claude/skills/`, `dept/skills/`, plus source line counts and, if you opt in, a local merge JSONL file). It makes no model calls and costs zero tokens. Use it directly or through the CLI alias:
+
+```sh
+python -m riglock.harnesses.context_audit_monitor --repo . --write-baseline .riglock/context-baseline.json
+python -m riglock.harnesses.context_audit_monitor --repo . --baseline .riglock/context-baseline.json --json
+riglock audit-check --repo . --json   # same audit through the CLI
+```
+
+Weekly GitHub Actions example:
+
+```yaml
+name: context-audit
+on: {schedule: [{cron: "0 3 * * 1"}], workflow_dispatch: {}}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "20"}
+      - run: npx --yes @wilson1030/riglock audit-check --repo . --json
+```
+
+Exit codes: `0` under budget, `2` with JSON recommendations when a threshold is crossed, `1` when inputs cannot be read. Thresholds are tunable: `--max-doc-bytes`, `--max-single-doc-bytes`, `--max-loc-growth`, `--max-strike-rate`, `--max-latency-ms`, `--max-tokens`. Pass `--telemetry <merge.jsonl>` to include recent strike rate, latency, and token use from local merge records.
+
+</details>
 
 ## Closed-Loop Queue Benchmark (Step 11)
 

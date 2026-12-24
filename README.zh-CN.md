@@ -219,8 +219,12 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | :--- | :--- |
 | `riglock init` | 运行 5 步配置向导（支持 `--yes`、`--dry-run`、`--with-hook`、`--no-hook`、`--preset auto\|dual\|single\|gate-only`、`--theme blue\|purple`、`--no-color`、`--force`） |
 | `riglock reconfigure` | 预加载现有 `manifest.json` 并重新运行配置向导 |
+| `riglock defaults` | 为 Node 与外部启动器解析向导默认值并以 JSON 返回（支持 `--reconfigure`、`--preset`、`--target-dir`、`--host`、`--user-language`、`--cost-profile`） |
+| `riglock apply` | 供 Node 与外部启动器使用的无头非交互式应用（支持 `--host`、`--target-dir`、`--providers`、`--cost-profile`、`--user-language`、`--solved-json`、`--dry-run`、`--with-hook\|--no-hook`、`--force`） |
 | `riglock bootstrap` | 初始化 `.riglock/baseline.json`，并根据近期 `git log` 变更/回滚热点和导入扇入生成初始 `.project/FEATURE_MAP.json`（支持 `--repo`、`--force`、`--json`） |
 | `riglock demo` | 在临时仓库中运行零 Key 离线端到端治理演示（支持 `--keep-dir`、`--json`） |
+| `riglock detect` | 探测本地环境、可用的 Agent CLI 以及 API Key 是否存在（支持 `--cwd`、`--json`） |
+| `riglock solve` | 对已确认的 Provider 运行确定性的层级降级求解器（支持 `--providers`、`--cost-profile lean\|balanced\|full`、`--disable-external-research`） |
 | `riglock task <subcmd>` | 任务状态机与 worktree 生命周期：`init`、`prompt`（`--role build\|verify`）、`gate`（含同门禁边界崩溃探针）、`verify`、`prove`、`merge`、`status`、`doctor`、`approve`、`abort`、`list` |
 | `riglock render` | 从单一契约源渲染 6 份衍生契约文档（支持 `--repo`、`--out-dir`、`--check` 对任意 1 字节漂移报错、`--json`） |
 | `riglock confirm` | 校验闭合条件并写入不可变的 `riglock-snapshot-v1` 确认快照（支持 `--repo`、`--out`、`--timeout`、`--json`） |
@@ -231,18 +235,53 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock verify-batch` | 对验证者判决工件集合执行成对原始字节碰撞检查（支持 `--artifact PATH\|LABEL:DISPATCH_ID:PATH`、`--dispatch-id`、`--json`） |
 | `riglock ratchet <init\|check>` | 维护并检查 `.riglock/baseline.json` 单调架构基线（循环导入、公开 API 签名、最大圈复杂度） |
 | `riglock invariant <add\|verify\|check>` | 添加并自验证可移植规则到 `.riglock/invariants/<id>.json`（`red_example` 必挂，`green_example` 必过），并检查仓库文件 |
+| `riglock promote` | 将失败模式提升为待验证的不变量或自定义 diff 规则（支持 `--id`、`--pattern`、`--rule-kind regex\|import\|call`、`--target invariant\|custom-diff-rule`、`--path-glob`、`--policy`、`--json`） |
 | `riglock mcp` | 零依赖 stdio JSON-RPC 2.0 MCP 服务，暴露 4 个原子工具：`acquire_scope`、`get_sliced_context`、`verify_change`、`record_invariant`（支持 `--repo`） |
 | `riglock stats` | 查看本地 ROI 账本：零 Token 护栏、Token/缓存统计、上下文预算以及基于 HMAC 校验账本的实证校准（按 `(provider, role, risk)` 分组，无真实成本记录时 `cost_per_verified_pr` 严格保持 `null`） |
 | `riglock check` | 手动或在 CI 中运行零 Token 暂存区检查（`riglock pre-commit` 的别名，支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 | `riglock doctor` | 检查 Python、Git、护栏模式 / Hook 包装、manifest 结构、HMAC 密钥与检查核心状态 |
 | `riglock models check` | 列出已配置层级可用的同系列新模型（支持 `--json`、`--offline`、`--catalog`、`--catalog-url`、`--ttl-hours`、`--no-cache`） |
 | `riglock models update` | 交互式批准模型更新，或显式使用 `--yes --tiers TIER_VERIFY`（或 `--tiers all`）；支持同样的目录与离线参数 |
-| `riglock upgrade` | 更新生成的规则与技能模板，同时保留 `manifest.json` |
+| `riglock upgrade` | 升级 RigLock 包本身（支持 `--check`、`--cached`、`--yes`、`--offline`、`--self`），或重新渲染宿主模板并保留 `manifest.json`（支持 `--templates`、`--host`、`--target`、`--force`、`--json`） |
+| `riglock config <list\|get\|set>` | 查看或修改更新器配置项 `update_check` 与 `auto_update`（支持 `--json`） |
 | `riglock uninstall` | 原样恢复原有的 pre-commit Hook 字节内容与权限，仅移除 RigLock 托管的文件与忽略项 |
 | `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
 | `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |
 
-CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`bootstrap`、`mcp`、`stats`、`task`、`render`、`confirm`、`queue`、`skeleton`、`benchmark`、`ci-verify`、`verify-batch`、`ratchet`、`invariant`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+CI 和脚本场景也可以直接使用无头 JSON 子命令：`python -B -m riglock detect`、`solve`、`defaults`、`apply`、`bootstrap`、`promote`、`mcp`、`stats`、`task`、`render`、`confirm`、`queue`、`skeleton`、`benchmark`、`ci-verify`、`verify-batch`、`ratchet`、`invariant`、`audit-check`、`models`、`config`、`doctor`、`upgrade`、`uninstall`、`check`、`pre-commit`、`demo`。
+
+<details>
+<summary>可选：每周一次的零 Token 上下文膨胀审计（需自行开启 GitHub Actions 定时任务）</summary>
+
+RigLock 不会在你的机器上安装任何 cron 任务、计划任务或后台定时器；不主动配置就不会定时运行。
+
+内置监视器只读取本地文件（`AGENTS.md`、`CLAUDE.md`、`.claude/skills/`、`dept/skills/` 等 Agent 文档体积，以及源码行数；若显式传入 `--telemetry`，再读取本地合并 JSONL），不调用模型，零 Token 开销。可直接运行模块，也可用 CLI 别名：
+
+```sh
+python -m riglock.harnesses.context_audit_monitor --repo . --write-baseline .riglock/context-baseline.json
+python -m riglock.harnesses.context_audit_monitor --repo . --baseline .riglock/context-baseline.json --json
+riglock audit-check --repo . --json   # 同一套审计的 CLI 入口
+```
+
+GitHub Actions 每周定时示例：
+
+```yaml
+name: context-audit
+on: {schedule: [{cron: "0 3 * * 1"}], workflow_dispatch: {}}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "20"}
+      - run: npx --yes @wilson1030/riglock audit-check --repo . --json
+```
+
+退出码：`0` 表示未超阈值，`2` 表示超阈值并给出 JSON 建议，`1` 表示输入读取失败。阈值可调：`--max-doc-bytes`、`--max-single-doc-bytes`、`--max-loc-growth`、`--max-strike-rate`、`--max-latency-ms`、`--max-tokens`；传入 `--telemetry <merge.jsonl>` 可结合本地合并记录检查近期 Strike 率、延迟和 Token 消耗。
+
+</details>
+
 
 ## 闭环队列基准（Step 11）
 
