@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from riglock import __version__
 from riglock.adapters import (
     HOOK_END,
     HOOK_START,
@@ -319,6 +320,119 @@ def run_upgrade(
         "manifest_preserved": resolved_manifest.is_file(),
         **result,
     }
+
+
+def maybe_lazy_refresh_repo(
+    cwd: Path | str | None = None,
+    *,
+    interactive_tty: bool | None = None,
+    offline: bool = False,
+    dry_run: bool = False,
+    stream: Any = None,
+) -> dict[str, Any]:
+    """Lazily refresh unmodified RigLock-owned entrypoint files on interactive TTY runs.
+
+    STRICT SAFETY INVARIANTS (Audit B7):
+    - NEVER writes repo files on non-TTY / agent / CI / dry-run calls.
+    - Checks recorded per-file SHA-256 against current file bytes before overwriting.
+    - Skips and warns on user-modified files or legacy installs without recorded hashes.
+    """
+    import hashlib
+
+    from riglock.updater import is_ci_env, is_newer_version
+
+    out_stream = sys.stderr if stream is None else stream
+    is_tty = bool(out_stream.isatty()) if interactive_tty is None else interactive_tty
+    if not is_tty or dry_run or is_ci_env():
+        return {"refreshed": False, "reason": "non-interactive"}
+
+    try:
+        ctx = infer_install_context(target_root=cwd or Path.cwd())
+        state = ctx.get("state") or {}
+        state_path = ctx.get("state_path")
+        if not state or not state_path or not Path(state_path).is_file():
+            return {"refreshed": False, "reason": "no-install-state"}
+
+        recorded_ver = str(state.get("riglock_version") or "").strip()
+        if recorded_ver and not is_newer_version(__version__, recorded_ver):
+            return {"refreshed": False, "reason": "up-to-date"}
+
+        owned_list = [str(p) for p in state.get("owned_files", [])]
+        recorded_hashes = state.get("owned_file_hashes") if isinstance(state.get("owned_file_hashes"), dict) else {}
+
+        # If legacy install (no hashes recorded), do NOT silently overwrite — warn once!
+        if not recorded_hashes:
+            out_stream.write(
+                f"RigLock templates may be outdated (installed {recorded_ver or 'pre-0.3.0'} -> {__version__}). "
+                "Run `riglock upgrade --templates` to review/refresh.\n"
+            )
+            out_stream.flush()
+            return {"refreshed": False, "reason": "legacy-no-hashes", "skipped": owned_list}
+
+        # Check every owned file: preserve any file modified by the user
+        user_modified: list[str] = []
+        refreshed_candidates: list[str] = []
+        manifest_resolved = str(Path(ctx["manifest_path"]).resolve()) if ctx.get("manifest_path") else ""
+        for raw_p in owned_list:
+            p = Path(raw_p)
+            resolved = str(p.resolve())
+            if resolved == manifest_resolved or not p.is_file():
+                continue
+            expected_sha = recorded_hashes.get(resolved) or recorded_hashes.get(raw_p)
+            if not expected_sha:
+                user_modified.append(raw_p)
+                continue
+            current_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+            if current_sha != expected_sha:
+                user_modified.append(raw_p)
+            else:
+                refreshed_candidates.append(resolved)
+
+        if user_modified:
+            names = ", ".join(Path(p).name for p in user_modified)
+            out_stream.write(
+                f"Skipped refreshing user-modified RigLock file(s): {names} (run `riglock upgrade --templates` to review).\n"
+            )
+            out_stream.flush()
+
+        # Backup user-modified bytes so install_host_adapter refresh never clobbers them
+        saved_user_bytes: dict[str, bytes] = {}
+        for mod_p in user_modified:
+            mp = Path(mod_p)
+            if mp.is_file():
+                saved_user_bytes[str(mp.resolve())] = mp.read_bytes()
+
+        res = run_upgrade(
+            ctx.get("host"),
+            ctx.get("target_root"),
+            dept_dir=ctx.get("dept_dir"),
+            manifest_path=ctx.get("manifest_path"),
+            force=False,
+        )
+
+        # Restore any user-modified files byte-for-byte
+        for mod_resolved, orig_bytes in saved_user_bytes.items():
+            Path(mod_resolved).write_bytes(orig_bytes)
+
+        if refreshed_candidates and res.get("status") == "upgraded":
+            out_stream.write(
+                f"RigLock refreshed {len(refreshed_candidates)} unmodified managed file(s) ({recorded_ver or 'unknown'} -> {__version__}).\n"
+            )
+            out_stream.flush()
+            return {
+                "refreshed": True,
+                "from": recorded_ver,
+                "to": __version__,
+                "refreshed_files": refreshed_candidates,
+                "skipped_user_modified": user_modified,
+            }
+        return {
+            "refreshed": False,
+            "reason": "no-unmodified-files",
+            "skipped_user_modified": user_modified,
+        }
+    except Exception:
+        return {"refreshed": False, "reason": "error"}
 
 
 def _riglock_skill_names() -> list[str]:

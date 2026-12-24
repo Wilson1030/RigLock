@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { PythonProcessError, runRiglock, runRiglockInTerminal } from "./python.js";
 import { CostProfile, HostName, PresetName, runNodeWizard } from "./wizard.js";
 import { ThemeName } from "./theme.js";
@@ -8,7 +11,7 @@ const VALID_COST_PROFILES: readonly CostProfile[] = ["lean", "balanced", "full"]
 const VALID_HOSTS: readonly HostName[] = ["orca", "claude-code", "codex", "cursor", "grok", "gemini", "deepseek", "generic"];
 
 function printHelp(): void {
-  console.log(`RigLock v0.2.3 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
+  console.log(`RigLock v0.3.0 — Platform-agnostic multi-model orchestration & 0-token Git guardrails
 
 Usage:
   riglock [command] [options]
@@ -171,7 +174,30 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (argv.includes("--version") || argv.includes("-v")) {
-    console.log("riglock 0.2.3");
+    console.log("riglock 0.3.0");
+    if (process.stdout.isTTY) {
+      try {
+        const home = process.env.RIGLOCK_HOME?.trim() || join(homedir(), ".riglock");
+        const journalPath = join(home, "updater_journal.json");
+        if (existsSync(journalPath)) {
+          const j = JSON.parse(readFileSync(journalPath, "utf-8")) as {
+            last_auto_update_at?: number;
+            previous_version?: string;
+            installed_version?: string;
+          };
+          if (typeof j.last_auto_update_at === "number" && Number.isFinite(j.last_auto_update_at)) {
+            const iso = new Date(j.last_auto_update_at * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+            if (j.previous_version && j.installed_version) {
+              console.log(`last updated ${iso} (${j.previous_version} -> ${j.installed_version})`);
+            } else {
+              console.log(`last updated ${iso}`);
+            }
+          }
+        }
+      } catch {
+        // Never fail --version if journal is unreadable.
+      }
+    }
     return 0;
   }
 

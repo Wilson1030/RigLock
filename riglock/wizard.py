@@ -679,8 +679,10 @@ def run_wizard(
         upd_info = check_for_update(current_version=__version__, offline=bool(getattr(model_options, "offline", False)))
         if upd_info.get("update_available") and upd_info.get("latest"):
             latest_ver = str(upd_info["latest"])
+            is_major = upd_info.get("tier") == "major"
+            label_prefix = "Major update available" if is_major else "Update available"
             upd_choice, _ = ui.select_one(
-                f"Update available ({__version__} -> {latest_ver}):",
+                f"{label_prefix} ({__version__} -> {latest_ver}):",
                 [
                     ("update", f"Update now ({__version__} -> {latest_ver})"),
                     ("skip", "Skip for now"),
@@ -689,7 +691,11 @@ def run_wizard(
             )
             if upd_choice == "update":
                 method = detect_install_method()
-                res = run_self_upgrade(current_version=__version__, install_method=method)
+                res = run_self_upgrade(
+                    current_version=__version__,
+                    install_method=method,
+                    accept_major=latest_ver if is_major else None,
+                )
                 if res.get("status") == "upgraded":
                     ui.info(f"Upgraded to {latest_ver}. Restart riglock to use the new version.")
                 elif res.get("message"):
@@ -869,6 +875,8 @@ def run_wizard(
                     ("riglock doctor", "Verify hooks, manifest, HMAC key, and spine health"),
                     ("riglock reconfigure", "Re-run this wizard to update providers or host"),
                 ])
+            if not json_output and not interactive and not dry_run:
+                ui.info("Auto-update is ON (minor/patch only). Disable: riglock config set auto_update false")
             step = 6
 
     return {

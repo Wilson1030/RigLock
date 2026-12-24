@@ -20,14 +20,30 @@ npx @wilson1030/riglock check  # 0-token static check, zero writes
 
 ### Use in GitHub Actions (5 lines)
 
-Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm (pin to a release tag once published):
+Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm. Use the floating minor tag `@v0.3` (tracks `0.3.x` patches only) or pin an exact release tag `@v0.3.0`:
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.3
+- uses: Wilson1030/RigLock@v0.3
   with:
     mode: check        # default: 0-token static guardrails
     # mode: ci-verify  # verify riglock-proof-v1 on pull requests
+    # update-notice: "true"  # opt-in 2s read-only npm check -> GITHUB_STEP_SUMMARY + ::notice::
 ```
+
+<details>
+<summary>Optional: Dependabot config for pinned GitHub Actions</summary>
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+```
+
+</details>
 
 See [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) for three concrete, reproducible failure modes and the exact CLI commands that verify each guardrail.
 
@@ -70,20 +86,20 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.2.3.tar.gz` (macOS/Linux) or `riglock-v0.2.3.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.3).
+Download `riglock-v0.3.0.tar.gz` (macOS/Linux) or `riglock-v0.3.0.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.0).
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.3.tar.gz && cd riglock-v0.2.3
+tar -xzf riglock-v0.3.0.tar.gz && cd riglock-v0.3.0
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.3.zip
-Expand-Archive .\riglock-v0.2.3.zip -DestinationPath .
-cd riglock-v0.2.3
+Get-FileHash -Algorithm SHA256 .\riglock-v0.3.0.zip
+Expand-Archive .\riglock-v0.3.0.zip -DestinationPath .
+cd riglock-v0.3.0
 .\install.ps1
 ```
 
@@ -242,8 +258,8 @@ Full skill bodies never sit in the resident prompt. On **Orca** (`dept/skills/`)
 | `riglock doctor` | Check Python, Git, guardrail mode / hook wrapper, manifest schema, HMAC key, and spine |
 | `riglock models check` | List newer same-family models for configured tiers (`--json`, `--offline`, `--catalog`, `--catalog-url`, `--ttl-hours`, `--no-cache`) |
 | `riglock models update` | Approve model updates interactively or explicitly use `--yes --tiers TIER_VERIFY` (or `--tiers all`). Supports the same catalog and offline options. |
-| `riglock upgrade` | Upgrade the RigLock package itself (`--check`, `--cached`, `--yes`, `--offline`, `--self`) or re-render host templates while preserving `manifest.json` (`--templates`, `--host`, `--target`, `--force`, `--json`) |
-| `riglock config <list\|get\|set>` | Read or write updater settings `update_check` and `auto_update` (`--json`) |
+| `riglock upgrade` | Upgrade the RigLock package itself (`--check`, `--cached`, `--yes`, `--offline`, `--self`, `--rollback [VERSION]`, `--accept-major VERSION`) or re-render host templates while preserving `manifest.json` (`--templates`, `--host`, `--target`, `--force`, `--json`) |
+| `riglock config <list\|get\|set>` | Read or write typed updater settings: `update_check`, `auto_update`, `update_notify`, `remind_interval` (e.g. `24h`), `pinned_version` (semver or `null`), `notify_language` (`auto\|en\|zh`) (`--json`) |
 | `riglock uninstall` | Restore original pre-commit hook bytes/mode and remove only RigLock-owned excludes and managed files |
 | `riglock audit-check` | Check local context and LOC budgets and optionally read merge telemetry. Silent on success. Emits JSON recommendations with exit 2 on threshold breaches. |
 | `riglock pre-commit` | Alias target of `riglock check` (`--spine auto\|python\|bitelock`, `--format text\|json`) |

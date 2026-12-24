@@ -221,7 +221,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     const modelStatus = checkModels();
     if (modelStatus) return modelStatus;
     console.log();
-    console.log(`  ${pal.pill(" RigLock v0.2.3 ")}  ${pal.gray(headerTitle)}`);
+    console.log(`  ${pal.pill(" RigLock v0.3.0 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
@@ -279,28 +279,36 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
       console.log(`  ${pal.rail("│")}  ${line}`);
     }
     console.log(`  ${pal.green("✓")}  Doctor status: ${doc.status}`);
+    if (!options.dryRun) {
+      console.log(`  ${pal.gray("ℹ")}  Auto-update is ON (minor/patch only). Disable: riglock config set auto_update false`);
+    }
     console.log(`  ${pal.green("└")}  ${pal.green(options.dryRun ? "RigLock dry-run finished." : "RigLock is ready.")}`);
     console.log();
     return doc.status === "fail" ? 1 : 0;
   }
 
-  p.intro(`${pal.pill(" RigLock v0.2.3 ")}  ${pal.gray(headerTitle)}`);
+  p.intro(`${pal.pill(" RigLock v0.3.0 ")}  ${pal.gray(headerTitle)}`);
 
   if (offerExtras) {
     try {
       const updFlags = ["upgrade", "--check", "--cached", "--json", ...(options.catalogFlags?.includes("--offline") ? ["--offline"] : [])];
-      const { data: upd } = runRiglockJson<{ current?: string; latest?: string | null; update_available?: boolean; install_method?: string }>(updFlags, true);
+      const { data: upd } = runRiglockJson<{ current?: string; latest?: string | null; update_available?: boolean; tier?: string; install_method?: string }>(updFlags, true);
       if (upd.update_available && upd.latest) {
+        const isMajor = upd.tier === "major";
+        const labelPrefix = isMajor ? "Major update available" : "Update available";
         const action = await p.select({
-          message: `Update available (${upd.current ?? "0.2.3"} -> ${upd.latest})`,
+          message: `${labelPrefix} (${upd.current ?? "0.3.0"} -> ${upd.latest})`,
           initialValue: "skip",
           options: [
-            { value: "update", label: `Update now (${upd.current ?? "0.2.3"} -> ${upd.latest})` },
+            { value: "update", label: `Update now (${upd.current ?? "0.3.0"} -> ${upd.latest})` },
             { value: "skip", label: "Skip for now" },
           ],
         });
         if (action === "update") {
-          const res = runRiglockInTerminal(["upgrade", "--yes"]);
+          const upgradeArgs = isMajor
+            ? ["upgrade", "--self", "--accept-major", upd.latest]
+            : ["upgrade", "--self", "--yes"];
+          const res = runRiglockInTerminal(upgradeArgs);
           if (res === 0) {
             p.log.success(`Upgraded to ${upd.latest}. Restart riglock to use the new version.`);
           } else {

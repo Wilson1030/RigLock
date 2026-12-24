@@ -1,6 +1,6 @@
 {
   "name": "@wilson1030/riglock",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Platform-agnostic multi-model orchestration, 0-token Git guardrails, and cold-start blind verification.",
   "keywords": [
     "ai-agents",
@@ -49,6 +49,7 @@
     "riglock/skeletons/**/*.toml",
     "riglock/skeletons/**/*.md",
     "riglock/templates/riglock-ci-verify.yml",
+    "riglock/assets/riglock-icon.png",
     "LICENSE",
     "README.md"
   ],

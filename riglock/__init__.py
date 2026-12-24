@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.3"
+__version__ = "0.3.0"
 PED_VERSION = "6.0"  # independent of the package version.
 __all__ = ["__version__", "PED_VERSION"]

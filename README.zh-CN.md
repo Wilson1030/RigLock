@@ -20,14 +20,30 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 
 ### 在 GitHub Actions 中使用（5 行配置）
 
-在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖（新版本发布后建议固定到对应 Release tag）：
+在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖。建议使用浮动 minor 标签 `@v0.3`（仅跟随 `0.3.x` 补丁），或固定精确版本 `@v0.3.0`：
 
 ```yaml
-- uses: Wilson1030/RigLock@v0.2.3
+- uses: Wilson1030/RigLock@v0.3
   with:
     mode: check        # 默认：零 Token 静态护栏
     # mode: ci-verify  # 在 PR 中校验 riglock-proof-v1 证明包
+    # update-notice: "true"  # 可选：2s 只读 npm 检查 -> GITHUB_STEP_SUMMARY + ::notice::
 ```
+
+<details>
+<summary>可选：固定版本时配合 Dependabot 自动提 PR</summary>
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+```
+
+</details>
 
 三个可复现的失效模式对比与验证命令见 [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md)。
 
@@ -70,20 +86,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.2.3) 下载 `riglock-v0.2.3.tar.gz`（macOS/Linux）或 `riglock-v0.2.3.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.0) 下载 `riglock-v0.3.0.tar.gz`（macOS/Linux）或 `riglock-v0.3.0.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.2.3.tar.gz && cd riglock-v0.2.3
+tar -xzf riglock-v0.3.0.tar.gz && cd riglock-v0.3.0
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.2.3.zip
-Expand-Archive .\riglock-v0.2.3.zip -DestinationPath .
-cd riglock-v0.2.3
+Get-FileHash -Algorithm SHA256 .\riglock-v0.3.0.zip
+Expand-Archive .\riglock-v0.3.0.zip -DestinationPath .
+cd riglock-v0.3.0
 .\install.ps1
 ```
 
@@ -242,8 +258,8 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 | `riglock doctor` | 检查 Python、Git、护栏模式 / Hook 包装、manifest 结构、HMAC 密钥与检查核心状态 |
 | `riglock models check` | 列出已配置层级可用的同系列新模型（支持 `--json`、`--offline`、`--catalog`、`--catalog-url`、`--ttl-hours`、`--no-cache`） |
 | `riglock models update` | 交互式批准模型更新，或显式使用 `--yes --tiers TIER_VERIFY`（或 `--tiers all`）；支持同样的目录与离线参数 |
-| `riglock upgrade` | 升级 RigLock 包本身（支持 `--check`、`--cached`、`--yes`、`--offline`、`--self`），或重新渲染宿主模板并保留 `manifest.json`（支持 `--templates`、`--host`、`--target`、`--force`、`--json`） |
-| `riglock config <list\|get\|set>` | 查看或修改更新器配置项 `update_check` 与 `auto_update`（支持 `--json`） |
+| `riglock upgrade` | 升级 RigLock 包本身（支持 `--check`、`--cached`、`--yes`、`--offline`、`--self`、`--rollback [VERSION]`、`--accept-major VERSION`），或重新渲染宿主模板并保留 `manifest.json`（支持 `--templates`、`--host`、`--target`、`--force`、`--json`） |
+| `riglock config <list\|get\|set>` | 查看或修改更新器配置：`update_check`、`auto_update`、`update_notify`、`remind_interval`（如 `24h`）、`pinned_version`（semver 或 `null`）、`notify_language`（`auto\|en\|zh`）（支持 `--json`） |
 | `riglock uninstall` | 原样恢复原有的 pre-commit Hook 字节内容与权限，仅移除 RigLock 托管的文件与忽略项 |
 | `riglock audit-check` | 检查本地上下文与代码行数预算，可选读取合并遥测；正常时静默退出，超标时输出 JSON 建议并返回退出码 2 |
 | `riglock pre-commit` | `riglock check` 对应的目标命令（支持 `--spine auto\|python\|bitelock`、`--format text\|json`） |

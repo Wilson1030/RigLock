@@ -54,19 +54,46 @@ class TestUpdaterUnit(unittest.TestCase):
         from riglock.updater import get_config, set_config, update_state_path
 
         self.assertEqual(update_state_path(), self.home / "update_state.json")
-        self.assertEqual(get_config(), {"update_check": True, "auto_update": True})
+        self.assertEqual(
+            get_config(),
+            {
+                "update_check": True,
+                "auto_update": True,
+                "update_notify": True,
+                "remind_interval": "24h",
+                "pinned_version": None,
+                "notify_language": "auto",
+            },
+        )
 
         updated = set_config("auto_update", "false")
-        self.assertEqual(updated, {"update_check": True, "auto_update": False})
+        self.assertEqual(updated["auto_update"], False)
         self.assertEqual(get_config()["auto_update"], False)
 
         updated = set_config("update_check", False)
-        self.assertEqual(updated, {"update_check": False, "auto_update": False})
+        self.assertEqual(updated["update_check"], False)
+
+        set_config("update_notify", "false")
+        self.assertEqual(get_config()["update_notify"], False)
+        set_config("remind_interval", "12h")
+        self.assertEqual(get_config()["remind_interval"], "12h")
+        set_config("pinned_version", "v0.3.0")
+        self.assertEqual(get_config()["pinned_version"], "0.3.0")
+        set_config("pinned_version", "null")
+        self.assertIsNone(get_config()["pinned_version"])
+        set_config("notify_language", "zh")
+        self.assertEqual(get_config()["notify_language"], "zh")
 
         with self.assertRaises(ValueError):
             set_config("unknown_key", "true")
         with self.assertRaises(ValueError):
             set_config("auto_update", "maybe")
+        with self.assertRaises(ValueError):
+            set_config("remind_interval", "bogus")
+        with self.assertRaises(ValueError):
+            set_config("pinned_version", "not-semver")
+        with self.assertRaises(ValueError):
+            set_config("notify_language", "fr")
 
     def test_24h_cache_hit_and_miss(self) -> None:
         from riglock.updater import CACHE_TTL_SECONDS, check_for_update
@@ -135,12 +162,13 @@ class TestUpdaterUnit(unittest.TestCase):
         with patch.dict(os.environ, {"CI": "", "GITHUB_ACTIONS": "", "PYTEST_CURRENT_TEST": ""}):
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with patch("sys.stdout", stdout_buf), patch("riglock.updater.detect_install_method", return_value="npm-global"):
+            with patch("sys.stdout", stdout_buf), patch("riglock.updater.detect_install_method", return_value="npm-global"), patch("riglock.updater.spawn_background_updater", return_value=True) as mock_spawn:
                 res1 = maybe_notify_update(
                     current_version="0.2.3",
                     interactive_tty=True,
                     stream=stderr_buf,
                 )
+            self.assertEqual(mock_spawn.call_count, 1)
             self.assertTrue(res1["notified"])
             self.assertEqual(stdout_buf.getvalue(), "")
             self.assertIn("0.2.3", stderr_buf.getvalue())
@@ -195,6 +223,10 @@ class TestUpdaterUnit(unittest.TestCase):
         npm_dir = Path(self._tmp.name) / "lib" / "node_modules" / "@wilson1030" / "riglock"
         npm_dir.mkdir(parents=True)
         self.assertEqual(detect_install_method(npm_dir), "npm-global")
+
+        npx_dir = Path(self._tmp.name) / "npm-cache" / "_npx" / "abc123" / "node_modules" / "@wilson1030" / "riglock"
+        npx_dir.mkdir(parents=True)
+        self.assertEqual(detect_install_method(npx_dir), "ephemeral")
 
     def test_sha256_pass_and_fail_closed_mismatch(self) -> None:
         from riglock.updater import parse_sha256sums, upgrade_from_archive, verify_sha256

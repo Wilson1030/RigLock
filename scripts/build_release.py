@@ -34,6 +34,7 @@ ALLOWED_TREE_SUFFIXES: dict[str, set[str]] = {
     "bin": {".js"},
     "scripts": {".py"},
 }
+ALLOWED_EXACT_ASSETS: set[str] = {"riglock/assets/riglock-icon.png"}
 BUILT_DIST_FILES = ("dist/index.js", "dist/python.js", "dist/theme.js", "dist/wizard.js")
 EXECUTABLE_REL_PATHS: set[str] = {"install.sh", "bin/riglock.js", "init.py"}
 EXCLUDED_NAMES: set[str] = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
@@ -54,8 +55,10 @@ def collect_release_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     selected = {Path(name) for name in BUILT_DIST_FILES}
     for name in filter(None, tracked.split("\0")):
         rel = Path(name)
-        if name in ALLOWED_ROOT_FILES or (
-            _is_clean_rel_path(rel) and rel.suffix.lower() in ALLOWED_TREE_SUFFIXES.get(rel.parts[0], ())
+        if (
+            name in ALLOWED_ROOT_FILES
+            or name in ALLOWED_EXACT_ASSETS
+            or (_is_clean_rel_path(rel) and rel.suffix.lower() in ALLOWED_TREE_SUFFIXES.get(rel.parts[0], ()))
         ):
             selected.add(rel)
     return sorted((p for p in selected if (repo_root / p).is_file()), key=lambda p: p.as_posix())
@@ -113,13 +116,20 @@ def build_release(output_dir: Path | None = None, repo_root: Path = REPO_ROOT) -
 
 def verify_release(artifacts: dict[str, Path]) -> None:
     """Verify allowlisted files, POSIX executable bits, and absence of secrets/junk in both archives."""
-    required_suffixes = ("/init.py", "/install.sh", "/install.ps1", "/riglock/__init__.py", "/LICENSE", "/bin/riglock.js")
+    required_suffixes = (
+        "/init.py",
+        "/install.sh",
+        "/install.ps1",
+        "/riglock/__init__.py",
+        "/LICENSE",
+        "/bin/riglock.js",
+        "/riglock/assets/riglock-icon.png",
+    )
     forbidden_parts = (
         "/.git/",
         "/node_modules/",
         "/__pycache__/",
         "/tests/",
-        "/assets/",
         "/.riglock_secrets/",
         "/.env",
         ".pyc",
@@ -127,11 +137,16 @@ def verify_release(artifacts: dict[str, Path]) -> None:
         "telemetry.jsonl",
     )
 
+    def _has_top_level_assets(entry_names: list[str]) -> bool:
+        return any(n.split("/", 2)[1:2] == ["assets"] for n in entry_names)
+
     with zipfile.ZipFile(artifacts["zip"], "r") as zf:
         names = zf.namelist()
     for req in required_suffixes:
         if not any(n.endswith(req) for n in names):
             raise AssertionError(f"Zip missing required entry ending with {req}")
+    if _has_top_level_assets(names):
+        raise AssertionError("Zip contains forbidden top-level /assets/ path")
     for bad in forbidden_parts:
         if any(bad in n for n in names):
             raise AssertionError(f"Zip contains forbidden path {bad}")
@@ -142,6 +157,8 @@ def verify_release(artifacts: dict[str, Path]) -> None:
     for req in required_suffixes:
         if not any(n.endswith(req) for n in tnames):
             raise AssertionError(f"Tarball missing required entry ending with {req}")
+    if _has_top_level_assets(tnames):
+        raise AssertionError("Tarball contains forbidden top-level /assets/ path")
     for bad in forbidden_parts:
         if any(bad in n for n in tnames):
             raise AssertionError(f"Tarball contains forbidden path {bad}")

@@ -22,6 +22,10 @@ inputs:
     description: "Directory in which to run RigLock."
     required: false
     default: "."
+  update-notice:
+    description: "Opt-in read-only npm version check (hard 2s timeout). When 'true', emits a single-line ::notice:: and appends to GITHUB_STEP_SUMMARY if a newer release exists. Never alters exit code."
+    required: false
+    default: "false"
 
 outputs:
   exit-code:
@@ -49,6 +53,7 @@ runs:
         RIGLOCK_WORKDIR: ${{ inputs.working-directory }}
         RIGLOCK_PR_BASE: ${{ github.event.pull_request.base.sha }}
         RIGLOCK_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        RIGLOCK_UPDATE_NOTICE: ${{ inputs.update-notice }}
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
         python -B - <<'PY'
@@ -151,5 +156,52 @@ runs:
                 summary = f"riglock {mode}: {first_line}"
 
         write_outputs(proc.returncode, summary)
+
+        if os.environ.get("RIGLOCK_UPDATE_NOTICE", "false").strip().lower() in ("1", "true", "yes"):
+            import re as _re
+            import threading as _threading
+            from urllib.request import Request as _Req, urlopen as _urlopen
+
+            def _parse_ver(v: str):
+                m = _re.match(r"^[vV]?(\d+)\.(\d+)\.(\d+)", str(v).strip())
+                return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+            try:
+                cur_ver = ""
+                init_py = action_path / "riglock" / "__init__.py"
+                if init_py.is_file():
+                    m_cur = _re.search(r'__version__\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"))
+                    cur_ver = m_cur.group(1) if m_cur else ""
+                found = {}
+
+                def _fetch():
+                    try:
+                        req = _Req("https://registry.npmjs.org/@wilson1030/riglock/latest", headers={"Accept": "application/json", "User-Agent": "riglock-action"})
+                        with _urlopen(req, timeout=1.5) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                            v = str(data.get("version") or "").strip().lstrip("vV")
+                            if v:
+                                found["latest"] = v
+                    except Exception:
+                        pass
+
+                t = _threading.Thread(target=_fetch, daemon=True)
+                t.start()
+                t.join(timeout=2.0)
+                latest_ver = found.get("latest", "")
+                c_tup, l_tup = _parse_ver(cur_ver), _parse_ver(latest_ver)
+                if c_tup and l_tup and l_tup > c_tup:
+                    note = f"current {cur_ver} -> latest {latest_ver} (https://github.com/Wilson1030/RigLock/releases/tag/v{latest_ver})"
+                    print(f"::notice title=RigLock update available::{note}")
+                    step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+                    if step_summary:
+                        try:
+                            with open(step_summary, "a", encoding="utf-8") as sf:
+                                sf.write(f"\n### RigLock update available\n- {note}\n")
+                        except OSError:
+                            pass
+            except Exception:
+                pass
+
         sys.exit(proc.returncode)
         PY

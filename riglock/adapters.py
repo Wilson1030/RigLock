@@ -261,6 +261,12 @@ def install_host_adapter(
     preserved_files: list[str] = []
     preserved_user_files: list[str] = []
     owned_files: set[str] = set(prev_owned)
+    raw_prev_hashes = prev_state.get("owned_file_hashes")
+    prev_hashes: dict[str, Any] = dict(raw_prev_hashes) if isinstance(raw_prev_hashes, dict) else {}
+    owned_file_hashes: dict[str, str] = {str(k): v for k, v in prev_hashes.items() if isinstance(v, str)}
+
+    def _file_sha256(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def _write_managed(dest: Path, content: str) -> None:
         resolved_path = contained_owned_path(dest, root)
@@ -272,9 +278,11 @@ def install_host_adapter(
             preserved_user_files.append(str(dest))
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
+        raw_bytes = content.encode("utf-8")
+        dest.write_bytes(raw_bytes)
         written_files.append(str(dest))
         owned_files.add(resolved)
+        owned_file_hashes[resolved] = hashlib.sha256(raw_bytes).hexdigest()
 
     def _write_skills(skills_dest_dir: Path) -> None:
         skills_src = TEMPLATES_DIR / "skills"
@@ -322,11 +330,13 @@ def install_host_adapter(
 
     state_payload = {
         "version": 1,
+        "riglock_version": __version__,
         "host": host,
         "target_root": str(root),
         "dept_dir": str(effective_dept),
         "manifest_path": str(manifest_path),
         "owned_files": sorted(owned_files),
+        "owned_file_hashes": {k: owned_file_hashes[k] for k in sorted(owned_file_hashes) if k in owned_files},
         "preserved_user_files": sorted(set(preserved_user_files)),
     }
     raw_state = (json.dumps(state_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
