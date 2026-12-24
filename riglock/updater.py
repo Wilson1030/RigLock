@@ -729,7 +729,7 @@ def install_version(
         return {
             "status": "git_clone",
             "install_method": method,
-            "message": f"Detected git-clone install. Refusing to mutate working tree. Run: git pull",
+            "message": "Detected git-clone install. Refusing to mutate working tree. Run: git pull",
         }
     if method == "ephemeral":
         return {
