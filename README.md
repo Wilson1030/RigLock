@@ -159,7 +159,11 @@ New manifests record the legacy architecture field in `ped_version` (kept for ba
 
 [RigLock workflow](docs/ARCHITECTURE.md#riglock-workflow) covers single-role routing, duplicate dispatch checks, compact source ranges, pinned review handoffs and opt-in per-model accounting.
 
-![RigLock End-to-End Execution & Governance Flow](assets/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img src="assets/architecture-light.svg" alt="RigLock End-to-End Execution &amp; Governance Flow" width="100%">
+</picture>
 
 ### Resident Coordinator & 8-Tier Layered Architecture
 

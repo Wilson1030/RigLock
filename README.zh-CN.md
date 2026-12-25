@@ -159,7 +159,11 @@ RigLock 会把你已确认的模型服务商确定性地映射到 8 个层级，
 
 关于单角色路由、重复派发检测、紧凑源码切片、固定版本审查交接以及可选的按模型统计，详见 [RigLock 工作流](docs/ARCHITECTURE.md#riglock-workflow)。
 
-![RigLock 端到端执行与治理流程](assets/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img src="assets/architecture-light.svg" alt="RigLock 端到端执行与治理流程" width="100%">
+</picture>
 
 ### 常驻协调器与 8 层分级架构
 

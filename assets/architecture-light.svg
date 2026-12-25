@@ -1,0 +1,304 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="960" viewBox="0 0 1200 960" role="img" aria-labelledby="title-light description-light">
+  <title id="title-light">RigLock Execution &amp; Governance Architecture</title>
+  <desc id="description-light">End-to-end execution and governance flow for RigLock. One resident coordinator dispatches ephemeral isolated workers across parallel or serial lanes. Zero-token deterministic guardrails route failures through a three-strike circuit breaker and route passing changes through Oracle-Direct or cold-start independent verification and an external coordinator HMAC boundary before merging to main.</desc>
+  <defs>
+    <!-- Stage background: Apple Light Silver -->
+    <linearGradient id="stage-bg-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F5F5F7"/>
+      <stop offset="55%" stop-color="#F2F2F7"/>
+      <stop offset="100%" stop-color="#EFEFF4"/>
+    </linearGradient>
+
+    <!-- Elevated white card and semantic tint fills -->
+    <linearGradient id="card-grad-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FAFAFC"/>
+    </linearGradient>
+    <linearGradient id="subcard-grad-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F5F5F7"/>
+      <stop offset="100%" stop-color="#F2F2F5"/>
+    </linearGradient>
+    <linearGradient id="hmac-grad-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EDF4FF"/>
+      <stop offset="100%" stop-color="#E4EEFF"/>
+    </linearGradient>
+    <linearGradient id="pass-grad-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EAF7EE"/>
+      <stop offset="100%" stop-color="#E1F4E7"/>
+    </linearGradient>
+    <linearGradient id="fail-grad-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDECEC"/>
+      <stop offset="100%" stop-color="#FCE4E4"/>
+    </linearGradient>
+    <linearGradient id="brand-mark-grad-l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0071E3"/>
+      <stop offset="100%" stop-color="#0058B0"/>
+    </linearGradient>
+
+    <!-- Subtle top-edge highlights -->
+    <linearGradient id="spec-pass-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#248A3D" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#248A3D" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#248A3D" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spec-blue-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0071E3" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#0071E3" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0071E3" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spec-fail-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D70015" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#D70015" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#D70015" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Arrow markers -->
+    <marker id="arrow-muted-l" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M1 1.4L6.8 4L1 6.6Z" fill="#86868B"/>
+    </marker>
+    <marker id="arrow-blue-l" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M1 1.4L6.8 4L1 6.6Z" fill="#0071E3"/>
+    </marker>
+    <marker id="arrow-pass-l" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M1 1.4L6.8 4L1 6.6Z" fill="#248A3D"/>
+    </marker>
+    <marker id="arrow-fail-l" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M1 1.4L6.8 4L1 6.6Z" fill="#D70015"/>
+    </marker>
+    <marker id="arrow-orange-l" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M1 1.4L6.8 4L1 6.6Z" fill="#C96A00"/>
+    </marker>
+
+    <clipPath id="outer-clip-l">
+      <rect x="0" y="0" width="1200" height="960" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+      fill: #1D1D1F;
+      text-rendering: optimizeLegibility;
+    }
+    .mono {
+      font-family: "SF Mono", "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, Consolas, monospace;
+    }
+    .card {
+      fill: url(#card-grad-l);
+      stroke: #D2D2D7;
+      stroke-width: 1;
+    }
+    .subcard {
+      fill: url(#subcard-grad-l);
+      stroke: #E5E5EA;
+      stroke-width: 1;
+    }
+    .divider { stroke: #E5E5EA; stroke-width: 1; }
+    .rail { fill: none; stroke: #86868B; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .rail-pass { fill: none; stroke: #248A3D; stroke-opacity: 0.75; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .rail-fail { fill: none; stroke: #D70015; stroke-opacity: 0.65; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .rail-loop { fill: none; stroke: #C96A00; stroke-opacity: 0.65; stroke-width: 1.3; stroke-dasharray: 4 4; stroke-linecap: round; stroke-linejoin: round; }
+
+    .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.14em; fill: #0071E3; }
+    .title { font-size: 34px; font-weight: 600; letter-spacing: -0.028em; fill: #1D1D1F; }
+    .subtitle { font-size: 14.5px; font-weight: 400; fill: #515154; letter-spacing: -0.005em; }
+    .section-title { font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; fill: #1D1D1F; }
+    .card-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; fill: #1D1D1F; }
+    .body { font-size: 12.5px; font-weight: 400; fill: #515154; }
+    .meta { font-size: 11.5px; font-weight: 500; fill: #6E6E73; }
+    .chip-text { font-size: 11px; font-weight: 500; fill: #0071E3; }
+    .code-ink { font-size: 12px; font-weight: 500; fill: #1D1D1F; }
+    .code-blue { font-size: 11.5px; font-weight: 500; fill: #0071E3; }
+    .code-muted { font-size: 11.5px; font-weight: 400; fill: #6E6E73; }
+    .pass-text { fill: #248A3D; }
+    .fail-text { fill: #D70015; }
+    .orange-text { fill: #C96A00; }
+  </style>
+
+  <!-- Unified Light Apple Pro Showcase Frame -->
+  <g clip-path="url(#outer-clip-l)">
+    <rect x="0" y="0" width="1200" height="960" fill="url(#stage-bg-l)"/>
+  </g>
+  <!-- Outer bezel -->
+  <rect x="0.75" y="0.75" width="1198.5" height="958.5" rx="21.25" fill="none" stroke="#D2D2D7" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <!-- Minimalist RigLock mark -->
+  <g transform="translate(64, 39)">
+    <rect width="20" height="20" rx="5.5" fill="url(#brand-mark-grad-l)"/>
+    <rect x="0.5" y="0.5" width="19" height="19" rx="5" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="1"/>
+    <path d="M7.2 9.2V7.6a2.8 2.8 0 0 1 5.6 0v1.6" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="6" y="9.2" width="8" height="5.8" rx="1.6" fill="#FFFFFF" fill-opacity="0.95"/>
+  </g>
+  <text x="94" y="54" class="eyebrow mono">RIGLOCK  ·  ARCHITECTURE</text>
+  <text x="64" y="93" class="title">Execution &amp; Governance Architecture</text>
+  <text x="64" y="119" class="subtitle">Local-first tier routing, 0-token static guardrails, and cold-start verification before merge.</text>
+
+  <!-- Right Header Badge Pill -->
+  <rect x="912" y="54" width="224" height="32" rx="16" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
+  <circle cx="932" cy="70" r="3" fill="#248A3D"/>
+  <text x="944" y="74" class="meta mono" style="fill: #515154; font-size: 11px;">0 forced hooks · local-only</text>
+
+  <line x1="64" y1="142" x2="1136" y2="142" class="divider"/>
+
+  <!-- Tier 1: Resident Coordinator -->
+  <g>
+    <rect x="64" y="166" width="1072" height="86" rx="16" class="card"/>
+    <circle cx="92" cy="197" r="4" fill="#0071E3"/>
+    <circle cx="92" cy="197" r="8" fill="#0071E3" fill-opacity="0.12"/>
+    <text x="110" y="202" class="section-title">Resident Coordinator</text>
+    <!-- Tier Chip -->
+    <rect x="960" y="182" width="152" height="24" rx="12" fill="#EDF4FF" stroke="rgba(0,113,227,0.28)" stroke-width="1"/>
+    <text x="1036" y="198" text-anchor="middle" class="chip-text mono">TIER_ORCHESTRATE</text>
+    <text x="110" y="230" class="body">Single human-facing session. Aligns scope, dispatches disjoint work directly, holds HMAC signing and merge authority. Target: 2–4 turns per task.</text>
+  </g>
+
+  <!-- Connector 1 -> 2 -->
+  <path d="M600 252 V281" class="rail" marker-end="url(#arrow-muted-l)"/>
+
+  <!-- Tier 2: Ephemeral Isolated Workers -->
+  <g>
+    <rect x="64" y="286" width="1072" height="196" rx="16" class="card"/>
+    <text x="90" y="317" class="section-title">Ephemeral Isolated Workers</text>
+    <text x="1112" y="317" text-anchor="end" class="meta">Task-scoped context  ·  Disposable Git worktrees</text>
+
+    <!-- Parallel Lane Subcard -->
+    <rect x="88" y="336" width="504" height="92" rx="12" class="subcard"/>
+    <text x="110" y="363" class="card-title">Parallel Lane · Disjoint Work</text>
+    <text x="110" y="389" class="code-blue mono">TIER_RECON  ·  TIER_BUILD_LIGHT  ·  TIER_BUILD</text>
+    <text x="110" y="413" class="body">Read-only discovery, bounded light edits, and scoped implementation.</text>
+
+    <!-- Serial Lane Subcard -->
+    <rect x="608" y="336" width="504" height="92" rx="12" class="subcard"/>
+    <text x="630" y="363" class="card-title">Serial Lane · Shared Contracts</text>
+    <text x="630" y="389" class="code-blue mono">TIER_CORE</text>
+    <text x="630" y="413" class="body">Shared schemas, public APIs, and tightly coupled core logic.</text>
+
+    <!-- External Research Row -->
+    <line x1="88" y1="444" x2="1112" y2="444" class="divider"/>
+    <text x="90" y="467" class="code-muted mono">TIER_RESEARCH_EXTERNAL</text>
+    <text x="278" y="467" class="meta">On demand  ·  Isolated from default engineering pipeline</text>
+    <text x="1112" y="467" text-anchor="end" class="meta mono">on demand only</text>
+  </g>
+
+  <!-- Connector 2 -> 3 -->
+  <path d="M600 482 V511" class="rail" marker-end="url(#arrow-muted-l)"/>
+
+  <!-- Tier 3: Zero-Token Deterministic Guardrails -->
+  <g>
+    <rect x="64" y="516" width="1072" height="88" rx="16" class="card"/>
+    <text x="90" y="546" class="section-title">0-Token Deterministic Guardrails</text>
+    <text x="1112" y="546" text-anchor="end" class="meta">Optional BiteLock Rust spine (--spine auto)</text>
+
+    <!-- Recessed Terminal Well -->
+    <rect x="88" y="559" width="1024" height="31" rx="8" fill="#F5F5F7" stroke="#E5E5EA" stroke-width="1"/>
+    <text x="106" y="579" class="code-ink mono">riglock check</text>
+    <text x="224" y="579" class="meta">·</text>
+    <text x="240" y="579" class="code-ink mono">git_gate</text>
+    <text x="316" y="579" class="meta">·</text>
+    <text x="332" y="579" class="code-ink mono">static_quality_gate</text>
+    <text x="498" y="579" class="meta">·</text>
+    <text x="514" y="579" class="code-ink mono">mutation_probe</text>
+    <text x="1096" y="579" text-anchor="end" class="meta mono">AST · skip/assert · cycles · boundaries</text>
+  </g>
+
+  <!-- Split Connector 3 -> 4 -->
+  <path d="M600 604 V622" class="rail"/>
+  <path d="M318 622 H600" class="rail-fail"/>
+  <path d="M600 622 H866" class="rail-pass"/>
+  <path d="M318 622 V647" class="rail-fail" marker-end="url(#arrow-fail-l)"/>
+  <path d="M866 622 V647" class="rail-pass" marker-end="url(#arrow-pass-l)"/>
+
+  <!-- Branch Pill Labels -->
+  <rect x="284" y="612" width="68" height="20" rx="10" fill="#FDECEC" stroke="rgba(215,0,21,0.34)" stroke-width="1"/>
+  <text x="318" y="626" text-anchor="middle" class="meta mono fail-text" style="font-size: 10.5px; font-weight: 600;">FAIL</text>
+  <rect x="832" y="612" width="68" height="20" rx="10" fill="#EAF7EE" stroke="rgba(36,138,61,0.34)" stroke-width="1"/>
+  <text x="866" y="626" text-anchor="middle" class="meta mono pass-text" style="font-size: 10.5px; font-weight: 600;">PASS</text>
+
+  <!-- Tier 4 Left: Circuit Breaker -->
+  <g>
+    <rect x="64" y="652" width="508" height="244" rx="16" class="card"/>
+    <line x1="84" y1="652.75" x2="552" y2="652.75" stroke="url(#spec-fail-l)" stroke-width="1"/>
+    <circle cx="92" cy="680" r="3.5" fill="#D70015"/>
+    <text x="108" y="685" class="section-title">Circuit Breaker · Strike 1 / 2 / 3</text>
+    <text x="548" y="685" text-anchor="end" class="meta mono fail-text">bounded retries</text>
+
+    <!-- Strike 1 -->
+    <rect x="88" y="704" width="460" height="48" rx="10" class="subcard"/>
+    <text x="108" y="724" class="card-title">Strike-1 · Local Hunk Repair</text>
+    <text x="530" y="724" text-anchor="end" class="meta mono">same lane</text>
+    <text x="108" y="742" class="body">Compact JSON diagnostic guides one bounded fix.</text>
+
+    <path d="M318 752 V764" class="rail" marker-end="url(#arrow-muted-l)"/>
+
+    <!-- Strike 2 -->
+    <rect x="88" y="767" width="460" height="48" rx="10" fill="#FFF4E5" stroke="rgba(201,106,0,0.28)" stroke-width="1"/>
+    <text x="108" y="787" class="card-title orange-text">Strike-2 · Cold-Start Rescue</text>
+    <text x="530" y="787" text-anchor="end" class="code-blue mono">TIER_AUDIT</text>
+    <text x="108" y="805" class="body">Fresh session rescues after a repeated gate failure.</text>
+
+    <path d="M318 815 V827" class="rail" marker-end="url(#arrow-muted-l)"/>
+
+    <!-- Strike 3 -->
+    <rect x="88" y="830" width="460" height="48" rx="10" fill="url(#fail-grad-l)" stroke="rgba(215,0,21,0.30)" stroke-width="1"/>
+    <text x="108" y="850" class="card-title fail-text">Strike-3 · Hard Auto-Halt</text>
+    <text x="530" y="850" text-anchor="end" class="meta mono fail-text">escalate</text>
+    <text x="108" y="868" class="body">Stop automated retries; return control to coordinator.</text>
+  </g>
+
+  <!-- Rerun Loopback Rail -->
+  <path d="M88 728 H42 Q34 728 34 720 V568 Q34 560 42 560 H59" class="rail-loop" marker-end="url(#arrow-orange-l)"/>
+  <path d="M88 791 H42 Q34 791 34 783 V720" class="rail-loop"/>
+  <text x="25" y="644" text-anchor="middle" transform="rotate(-90 25 644)" class="meta mono orange-text" style="font-size: 10.5px; opacity: 0.9;">rerun gate</text>
+
+  <!-- Tier 4 Right: Risk-Based Merge Paths -->
+  <g>
+    <rect x="596" y="652" width="540" height="244" rx="16" class="card"/>
+    <line x1="616" y1="652.75" x2="1116" y2="652.75" stroke="url(#spec-pass-l)" stroke-width="1"/>
+    <circle cx="622" cy="680" r="3.5" fill="#248A3D"/>
+    <text x="638" y="685" class="section-title">Risk-Based Merge Paths</text>
+    <text x="1112" y="685" text-anchor="end" class="meta mono pass-text">evidence required</text>
+
+    <!-- Low Risk Column -->
+    <rect x="620" y="704" width="186" height="114" rx="10" class="subcard"/>
+    <text x="638" y="728" class="card-title">Low Risk</text>
+    <text x="638" y="747" class="code-muted mono">Oracle-Direct</text>
+    <text x="638" y="772" class="body">Merges on deterministic</text>
+    <text x="638" y="789" class="body">gate evidence and</text>
+    <text x="638" y="806" class="body">coordinator approval.</text>
+
+    <!-- High Risk Column -->
+    <rect x="822" y="704" width="290" height="68" rx="10" class="subcard"/>
+    <text x="840" y="725" class="card-title">High Risk · Independent Verifier</text>
+    <text x="840" y="744" class="code-blue mono">TIER_VERIFY</text>
+    <text x="938" y="744" class="meta">· Cold start</text>
+    <text x="840" y="762" class="code-muted mono" style="font-size: 9.7px;">author_dispatch_id != verifier_dispatch_id</text>
+
+    <path d="M967 772 V781" class="rail" marker-end="url(#arrow-blue-l)"/>
+
+    <!-- HMAC Boundary -->
+    <rect x="822" y="783" width="290" height="35" rx="10" fill="url(#hmac-grad-l)" stroke="rgba(0,113,227,0.30)" stroke-width="1"/>
+    <line x1="838" y1="783.75" x2="1096" y2="783.75" stroke="url(#spec-blue-l)" stroke-width="1"/>
+    <text x="967" y="805" text-anchor="middle" class="code-blue mono">External Coordinator HMAC Boundary</text>
+
+    <!-- Merge arrows into final bar -->
+    <path d="M713 818 V832" class="rail-pass" marker-end="url(#arrow-pass-l)"/>
+    <path d="M967 818 V832" class="rail-pass" marker-end="url(#arrow-pass-l)"/>
+
+    <!-- Merge to Main -->
+    <rect x="620" y="835" width="492" height="43" rx="10" fill="url(#pass-grad-l)" stroke="rgba(36,138,61,0.32)" stroke-width="1"/>
+    <line x1="638" y1="835.75" x2="1094" y2="835.75" stroke="url(#spec-pass-l)" stroke-width="1"/>
+    <text x="866" y="861" text-anchor="middle" class="card-title pass-text">Merge to main  ·  signed dispatch &amp; proof envelope</text>
+  </g>
+
+  <!-- Footer Legend -->
+  <line x1="64" y1="916" x2="1136" y2="916" class="divider"/>
+  <text x="64" y="938" class="meta mono" style="fill: #6E6E73; letter-spacing: 0.06em;">DEGRADATION MODES</text>
+  <text x="234" y="938" class="meta mono"><tspan fill="#248A3D">3+</tspan> full-heterogeneous</text>
+  <text x="418" y="938" class="meta">·</text>
+  <text x="436" y="938" class="meta mono"><tspan fill="#0071E3">2</tspan> dual-vendor</text>
+  <text x="572" y="938" class="meta">·</text>
+  <text x="590" y="938" class="meta mono"><tspan fill="#C96A00">1</tspan> single-vendor (isolated)</text>
+  <text x="822" y="938" class="meta">·</text>
+  <text x="840" y="938" class="meta mono"><tspan fill="#515154">0</tspan> gate-only</text>
+</svg>
