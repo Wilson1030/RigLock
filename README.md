@@ -1,21 +1,23 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
-  <img src="assets/logo-light.svg" alt="RigLock" width="84" height="84">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/header-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/header-light.svg">
+  <img src="assets/header-light.svg" alt="RigLock — Stop coding agents from approving their own edits." width="100%">
 </picture>
 
-<h1>RigLock</h1>
+English | [简体中文](./README.zh-CN.md) · [Quickstart](#installation) · [Failure Modes](docs/FAILURE_MODES.md) · [GitHub Action](#use-in-github-actions-5-lines) · [Website](https://wilson1030.github.io/riglock/)
 
-Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits.
-
-English | [简体中文](./README.zh-CN.md)
-
-[![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
+[![CI](https://github.com/wilson1030/riglock/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/wilson1030/riglock/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wilson1030/riglock?style=flat-square)](https://github.com/wilson1030/riglock/releases/latest)
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/trust-flow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/trust-flow-light.svg">
+  <img src="assets/trust-flow-light.svg" alt="RigLock trust boundary: Coordinator -> Author Worktree -> Cold-Start Verifier (A != V) -> ci-verify -> Merge" width="100%">
+</picture>
 
 </div>
 
@@ -58,18 +60,6 @@ updates:
 See [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) for three concrete, reproducible failure modes and the exact CLI commands that verify each guardrail.
 
 Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default; lightweight read-only update checks and opt-out auto-updates can be disabled anytime (`riglock config set auto_update false`, `RIGLOCK_NO_UPDATE_CHECK=1`, or `--offline`).
-
-```text
-┌────────────────────────────────────────────────────────────────────┐
-│ Coordinator · goal + locked interfaces + HMAC key outside the repo │
-│         ▼  dispatch                                                │
-│ Author (isolated worktree) ──► riglock check · 0-token static gate │
-│         ▼  cold start · author_dispatch_id != verifier_dispatch_id │
-│ Cold-Start Verifier · raw-byte collision guard ──► Signed Proof    │
-│         ▼  riglock-proof-v1                                        │
-│ riglock ci-verify ──► Merge                                        │
-└────────────────────────────────────────────────────────────────────┘
-```
 
 ## Installation
 

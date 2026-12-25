@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 206" width="920" height="206" role="img" aria-label="RigLock — Stop coding agents from approving their own edits.">
+  <defs>
+    <linearGradient id="hdr-d-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="hdr-d-bot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#64748B"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <linearGradient id="hdr-d-pin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E56"/>
+      <stop offset="100%" stop-color="#D96B27"/>
+    </linearGradient>
+    <pattern id="hdr-d-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#21262D" stroke-width="0.75"/>
+    </pattern>
+    <radialGradient id="hdr-d-glow" cx="22%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#F59E56" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#0D1117" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="919" height="205" rx="12" fill="#0F131A" stroke="#262C36"/>
+  <rect x="1" y="1" width="918" height="204" rx="11.5" fill="url(#hdr-d-grid)" opacity="0.65"/>
+  <rect x="1" y="1" width="918" height="204" rx="11.5" fill="url(#hdr-d-glow)"/>
+  <!-- Corner registration hairlines -->
+  <g stroke="#484F58" stroke-width="1">
+    <path d="M18 14 V22 M14 18 H22"/>
+    <path d="M902 14 V22 M898 18 H906"/>
+    <path d="M18 184 V192 M14 188 H22"/>
+    <path d="M902 184 V192 M898 188 H906"/>
+  </g>
+  <!-- Top micro spec line -->
+  <text x="42" y="34" fill="#6E7681" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" letter-spacing="1.6">LOCAL-FIRST AGENT GUARDRAILS</text>
+  <text x="878" y="34" text-anchor="end" fill="#6E7681" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" letter-spacing="1">SPEC · RIGLOCK-PROOF-V1</text>
+  <line x1="42" y1="45" x2="878" y2="45" stroke="#21262D" stroke-width="1"/>
+
+  <!-- Interlocking RL Shear-Pin Mark -->
+  <g transform="translate(46, 59) scale(0.37)">
+    <path d="M44 40 H156 C188 40 208 60 208 88 C208 106 198 120 183 128 L142 87 H88 V152 L44 196 Z" fill="url(#hdr-d-top)"/>
+    <path d="M212 216 H96 L140 172 H168 V116 L212 160 Z" fill="url(#hdr-d-bot)"/>
+    <rect x="86" y="114" width="84" height="28" rx="14" transform="rotate(-45 128 128)" fill="url(#hdr-d-pin)"/>
+    <circle cx="128" cy="128" r="5" fill="#0F131A"/>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <text x="162" y="109" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.4">RigLock</text>
+  <text x="164" y="138" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">Stop coding agents from approving their own edits.</text>
+
+  <!-- Right-side compact invariant pills -->
+  <g transform="translate(620, 68)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+    <rect x="0" y="0" width="258" height="24" rx="5" fill="#161B22" stroke="#262C36"/>
+    <circle cx="13" cy="12" r="3" fill="#F59E56"/>
+    <text x="24" y="15.5" fill="#CBD5E1">author_id != verifier_id</text>
+
+    <rect x="0" y="32" width="258" height="24" rx="5" fill="#161B22" stroke="#262C36"/>
+    <circle cx="13" cy="44" r="3" fill="#3FB950"/>
+    <text x="24" y="47.5" fill="#CBD5E1">0-token static gate · 0 hooks</text>
+
+    <rect x="0" y="64" width="258" height="24" rx="5" fill="#161B22" stroke="#262C36"/>
+    <circle cx="13" cy="76" r="3" fill="#64748B"/>
+    <text x="24" y="79.5" fill="#CBD5E1">8 deterministic model tiers</text>
+  </g>
+
+  <!-- Bottom footer rail -->
+  <line x1="42" y1="168" x2="878" y2="168" stroke="#21262D" stroke-width="1"/>
+  <text x="42" y="187" fill="#6E7681" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">PYTHON 3.10+ · GIT · ZERO TELEMETRY · LOCAL HMAC KEY OUTSIDE REPO</text>
+  <text x="878" y="187" text-anchor="end" fill="#F59E56" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">v0.3.0 · MIT</text>
+</svg>

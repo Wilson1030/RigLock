@@ -1,21 +1,23 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
-  <img src="assets/logo-light.svg" alt="RigLock" width="84" height="84">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/header-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/header-light.svg">
+  <img src="assets/header-light.svg" alt="RigLock — Stop coding agents from approving their own edits." width="100%">
 </picture>
 
-<h1>RigLock</h1>
+[English](./README.md) | 简体中文 · [快速开始](#安装) · [故障模式](docs/FAILURE_MODES.md) · [GitHub Action](#在-github-actions-中使用5-行配置) · [官网](https://wilson1030.github.io/riglock/)
 
-本地优先的护栏与 8 层确定性编排工具，防止写代码的 Agent 自己批准自己的改动。
-
-[English](./README.md) | 简体中文
-
-[![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
+[![CI](https://github.com/wilson1030/riglock/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/wilson1030/riglock/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wilson1030/riglock?style=flat-square)](https://github.com/wilson1030/riglock/releases/latest)
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/trust-flow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/trust-flow-light.svg">
+  <img src="assets/trust-flow-light.svg" alt="RigLock trust boundary: Coordinator -> Author Worktree -> Cold-Start Verifier (A != V) -> ci-verify -> Merge" width="100%">
+</picture>
 
 </div>
 
@@ -58,18 +60,6 @@ updates:
 三个可复现的失效模式对比与验证命令见 [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md)。
 
 写代码的 Agent 经常自己改完自己验收、上下文一长就跳过检查，或者拿最贵的模型干最琐碎的活。RigLock 根据你已订阅的模型服务商把任务确定性地路由到 8 个层级，强制冷启动独立验证（作者派发不能自审通过），并以**零强制 Git Hook** 运行零 Token 静态检查（手动、CI 或通过 `--with-hook` 主动接入）。默认零遥测；轻量的只读版本检查与默认开启的自动更新可随时通过 `riglock config set auto_update false`、`RIGLOCK_NO_UPDATE_CHECK=1` 或 `--offline` 关闭。
-
-```text
-┌────────────────────────────────────────────────────────────────┐
-│ 协调器 · 目标 + 锁定接口 + 仓库外 HMAC 密钥                    │
-│         ▼  派发                                                │
-│ 作者（隔离 worktree）──► riglock check · 0 Token 静态门禁      │
-│         ▼  冷启动 · author_dispatch_id != verifier_dispatch_id │
-│ 冷启动验证者 · 原始字节碰撞守卫 ──► 签名证明                   │
-│         ▼  riglock-proof-v1                                    │
-│ riglock ci-verify ──► 合并                                     │
-└────────────────────────────────────────────────────────────────┘
-```
 
 ## 安装
 
