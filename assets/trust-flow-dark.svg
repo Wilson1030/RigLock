@@ -1,37 +1,55 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 104" width="880" height="104" role="img" aria-label="RigLock trust boundary: Coordinator -> Author (worktree) -> Cold-Start Verifier (author_id != verifier_id) -> ci-verify -> Merge">
+  <defs>
+    <linearGradient id="tf-d-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A1A1E"/>
+      <stop offset="100%" stop-color="#131316"/>
+    </linearGradient>
+    <linearGradient id="tf-d-spec" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
   <!-- Trust Boundary Label & Dashed Line -->
-  <text x="440" y="15" text-anchor="middle" fill="#F59E56" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">author_id ≠ verifier_id</text>
-  <line x1="440" y1="22" x2="440" y2="98" stroke="#F59E56" stroke-width="1.25" stroke-dasharray="4 3"/>
+  <text x="440" y="15" text-anchor="middle" fill="#FF9F0A" font-family="'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace" font-size="10" font-weight="500" text-rendering="optimizeLegibility">author_id ≠ verifier_id</text>
+  <line x1="440" y1="22" x2="440" y2="98" stroke="#FF9F0A" stroke-opacity="0.8" stroke-width="1.25" stroke-dasharray="4 3"/>
 
   <!-- Node 1: Coordinator -->
-  <rect x="8.5" y="30.5" width="195" height="59" rx="4" fill="#161B22" stroke="#30363D" stroke-width="1"/>
-  <text x="106" y="54" text-anchor="middle" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Coordinator</text>
-  <text x="106" y="73" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">scope + external HMAC key</text>
+  <rect x="8.5" y="30.5" width="195" height="59" rx="8" fill="url(#tf-d-card)" stroke="#2C2C30" stroke-width="1"/>
+  <line x1="20" y1="31" x2="192" y2="31" stroke="url(#tf-d-spec)" stroke-width="1"/>
+  <text x="106" y="54" text-anchor="middle" fill="#F5F5F7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600" letter-spacing="-0.15" text-rendering="optimizeLegibility">Coordinator</text>
+  <text x="106" y="73" text-anchor="middle" fill="#86868B" font-family="'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace" font-size="10" text-rendering="optimizeLegibility">scope + external HMAC key</text>
 
   <!-- Arrow 1 -> 2 -->
-  <line x1="204" y1="60" x2="226" y2="60" stroke="#6E7681" stroke-width="1"/>
-  <polygon points="226,56.5 232,60 226,63.5" fill="#6E7681"/>
+  <line x1="204" y1="60" x2="226" y2="60" stroke="#6E6E73" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M225 56.8L231.5 60L225 63.2Z" fill="#6E6E73"/>
 
   <!-- Node 2: Author (worktree) -->
-  <rect x="232.5" y="30.5" width="185" height="59" rx="4" fill="#161B22" stroke="#30363D" stroke-width="1"/>
-  <text x="325" y="54" text-anchor="middle" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Author (worktree)</text>
-  <text x="325" y="73" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">edits + riglock check</text>
+  <rect x="232.5" y="30.5" width="185" height="59" rx="8" fill="url(#tf-d-card)" stroke="#2C2C30" stroke-width="1"/>
+  <line x1="244" y1="31" x2="406" y2="31" stroke="url(#tf-d-spec)" stroke-width="1"/>
+  <text x="325" y="54" text-anchor="middle" fill="#F5F5F7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600" letter-spacing="-0.15" text-rendering="optimizeLegibility">Author (worktree)</text>
+  <text x="325" y="73" text-anchor="middle" fill="#86868B" font-family="'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace" font-size="10" text-rendering="optimizeLegibility">edits + riglock check</text>
 
   <!-- Arrow 2 -> 3 -->
-  <line x1="418" y1="60" x2="456" y2="60" stroke="#6E7681" stroke-width="1"/>
-  <polygon points="456,56.5 462,60 456,63.5" fill="#6E7681"/>
+  <line x1="418" y1="60" x2="456" y2="60" stroke="#6E6E73" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M455 56.8L461.5 60L455 63.2Z" fill="#6E6E73"/>
 
   <!-- Node 3: Cold-Start Verifier -->
-  <rect x="462.5" y="30.5" width="193" height="59" rx="4" fill="#161B22" stroke="#30363D" stroke-width="1"/>
-  <text x="559" y="54" text-anchor="middle" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Cold-Start Verifier</text>
-  <text x="559" y="73" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">blind audit → proof-v1</text>
+  <rect x="462.5" y="30.5" width="193" height="59" rx="8" fill="url(#tf-d-card)" stroke="#2C2C30" stroke-width="1"/>
+  <line x1="474" y1="31" x2="644" y2="31" stroke="url(#tf-d-spec)" stroke-width="1"/>
+  <text x="559" y="54" text-anchor="middle" fill="#F5F5F7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600" letter-spacing="-0.15" text-rendering="optimizeLegibility">Cold-Start Verifier</text>
+  <text x="559" y="73" text-anchor="middle" fill="#86868B" font-family="'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace" font-size="10" text-rendering="optimizeLegibility">blind audit → proof-v1</text>
 
   <!-- Arrow 3 -> 4 -->
-  <line x1="656" y1="60" x2="678" y2="60" stroke="#6E7681" stroke-width="1"/>
-  <polygon points="678,56.5 684,60 678,63.5" fill="#6E7681"/>
+  <line x1="656" y1="60" x2="678" y2="60" stroke="#6E6E73" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M677 56.8L683.5 60L677 63.2Z" fill="#6E6E73"/>
 
   <!-- Node 4: ci-verify -> Merge -->
-  <rect x="684.5" y="30.5" width="187" height="59" rx="4" fill="#161B22" stroke="#30363D" stroke-width="1"/>
-  <text x="778" y="54" text-anchor="middle" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">ci-verify → Merge</text>
-  <text x="778" y="73" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">signed envelope</text>
+  <rect x="684.5" y="30.5" width="187" height="59" rx="8" fill="url(#tf-d-card)" stroke="#2C2C30" stroke-width="1"/>
+  <line x1="696" y1="31" x2="860" y2="31" stroke="url(#tf-d-spec)" stroke-width="1"/>
+  <text x="778" y="54" text-anchor="middle" fill="#F5F5F7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600" letter-spacing="-0.15" text-rendering="optimizeLegibility">ci-verify → Merge</text>
+  <text x="778" y="73" text-anchor="middle" fill="#86868B" font-family="'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace" font-size="10" text-rendering="optimizeLegibility">signed envelope</text>
 </svg>
