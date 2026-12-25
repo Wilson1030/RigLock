@@ -9,7 +9,7 @@
   <meta property="og:description" content="Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#0D0E10" id="theme-color-meta">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230D0E10' stroke='%23303136' stroke-width='1'/%3E%3Cpath d='M11 15v-3a5 5 0 0 1 10 0v3M9 15h14v9a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2v-9Z' fill='none' stroke='%23F2EFE9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%230E1117'/%3E%3Cpath d='M44 40 H156 C188 40 208 60 208 88 C208 106 198 120 183 128 L142 87 H88 V152 L44 196 Z' fill='%23F8FAFC'/%3E%3Cpath d='M212 216 H96 L140 172 H168 V116 L212 160 Z' fill='%2364748B'/%3E%3Crect x='86' y='114' width='84' height='28' rx='14' transform='rotate(-45 128 128)' fill='%23F59E56'/%3E%3Ccircle cx='128' cy='128' r='5' fill='%230E1117'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -35,10 +35,25 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="#top" aria-label="RigLock home">
-        <svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="10" width="16" height="10" rx="2" stroke="currentColor" stroke-width="1.9"/>
-          <path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
-          <circle cx="12" cy="15" r="1.2" fill="currentColor"/>
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 256 256" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="rl-site-top" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#F8FAFC"/>
+              <stop offset="100%" stop-color="#CBD5E1"/>
+            </linearGradient>
+            <linearGradient id="rl-site-bot" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#64748B"/>
+              <stop offset="100%" stop-color="#475569"/>
+            </linearGradient>
+            <linearGradient id="rl-site-pin" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#F59E56"/>
+              <stop offset="100%" stop-color="#D96B27"/>
+            </linearGradient>
+          </defs>
+          <path d="M44 40 H156 C188 40 208 60 208 88 C208 106 198 120 183 128 L142 87 H88 V152 L44 196 Z" fill="url(#rl-site-top)"/>
+          <path d="M212 216 H96 L140 172 H168 V116 L212 160 Z" fill="url(#rl-site-bot)"/>
+          <rect x="86" y="114" width="84" height="28" rx="14" transform="rotate(-45 128 128)" fill="url(#rl-site-pin)"/>
+          <circle cx="128" cy="128" r="5" fill="#18120E"/>
         </svg>
         <span class="brand-name">RigLock</span>
       </a>

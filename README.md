@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg#gh-dark-mode-only">
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg#gh-light-mode-only">
-  <img src="assets/logo-light.svg" alt="RigLock" width="64" height="64">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img src="assets/logo-light.svg" alt="RigLock" width="84" height="84">
 </picture>
 
 <h1>RigLock</h1>

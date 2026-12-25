@@ -1,5 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="RigLock">
-  <rect x="10.67" y="26.67" width="42.66" height="26.66" rx="5.33" fill="none" stroke="#111111" stroke-width="5" stroke-linejoin="round"/>
-  <path d="M21.33 26.67V20a10.67 10.67 0 0 1 21.34 0v6.67" fill="none" stroke="#111111" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="32" cy="40" r="3.2" fill="#111111"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RigLock">
+  <defs>
+    <linearGradient id="rl-light-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E232D"/>
+      <stop offset="100%" stop-color="#0E1117"/>
+    </linearGradient>
+    <linearGradient id="rl-light-bot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#64748B"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <linearGradient id="rl-light-pin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EA8C42"/>
+      <stop offset="100%" stop-color="#C25E1A"/>
+    </linearGradient>
+  </defs>
+  <path d="M44 40 H156 C188 40 208 60 208 88 C208 106 198 120 183 128 L142 87 H88 V152 L44 196 Z" fill="url(#rl-light-top)"/>
+  <path d="M212 216 H96 L140 172 H168 V116 L212 160 Z" fill="url(#rl-light-bot)"/>
+  <rect x="86" y="114" width="84" height="28" rx="14" transform="rotate(-45 128 128)" fill="url(#rl-light-pin)"/>
+  <circle cx="128" cy="128" r="5" fill="#FFF7ED"/>
 </svg>
