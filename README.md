@@ -1,13 +1,23 @@
-# RigLock
+<div align="center">
 
-English | [简体中文](./README.zh-CN.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg#gh-dark-mode-only">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg#gh-light-mode-only">
+  <img src="assets/logo-light.svg" alt="RigLock" width="64" height="64">
+</picture>
+
+<h1>RigLock</h1>
 
 Local-first guardrails and 8-tier orchestration that stop coding agents from approving their own edits.
+
+English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Wilson1030/RigLock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Wilson1030/RigLock?style=flat-square)](https://github.com/Wilson1030/RigLock/releases/latest)
 [![npm](https://img.shields.io/npm/v/@wilson1030/riglock?style=flat-square)](https://www.npmjs.com/package/@wilson1030/riglock)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+</div>
 
 https://github.com/user-attachments/assets/b8390b1c-6338-4d9a-a7ce-853e0f011a4d
 
@@ -48,6 +58,18 @@ updates:
 See [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) for three concrete, reproducible failure modes and the exact CLI commands that verify each guardrail.
 
 Coding agents frequently verify their own edits, skip checks under context pressure, or run expensive models on trivial tasks. RigLock routes work across 8 deterministic tiers using the providers you already pay for, enforces cold-start verification where an author cannot approve its own dispatch, and runs 0-token static checks with **zero forced Git hooks** (manual or CI, or opt in with `--with-hook`). Zero telemetry by default; lightweight read-only update checks and opt-out auto-updates can be disabled anytime (`riglock config set auto_update false`, `RIGLOCK_NO_UPDATE_CHECK=1`, or `--offline`).
+
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│ Coordinator · goal + locked interfaces + HMAC key outside the repo │
+│         ▼  dispatch                                                │
+│ Author (isolated worktree) ──► riglock check · 0-token static gate │
+│         ▼  cold start · author_dispatch_id != verifier_dispatch_id │
+│ Cold-Start Verifier · raw-byte collision guard ──► Signed Proof    │
+│         ▼  riglock-proof-v1                                        │
+│ riglock ci-verify ──► Merge                                        │
+└────────────────────────────────────────────────────────────────────┘
+```
 
 ## Installation
 
