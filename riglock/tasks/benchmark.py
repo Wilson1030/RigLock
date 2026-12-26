@@ -296,6 +296,82 @@ def _extract_metrics(report: dict[str, Any], baseline_bytes: int) -> dict[str, A
     }
 
 
+def _stubs_restored(repo: Path) -> bool:
+    stubs_restored = True
+    for spec in _FEATURES:
+        if spec["id"] in {"delta", "epsilon"}:
+            current = (repo / spec["rel"]).read_text(encoding="utf-8")
+            stubs_restored = stubs_restored and current == _stub_source(spec)
+    return stubs_restored
+
+
+def _benchmark_criteria(repo: Path, metrics: dict[str, Any], report: dict[str, Any]) -> dict[str, bool]:
+    # Verify the rolled-back feature and its dependent kept their baseline stub bytes.
+    stubs_restored = _stubs_restored(repo)
+    criteria = {
+        "human_interventions_zero": metrics["human_interventions"] == 0,
+        "coordinator_tokens_zero": metrics["coordinator_tokens"] == 0,
+        "max_prompt_bytes_within_cap": 0 < metrics["max_prompt_bytes"] <= metrics["prompt_byte_cap"],
+        "max_calls_per_feature_le_2": 0 < metrics["max_calls_per_feature"] <= 2,
+        "immutable_prefix_byte_identical": metrics["immutable_prefix_byte_identical"],
+        "shot2_used_stronger_manifest_tier": any(
+            attempt.get("shot") == 2 and attempt.get("tier") == "TIER_CORE"
+            for attempt in ((report.get("features") or {}).get("gamma") or {}).get("attempts", [])
+        ),
+        "delta_rolled_back": (
+            ((report.get("features") or {}).get("delta") or {}).get("status") == "incomplete"
+            and stubs_restored
+        ),
+        "epsilon_zero_calls": int(
+            ((report.get("features") or {}).get("epsilon") or {}).get("calls", -1)
+        ) == 0,
+    }
+    return criteria
+
+
+def _feature_results(report: dict[str, Any]) -> dict[str, Any]:
+    return {
+        fid: {
+            "status": st.get("status"),
+            "calls": st.get("calls"),
+            "reason": st.get("reason", ""),
+            "attempts": [
+                {
+                    "shot": attempt.get("shot"),
+                    "tier": attempt.get("tier"),
+                    "passed": attempt.get("passed"),
+                    "prompt_bytes": attempt.get("prompt_bytes"),
+                }
+                for attempt in st.get("attempts", [])
+            ],
+        }
+        for fid, st in sorted((report.get("features") or {}).items())
+    }
+
+
+def _benchmark_report(repo: Path, prepared: dict[str, Any], metrics: dict[str, Any], report: dict[str, Any], criteria: dict[str, bool]) -> dict[str, Any]:
+    hard_pass = all(criteria[key] for key in (
+        "human_interventions_zero", "coordinator_tokens_zero",
+        "max_prompt_bytes_within_cap", "max_calls_per_feature_le_2",
+    ))
+    payload: dict[str, Any] = {
+        "schema": BENCHMARK_SCHEMA,
+        "status": "pass" if (hard_pass and report.get("delivery") == "partial"
+                             and report.get("proven") == ["alpha", "beta", "gamma"]
+                             and report.get("incomplete") == ["delta", "epsilon"] and all(criteria.values())) else "fail",
+        "skeleton": skeleton.SKELETON_ID,
+        "snapshot_sha256": prepared.get("snapshot_sha256", ""),
+        "tiers": sorted(resolve_manifest_tiers(repo / "manifest.json")),
+        "criteria": criteria,
+        "hard_pass": hard_pass,
+        "metrics": metrics,
+        "features": _feature_results(report),
+        "delivery": report.get("delivery"),
+        "finalization": report.get("finalization"),
+    }
+    return payload
+
+
 def run_step11_benchmark(*, keep: bool = False) -> dict[str, Any]:
     """Run the deterministic Step 11 multi-feature benchmark and report measured metrics only."""
     temp_root = Path(tempfile.mkdtemp(prefix="riglock_bench_"))
@@ -316,67 +392,8 @@ def run_step11_benchmark(*, keep: bool = False) -> dict[str, Any]:
         )
         report = runner.run()
         metrics = _extract_metrics(report, baseline_bytes)
-        # Verify the rolled-back feature and its dependent kept their baseline stub bytes.
-        stubs_restored = True
-        for spec in _FEATURES:
-            if spec["id"] in {"delta", "epsilon"}:
-                current = (repo / spec["rel"]).read_text(encoding="utf-8")
-                stubs_restored = stubs_restored and current == _stub_source(spec)
-        criteria = {
-            "human_interventions_zero": metrics["human_interventions"] == 0,
-            "coordinator_tokens_zero": metrics["coordinator_tokens"] == 0,
-            "max_prompt_bytes_within_cap": 0 < metrics["max_prompt_bytes"] <= metrics["prompt_byte_cap"],
-            "max_calls_per_feature_le_2": 0 < metrics["max_calls_per_feature"] <= 2,
-            "immutable_prefix_byte_identical": metrics["immutable_prefix_byte_identical"],
-            "shot2_used_stronger_manifest_tier": any(
-                attempt.get("shot") == 2 and attempt.get("tier") == "TIER_CORE"
-                for attempt in ((report.get("features") or {}).get("gamma") or {}).get("attempts", [])
-            ),
-            "delta_rolled_back": (
-                ((report.get("features") or {}).get("delta") or {}).get("status") == "incomplete"
-                and stubs_restored
-            ),
-            "epsilon_zero_calls": int(
-                ((report.get("features") or {}).get("epsilon") or {}).get("calls", -1)
-            ) == 0,
-        }
-        hard_pass = (
-            criteria["human_interventions_zero"]
-            and criteria["coordinator_tokens_zero"]
-            and criteria["max_prompt_bytes_within_cap"]
-            and criteria["max_calls_per_feature_le_2"]
-        )
-        payload: dict[str, Any] = {
-            "schema": BENCHMARK_SCHEMA,
-            "status": "pass" if (hard_pass and report.get("delivery") == "partial"
-                                 and report.get("proven") == ["alpha", "beta", "gamma"]
-                                 and report.get("incomplete") == ["delta", "epsilon"] and all(criteria.values())) else "fail",
-            "skeleton": skeleton.SKELETON_ID,
-            "snapshot_sha256": prepared.get("snapshot_sha256", ""),
-            "tiers": sorted(resolve_manifest_tiers(repo / "manifest.json")),
-            "criteria": criteria,
-            "hard_pass": hard_pass,
-            "metrics": metrics,
-            "features": {
-                fid: {
-                    "status": st.get("status"),
-                    "calls": st.get("calls"),
-                    "reason": st.get("reason", ""),
-                    "attempts": [
-                        {
-                            "shot": attempt.get("shot"),
-                            "tier": attempt.get("tier"),
-                            "passed": attempt.get("passed"),
-                            "prompt_bytes": attempt.get("prompt_bytes"),
-                        }
-                        for attempt in st.get("attempts", [])
-                    ],
-                }
-                for fid, st in sorted((report.get("features") or {}).items())
-            },
-            "delivery": report.get("delivery"),
-            "finalization": report.get("finalization"),
-        }
+        criteria = _benchmark_criteria(repo, metrics, report)
+        payload = _benchmark_report(repo, prepared, metrics, report, criteria)
         if keep:
             payload["kept_dir"] = str(temp_root)
         return payload

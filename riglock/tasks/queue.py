@@ -158,13 +158,7 @@ class QueueRunner:
         self.rollback_errors: dict[str, str] = {}
 
     # --- setup ---------------------------------------------------------
-    def _load_contract(self) -> dict[str, Any]:
-        target = self.snapshot_path or (self.repo / ".project" / "SNAPSHOT.json")
-        check = snapshot_mod.verify_snapshot_file(target)
-        if check.get("status") != "pass":
-            return {"status": "fail", "code": check.get("code", "SNAPSHOT_MISSING"),
-                    "error": check.get("error", "Confirmed snapshot not found.")}
-        snap = check["snapshot"]
+    def _read_features(self, snap: dict[str, Any]) -> None:
         self.features = {
             str(fid): dict(spec) for fid, spec in sorted((snap.get("features") or {}).items())
         }
@@ -176,32 +170,48 @@ class QueueRunner:
             str(fid): dict(entry) for fid, entry in sorted((snap.get("acceptance") or {}).items())
         }
         self.snapshot = snap
+
+    def _baseline_bytes(self, rel: str) -> bytes | None:
+        path = _safe_join(self.repo, rel)
+        if path is None:
+            raise OSError("unsafe owned path")
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            raise OSError("expected a regular file")
+        return path.read_bytes()
+
+    def _capture_baselines(self) -> dict[str, Any] | None:
+        self.baseline.clear()
+        self.rollback_errors.clear()
+        for spec in self.features.values():
+            for rel in spec.get("owned_files") or []:
+                if rel in self.baseline:
+                    continue
+                try:
+                    self.baseline[rel] = self._baseline_bytes(rel)
+                except OSError as exc:
+                    return {"status": "fail", "code": "BASELINE_UNREADABLE", "error": f"{rel}: {exc}"}
+        return None
+
+    def _load_contract(self) -> dict[str, Any]:
+        target = self.snapshot_path or (self.repo / ".project" / "SNAPSHOT.json")
+        check = snapshot_mod.verify_snapshot_file(target)
+        if check.get("status") != "pass":
+            return {"status": "fail", "code": check.get("code", "SNAPSHOT_MISSING"),
+                    "error": check.get("error", "Confirmed snapshot not found.")}
+        snap = check["snapshot"]
+        self._read_features(snap)
         if error := self._index_error():
             return {"status": "fail", "code": "INDEX_NOT_CLEAN", "error": error}
         head = _git(self.repo, "rev-parse", "HEAD")
         if (self.repo / ".git").exists() and head.returncode:
             return {"status": "fail", "code": "HEAD_UNAVAILABLE", "error": head.stderr.strip()}
         self.base_sha = head.stdout.strip() if head.returncode == 0 else ""
-        self.baseline.clear()
-        self.rollback_errors.clear()
-        for spec in self.features.values():
-            for rel in spec.get("owned_files") or []:
-                if str(rel) in self.baseline:
-                    continue
-                path = _safe_join(self.repo, str(rel))
-                try:
-                    if path is None:
-                        raise OSError("unsafe owned path")
-                    try:
-                        mode = path.lstat().st_mode
-                    except FileNotFoundError:
-                        self.baseline[str(rel)] = None
-                        continue
-                    if not stat.S_ISREG(mode):
-                        raise OSError("expected a regular file")
-                    self.baseline[str(rel)] = path.read_bytes()
-                except OSError as exc:
-                    return {"status": "fail", "code": "BASELINE_UNREADABLE", "error": f"{rel}: {exc}"}
+        if failure := self._capture_baselines():
+            return failure
         return {"status": "pass", "snapshot": snap, "snapshot_sha256": check.get("snapshot_sha256", "")}
 
     # --- helpers -------------------------------------------------------
@@ -358,20 +368,27 @@ class QueueRunner:
         return proc.stdout.strip() if proc.returncode == 0 else ""
 
     # --- per-feature ladder --------------------------------------------
+    def _retry(self, fid: str, owned: list[str], entry: dict[str, Any], first: dict[str, Any]) -> None:
+        entry["failure_fingerprint"] = first["failure_fingerprint"]
+        stronger = pick_stronger_tier(self.tiers)
+        if stronger:
+            second = self._attempt(fid, owned, entry, stronger, first)
+            if second["passed"]:
+                entry["status"] = "proven"
+                return
+            entry["failure_fingerprint"] = second["failure_fingerprint"] or first["failure_fingerprint"]
+            entry["same_fingerprint"] = entry["attempts"][-1]["same_fingerprint"]
+        entry.update(status="incomplete", reason="shot2_gate_failed" if stronger else "no_stronger_tier_in_manifest")
+        entry["rolled_back"] = self._rollback(owned)
+
     def _run_feature(self, fid: str, state: dict[str, Any]) -> None:
         spec = self.features[fid]
         owned = [str(p) for p in (spec.get("owned_files") or [])]
         entry = state[fid]
         entry["status"] = "in_progress"
-        # A previous batch may have proven changes on a shared path.
-        shared = {rel for other, row in state.items() if row["status"] == "proven"
-                  for rel in self.features[other].get("owned_files") or []}
-        for rel in shared.intersection(owned):
-            path = _safe_join(self.repo, rel)
+        for rel in self._proven_paths.intersection(owned):
             try:
-                if path is None:
-                    raise OSError("unsafe shared path")
-                self.baseline[rel] = path.read_bytes()
+                self.baseline[rel] = self._baseline_bytes(rel)
             except OSError as exc:
                 entry.update(status="incomplete", reason=f"shared baseline unavailable: {rel}: {exc}")
                 return
@@ -381,68 +398,33 @@ class QueueRunner:
             entry["reason"] = "no_implementation_tier_in_manifest" if not implementation_tier else "no_executor"
             return
 
-        # Shot 1: manifest implementation tier, capped deterministic prompt.
-        pack1 = self._assemble(self._prompt_state(fid, spec, implementation_tier))
-        result1 = self._call_executor({
-            "feature": fid, "shot": 1, "tier": implementation_tier,
-            "tier_spec": dict(self.tiers[implementation_tier]),
-            "prompt": pack1["prompt"], "prompt_bytes": pack1["prompt_bytes"],
-            "immutable_prefix_sha256": pack1["immutable_prefix_sha256"],
-            "owned_files": owned, "repo": str(self.repo),
-        })
-        gate1 = self._gate(fid, owned, result1)
-        entry["calls"] = int(entry.get("calls", 0)) + 1
-        entry["attempts"].append({
-            "shot": 1, "tier": implementation_tier, "prompt_bytes": pack1["prompt_bytes"],
-            "immutable_prefix_sha256": pack1["immutable_prefix_sha256"],
-            "passed": gate1["passed"], "failure_fingerprint": gate1["failure_fingerprint"],
-            "checks": gate1["checks"],
-        })
-        if gate1["passed"]:
+        first = self._attempt(fid, owned, entry, implementation_tier)
+        if first["passed"]:
             entry["status"] = "proven"
             return
+        self._retry(fid, owned, entry, first)
 
-        fingerprint1 = gate1["failure_fingerprint"]
-        entry["failure_fingerprint"] = fingerprint1
-        stronger_tier = pick_stronger_tier(self.tiers)
-        if not stronger_tier:
-            entry["status"] = "incomplete"
-            entry["reason"] = "no_stronger_tier_in_manifest"
-            entry["rolled_back"] = self._rollback(owned)
-            return
-
-        # Shot 2: strictly stronger manifest tier, same capped prompt + shot-1 diff + failure location.
-        diff_text = self._minimal_diff(owned) or gate1["diff"]
-        state2 = self._prompt_state(
-            fid, spec, stronger_tier, state="strike_1", strike_level=1,
-            last_failure_fingerprint=fingerprint1, checks=gate1["checks"],
-        )
-        pack2 = self._assemble(state2)
-        result2 = self._call_executor({
-            "feature": fid, "shot": 2, "tier": stronger_tier,
-            "tier_spec": dict(self.tiers[stronger_tier]),
-            "prompt": pack2["prompt"], "prompt_bytes": pack2["prompt_bytes"],
-            "immutable_prefix_sha256": pack2["immutable_prefix_sha256"],
-            "owned_files": owned, "repo": str(self.repo),
-            "shot1_diff": diff_text, "failure_location": gate1["failure_location"],
-        })
-        gate2 = self._gate(fid, owned, result2)
-        entry["calls"] = int(entry.get("calls", 0)) + 1
-        entry["attempts"].append({
-            "shot": 2, "tier": stronger_tier, "prompt_bytes": pack2["prompt_bytes"],
-            "immutable_prefix_sha256": pack2["immutable_prefix_sha256"],
-            "passed": gate2["passed"], "failure_fingerprint": gate2["failure_fingerprint"],
-            "same_fingerprint": bool(gate2["failure_fingerprint"] == fingerprint1),
-            "checks": gate2["checks"],
-        })
-        entry["failure_fingerprint"] = gate2["failure_fingerprint"] or fingerprint1
-        if gate2["passed"]:
-            entry["status"] = "proven"
-            return
-        entry["status"] = "incomplete"
-        entry["reason"] = "shot2_gate_failed"
-        entry["same_fingerprint"] = bool(gate2["failure_fingerprint"] == fingerprint1)
-        entry["rolled_back"] = self._rollback(owned)
+    def _attempt(self, fid: str, owned: list[str], entry: dict[str, Any], tier: str,
+                 first: dict[str, Any] | None = None) -> dict[str, Any]:
+        state = self._prompt_state(fid, self.features[fid], tier)
+        if first:
+            state.update(state="strike_1", strike_level=1, last_failure_fingerprint=first["failure_fingerprint"],
+                         checks=first["checks"])
+        pack = self._assemble(state)
+        attempt = {"shot": 2 if first else 1, "tier": tier, "prompt_bytes": pack["prompt_bytes"],
+                   "immutable_prefix_sha256": pack["immutable_prefix_sha256"]}
+        context = dict(attempt, feature=fid, tier_spec=dict(self.tiers[tier]), prompt=pack["prompt"],
+                       owned_files=owned, repo=str(self.repo))
+        if first:
+            context.update(shot1_diff=self._minimal_diff(owned) or first["diff"],
+                           failure_location=first["failure_location"])
+        gate = self._gate(fid, owned, self._call_executor(context))
+        attempt.update(passed=gate["passed"], failure_fingerprint=gate["failure_fingerprint"], checks=gate["checks"])
+        if first:
+            attempt["same_fingerprint"] = gate["failure_fingerprint"] == first["failure_fingerprint"]
+        entry["calls"] += 1
+        entry["attempts"].append(attempt)
+        return gate
 
     # --- finalization --------------------------------------------------
     def _locked_doc_drift(self) -> list[dict[str, Any]]:
@@ -481,30 +463,18 @@ class QueueRunner:
             return "Queue requires an empty staging area."
         return (check.stderr.strip() or "Cannot inspect staging area.") if check.returncode else ""
 
-    def _merge_proven(self, proven: list[str]) -> dict[str, Any]:
-        merge: dict[str, Any] = {"status": "failed", "pushed": False, "features": proven}
+    def _commit_paths(self, proven: list[str]) -> list[str]:
         files = {str(rel) for fid in proven for rel in self.features[fid].get("owned_files") or []}
         files.update(f".project/{name}" for name in renderer.RENDERED_DOC_NAMES)
-        paths = sorted(files)
-        if error := self._index_error():
-            return dict(merge, detail=error)
-        for rel in paths:
-            path = _safe_join(self.repo, rel)
-            if path is None or path.is_dir():
-                return dict(merge, detail=f"Unsafe commit path: {rel}")
-        changed = _git(self.repo, "diff", "--quiet", "HEAD", "--", *paths)
-        new = _git(self.repo, "ls-files", "-z", "--others", "--", *paths)
-        if changed.returncode not in (0, 1) or new.returncode:
-            return dict(merge, detail=(changed.stderr or new.stderr).strip())
-        additions = new.stdout.rstrip("\0").split("\0") if new.stdout else []
-        if not additions and not changed.returncode:
-            return dict(merge, status="noop")
+        return sorted(files)
+
+    def _commit_only(self, paths: list[str], additions: list[str], merge: dict[str, Any]) -> dict[str, Any]:
         if additions:
             add = _git(self.repo, "add", "--intent-to-add", "--", *additions)
             if add.returncode:
                 return dict(merge, detail=add.stderr.strip()[-400:])
         commit = _git(self.repo, "commit", "--only", "-m",
-                      f"riglock queue: merge {len(proven)} proven feature(s)", "--", *paths)
+                      f"riglock queue: merge {len(merge['features'])} proven feature(s)", "--", *paths)
         if commit.returncode:
             detail = (commit.stderr or commit.stdout).strip()[-400:]
             if additions:
@@ -514,26 +484,25 @@ class QueueRunner:
             return dict(merge, detail=detail)
         return dict(merge, status="committed", sha=_git(self.repo, "rev-parse", "HEAD").stdout.strip())
 
-    def _finalize(self, proven: list[str]) -> dict[str, Any]:
+    def _merge_proven(self, proven: list[str]) -> dict[str, Any]:
+        merge: dict[str, Any] = {"status": "failed", "pushed": False, "features": proven}
+        paths = self._commit_paths(proven)
         if error := self._index_error():
-            return {"status": "fail", "merge": {"status": "failed", "pushed": False, "detail": error}}
-        # 1) Pre-write drift detection: never overwrite drifted locked docs. Both the
-        #    deterministic renderer check and the snapshot's locked doc hashes must be clean.
-        pre_check = renderer.check_docs(self.repo)
-        pre_drift = list(pre_check.get("drift") or [])
-        locked_drift = self._locked_doc_drift()
-        if pre_drift or locked_drift:
-            return {
-                "status": "fail",
-                "pre_write_drift": True,
-                "render": {"status": "skipped", "out_dir": pre_check.get("out_dir")},
-                "render_check": {"status": "fail", "drift": pre_drift + locked_drift},
-                "merge": {"status": "skipped", "pushed": False, "features": []},
-            }
-        # 2) Clean locked docs are re-rendered from the final contract + proof state.
-        render = renderer.render_and_write(self.repo)
-        check = renderer.check_docs(self.repo)
-        post_drift = list(check.get("drift") or [])
+            return dict(merge, detail=error)
+        for rel in paths:
+            path = _safe_join(self.repo, rel)
+            if path is None or path.is_dir():
+                return dict(merge, detail=f"Unsafe commit path: {rel}")
+        changed = _git(self.repo, "diff", "--quiet", "HEAD", "--", *paths)
+        new = _git(self.repo, "ls-files", "-z", "--others", "--", *paths)
+        if changed.returncode not in (0, 1) or new.returncode:
+            return dict(merge, detail=(changed.stderr + new.stderr).strip())
+        additions = new.stdout.rstrip("\0").split("\0") if new.stdout else []
+        if not additions and not changed.returncode:
+            return dict(merge, status="noop")
+        return self._commit_only(paths, additions, merge)
+
+    def _verify_rendered(self, render: Mapping[str, Any], post_drift: list[dict[str, Any]]) -> None:
         # 3) Explicit post-write byte verification against the deterministic render.
         if render.get("status") == "ok":
             try:
@@ -557,12 +526,40 @@ class QueueRunner:
                             "file": name, "reason": "post_write_byte_diff",
                             "detail": "Post-write bytes differ from the deterministic render.",
                         })
+
+    def _pre_write_drift(self) -> dict[str, Any] | None:
+        # 1) Pre-write drift detection: never overwrite drifted locked docs. Both the
+        #    deterministic renderer check and the snapshot's locked doc hashes must be clean.
+        pre_check = renderer.check_docs(self.repo)
+        pre_drift = list(pre_check.get("drift") or [])
+        locked_drift = self._locked_doc_drift()
+        if pre_drift or locked_drift:
+            return {
+                "status": "fail",
+                "pre_write_drift": True,
+                "render": {"status": "skipped", "out_dir": pre_check.get("out_dir")},
+                "render_check": {"status": "fail", "drift": pre_drift + locked_drift},
+                "merge": {"status": "skipped", "pushed": False, "features": []},
+            }
+        return None
+
+    def _finalize(self, proven: list[str]) -> dict[str, Any]:
+        if error := self._index_error():
+            return {"status": "fail", "merge": {"status": "failed", "pushed": False, "detail": error}}
+        if failure := self._pre_write_drift():
+            return failure
+        # 2) Clean locked docs are re-rendered from the final contract + proof state.
+        render = renderer.render_and_write(self.repo)
+        check = renderer.check_docs(self.repo)
+        post_drift = list(check.get("drift") or [])
+        self._verify_rendered(render, post_drift)
         post_ok = check.get("status") == "pass" and not post_drift
         merge: dict[str, Any] = {"status": "skipped", "pushed": False, "features": []}
         is_git = (self.repo / ".git").exists()
-        if render.get("status") == "ok" and post_ok and proven and is_git:
+        render_ok = render.get("status") == "ok" and post_ok
+        if all((render_ok, proven, is_git)):
             merge = self._merge_proven(proven)
-        ok = render.get("status") == "ok" and post_ok and merge.get("status") != "failed"
+        ok = render_ok and merge.get("status") != "failed"
         return {
             "status": "pass" if ok else "fail",
             "pre_write_drift": False,
@@ -572,16 +569,34 @@ class QueueRunner:
         }
 
     # --- run -----------------------------------------------------------
-    def run(self) -> dict[str, Any]:
-        loaded = self._load_contract()
-        if loaded["status"] != "pass":
-            return {"schema": QUEUE_SCHEMA, "status": "fail", "code": loaded["code"],
-                    "delivery": "refused", "proven": [], "incomplete": sorted(self.features),
-                    "error": loaded.get("error", ""), "features": {}, "batches": []}
-        self._calls = 0
-        self._prompt_bytes.clear()
-        self._prefix_shas.clear()
-        self.tiers = resolve_manifest_tiers(self.manifest_path)
+    def _ready(self, states: dict[str, dict[str, Any]]) -> list[str]:
+        ready: list[str] = []
+        for fid in sorted(states):
+            if states[fid]["status"] != "pending":
+                continue
+            prereqs = [str(p) for p in (self.features[fid].get("prerequisites") or [])]
+            if any(states.get(p, {}).get("status") == "incomplete" for p in prereqs):
+                states[fid]["status"] = "incomplete"
+                states[fid]["reason"] = "prerequisite_incomplete"
+                states[fid]["calls"] = 0
+                continue
+            if any(states.get(p, {}).get("status") != "proven" for p in prereqs if p in states):
+                continue
+            ready.append(fid)
+        return ready
+
+    def _batch(self, ready: list[str]) -> list[str]:
+        batch: list[str] = []
+        for fid in ready:
+            owned = [str(p) for p in (self.features[fid].get("owned_files") or [])]
+            if any(paths_overlap(a, b) for other in batch
+                   for a in owned
+                   for b in [str(p) for p in (self.features[other].get("owned_files") or [])]):
+                continue
+            batch.append(fid)
+        return batch
+
+    def _execute_batches(self) -> tuple[dict[str, dict[str, Any]], list[list[str]]]:
         deps = self._dependents()
         states: dict[str, dict[str, Any]] = {
             fid: {"status": "pending", "calls": 0, "attempts": [], "failure_fingerprint": "",
@@ -590,37 +605,23 @@ class QueueRunner:
         }
         batches: list[list[str]] = []
         while not self.rollback_errors:
-            ready: list[str] = []
-            for fid in sorted(states):
-                if states[fid]["status"] != "pending":
-                    continue
-                prereqs = [str(p) for p in (self.features[fid].get("prerequisites") or [])]
-                if any(states.get(p, {}).get("status") == "incomplete" for p in prereqs):
-                    states[fid]["status"] = "incomplete"
-                    states[fid]["reason"] = "prerequisite_incomplete"
-                    states[fid]["calls"] = 0
-                    continue
-                if any(states.get(p, {}).get("status") != "proven" for p in prereqs if p in states):
-                    continue
-                ready.append(fid)
+            ready = self._ready(states)
             if not ready:
                 break
-            batch: list[str] = []
-            for fid in ready:
-                owned = [str(p) for p in (self.features[fid].get("owned_files") or [])]
-                if any(paths_overlap(a, b) for other in batch
-                       for a in owned
-                       for b in [str(p) for p in (self.features[other].get("owned_files") or [])]):
-                    continue
-                batch.append(fid)
+            batch = self._batch(ready)
             batches.append(batch)
             for fid in batch:
                 self._run_feature(fid, states)
-                if states[fid]["status"] == "incomplete":
+                if states[fid]["status"] == "proven":
+                    self._proven_paths.update(self.features[fid].get("owned_files") or [])
+                else:
                     self._mark_dependents_incomplete(fid, deps, states)
                     if self.rollback_errors:
                         states[fid]["rollback_errors"] = self.rollback_errors
                         break
+        return states, batches
+
+    def _delivery(self, states: dict[str, dict[str, Any]]) -> tuple[list[str], list[str], dict[str, Any], str]:
         proven = sorted(fid for fid, st in states.items() if st["status"] == "proven")
         incomplete = sorted(fid for fid, st in states.items() if st["status"] != "proven")
         if self.rollback_errors or not proven:
@@ -630,6 +631,10 @@ class QueueRunner:
         delivery = "refused"
         if finalization["status"] == "pass":
             delivery = "partial" if incomplete else "ready"
+        return proven, incomplete, finalization, delivery
+
+    def _report(self, states: dict[str, dict[str, Any]], batches: list[list[str]]) -> dict[str, Any]:
+        proven, incomplete, finalization, delivery = self._delivery(states)
         calls_per_feature = {fid: int(st["calls"]) for fid, st in sorted(states.items())}
         report: dict[str, Any] = {
             "schema": QUEUE_SCHEMA,
@@ -659,6 +664,21 @@ class QueueRunner:
             },
             "tiers": sorted(self.tiers),
         }
+        return report
+
+    def run(self) -> dict[str, Any]:
+        loaded = self._load_contract()
+        if loaded["status"] != "pass":
+            return {"schema": QUEUE_SCHEMA, "status": "fail", "code": loaded["code"],
+                    "delivery": "refused", "proven": [], "incomplete": sorted(self.features),
+                    "error": loaded.get("error", ""), "features": {}, "batches": []}
+        self._proven_paths: set[str] = set()
+        self._calls = 0
+        self._prompt_bytes.clear()
+        self._prefix_shas.clear()
+        self.tiers = resolve_manifest_tiers(self.manifest_path)
+        states, batches = self._execute_batches()
+        report = self._report(states, batches)
         if self.persist:
             state_path = self.repo / QUEUE_STATE_REL
             state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -681,12 +701,37 @@ def queue_status(repo: str | Path) -> dict[str, Any]:
         return {"schema": QUEUE_SCHEMA, "status": "fail", "error": str(exc)}
     if not isinstance(data, dict):
         return {"schema": QUEUE_SCHEMA, "status": "fail", "error": "queue state is not an object"}
-    if data.get("status") == "pass" and (data.get("incomplete") or data.get("rollback_errors")):
+    if data.get("status") == "pass" and any((data.get("incomplete"), data.get("rollback_errors"))):
         partial = data.get("proven") and not data.get("rollback_errors") and (
             data.get("finalization") or {}
         ).get("status") == "pass"
         data.update(status="fail", delivery="partial" if partial else "refused")
     return data
+
+
+def _queue_metrics(payload: Mapping[str, Any], lines: list[str]) -> None:
+    metrics = payload.get("cost_metrics") or {}
+    if metrics:
+        lines.append(
+            f"cost: human_interventions={metrics.get('human_interventions', 0)} "
+            f"coordinator_tokens={metrics.get('coordinator_tokens', 0)} "
+            f"max_calls_per_feature={metrics.get('max_calls_per_feature', 0)}"
+        )
+    prompt_metrics = payload.get("prompt_metrics") or {}
+    if prompt_metrics:
+        lines.append(
+            f"prompt: max_prompt_bytes={prompt_metrics.get('max_prompt_bytes', 0)} "
+            f"cap={prompt_metrics.get('prompt_byte_cap', 0)}"
+        )
+
+
+def _delivery_text(payload: Mapping[str, Any], lines: list[str]) -> None:
+    finalization = payload.get("finalization") or {}
+    if finalization:
+        if detail := (finalization.get("merge") or {}).get("detail"):
+            lines.append(f"merge: {detail}")
+        lines.append(f"delivery: {payload.get('delivery', '')} "
+                     f"render_check={((finalization.get('render_check') or {}).get('status'))}")
 
 
 def render_queue_text(payload: Mapping[str, Any]) -> str:
@@ -702,23 +747,6 @@ def render_queue_text(payload: Mapping[str, Any]) -> str:
         lines.append(f"rollback failed for {path}: {error}")
     if payload.get("batches"):
         lines.append("batches: " + " | ".join(",".join(batch) for batch in payload["batches"]))
-    metrics = payload.get("cost_metrics") or {}
-    if metrics:
-        lines.append(
-            f"cost: human_interventions={metrics.get('human_interventions', 0)} "
-            f"coordinator_tokens={metrics.get('coordinator_tokens', 0)} "
-            f"max_calls_per_feature={metrics.get('max_calls_per_feature', 0)}"
-        )
-    prompt_metrics = payload.get("prompt_metrics") or {}
-    if prompt_metrics:
-        lines.append(
-            f"prompt: max_prompt_bytes={prompt_metrics.get('max_prompt_bytes', 0)} "
-            f"cap={prompt_metrics.get('prompt_byte_cap', 0)}"
-        )
-    finalization = payload.get("finalization") or {}
-    if finalization:
-        if detail := (finalization.get("merge") or {}).get("detail"):
-            lines.append(f"merge: {detail}")
-        lines.append(f"delivery: {payload.get('delivery', '')} "
-                     f"render_check={((finalization.get('render_check') or {}).get('status'))}")
+    _queue_metrics(payload, lines)
+    _delivery_text(payload, lines)
     return "\n".join(lines) + "\n"
