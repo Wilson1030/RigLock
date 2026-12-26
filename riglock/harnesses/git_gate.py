@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import configparser  # // CHANGED
 import fnmatch
 import hashlib
 import hmac
@@ -735,39 +736,40 @@ def _is_test_runner_config_file(path: str) -> bool:
     return name in _CONFIG_BYPASS_FILES
 
 
-def _pyproject_line_in_pytest_section(source: str, line_no: int) -> bool:
-    section = ""
-    for idx, line in enumerate(source.splitlines(), 1):
-        if idx > line_no:
-            break
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip().lower()
-    return section.startswith("tool.pytest") or section == "pytest"
+def _pytest_options(source: str, name: str) -> list[str]:
+    # // CHANGED: Parse only the effective pytest section without interpolation.
+    section = "tool:pytest" if name == "setup.cfg" else "pytest"
+    if name == "pyproject.toml":
+        section = "tool.pytest.ini_options"
+        try:
+            import tomllib
+
+            opts = tomllib.loads(source)["tool"]["pytest"]["ini_options"].get("addopts", "")
+        except (KeyError, TypeError, AttributeError):
+            return []
+        except (ImportError, ValueError):
+            pass  # Python 3.10 or malformed TOML: fall back to section parsing.
+        else:
+            if isinstance(opts, list):
+                return [token for item in opts if isinstance(item, str) for token in _split_options(item)]
+            return _split_options(opts) if isinstance(opts, str) else []
+    parser = configparser.RawConfigParser(strict=False, default_section="", inline_comment_prefixes=("#", ";"))
+    try:
+        parser.read_string(source)
+    except configparser.Error:
+        return []
+    value = parser.get(section, "addopts", fallback="")
+    return _split_options(value.strip("[]") if name == "pyproject.toml" else value)
 
 
-def _addopts_bypass(source: str, line_no: int, toml: bool) -> str:
-    # // CHANGED: Inspect only the addopts assignment containing the added line.
-    lines = source.splitlines()
-    if not 1 <= line_no <= len(lines):
-        return ""
-    for idx in range(line_no - 1, -1, -1):
-        line = lines[idx]
-        if line.lstrip().startswith(("#", ";")) or not line.strip():
-            continue
-        match = re.match(r"""^\s*["']?addopts["']?\s*[:=](.*)""", line, re.I)
-        if match:
-            break
-        if not line.lstrip().startswith("no:") and re.match(r"""^\s*(?:\[\w|["']?\w[\w.-]*["']?\s*[:=])""", line):
-            return ""
-        if not toml and not line[0].isspace():
-            return ""
-    else:
-        return ""
-    values = [match[1], *lines[idx + 1:line_no]]
-    tokens: list[str] = re.findall(r"""[^\s"'\[\],]+""", " ".join(
-        value for value in values if not value.lstrip().startswith(("#", ";"))
-    ))
+def _split_options(value: str) -> list[str]:
+    try:
+        return shlex.split(value, posix=True)
+    except ValueError:
+        return value.replace('"', "").replace("'", "").split()
+
+
+def _addopts_bypass(tokens: list[str]) -> str:
     for pos, token in enumerate(tokens):
         if token.split("=", 1)[0] in {"--ignore", "--ignore-glob", "--deselect"}:
             return token.split("=", 1)[0]
@@ -966,6 +968,7 @@ def check_anti_gaming(
     violations: list[dict] = []
     counts: dict[str, dict[str, int]] = {}
     py_added_lines: dict[str, set[int]] = {}
+    checked_configs: set[str] = set()  # // CHANGED
     loader = source_loader or (
         lambda rel: (worktree / rel).read_text(encoding="utf-8", errors="replace")
         if (worktree / rel).is_file()
@@ -985,11 +988,18 @@ def check_anti_gaming(
             label = ""
             if lower_name in {"conftest.py", "noxfile.py"}:
                 label = next((name for name, rx in _CONFIG_BYPASS_PATTERNS if rx.search(content)), "")
-            else:
+                if not label:
+                    args = re.findall(r"""["']([^"']+)["']""", content)
+                    label = _addopts_bypass([token for arg in args for token in arg.split()])
+            elif file_path not in checked_configs:
                 source = loader(file_path)
-                toml = lower_name == "pyproject.toml"
-                if not toml or _pyproject_line_in_pytest_section(source, line_no):
-                    label = _addopts_bypass(source, line_no, toml)
+                options = _pytest_options(source, lower_name)
+                if options:
+                    lines = source.splitlines()
+                    without_line = "\n".join(lines[:line_no - 1] + lines[line_no:])
+                    if options != _pytest_options(without_line, lower_name):
+                        checked_configs.add(file_path)
+                        label = _addopts_bypass(options)
             if label:
                 violations.append(make_violation(
                     "ANTI_GAMING_CONFIG_BYPASS",
