@@ -9,9 +9,9 @@ stripped, normalized, or re-serialized.
 from __future__ import annotations
 
 import hashlib
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -71,18 +71,24 @@ def _digest(raw: bytes) -> str:
 
 def _collisions(valid: list[tuple[VerifierArtifact, str]]) -> list[dict[str, str]]:
     violations: list[dict[str, str]] = []
-    for (a, digest), (b, _) in combinations(valid, 2):
-        if a.path == b.path or a.raw != b.raw:
-            continue
-        violations.append({
-            "code": COLLISION_CODE,
-            "file": f"{a.path} == {b.path}",
-            "detail": (
-                f"Identical non-empty serialized verdict artifacts detected "
-                f"(labels {a.label!r}/{b.label!r}, dispatch_ids {a.dispatch_id!r}/{b.dispatch_id!r}, "
-                f"raw_sha256_prefix={digest}); independent verification cannot be assumed."
-            ),
-        })
+    groups: dict[bytes, deque[VerifierArtifact]] = {}
+    for artifact, _ in valid:
+        groups.setdefault(artifact.raw, deque()).append(artifact)
+    for a, digest in valid:
+        later = groups[a.raw]
+        later.popleft()
+        for b in later:
+            if a.path == b.path:
+                continue
+            violations.append({
+                "code": COLLISION_CODE,
+                "file": f"{a.path} == {b.path}",
+                "detail": (
+                    f"Identical non-empty serialized verdict artifacts detected "
+                    f"(labels {a.label!r}/{b.label!r}, dispatch_ids {a.dispatch_id!r}/{b.dispatch_id!r}, "
+                    f"raw_sha256_prefix={digest}); independent verification cannot be assumed."
+                ),
+            })
     return violations
 
 

@@ -71,10 +71,13 @@ _EXPORTS = {
     }.items()
     for name in names.split()
 }
+_MODULES = frozenset(_EXPORTS.values()) | {"verdict_collection"}
 __all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
+    if name in _MODULES:
+        return import_module(f".{name}", __name__)
     module = _EXPORTS.get(name)
     if not module:
         raise AttributeError(name)
@@ -84,4 +87,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()).union(__all__))
+    return sorted(set(globals()).union(__all__, _MODULES))
