@@ -968,26 +968,34 @@ def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
                 flags[number] = label
         return flags
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = ast.unparse(node.func)
-            if not runner_config and not (
-                func.startswith(("pytest.", "subprocess.", "session."))
-                or func.split(".")[-1] in {"parse", "parse_args", "pytest"}
-            ):
-                continue
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            if not runner_config and "config.option." not in ast.unparse(node):
-                continue
-        else:
+        if not isinstance(node, ast.Call):
             continue
-        strings = sorted(
-            (item for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)),
-            key=lambda item: (item.lineno, item.col_offset),
-        )
-        for index, item in enumerate(strings):
-            tokens = item.value.split()
-            if tokens and re.fullmatch(r"-[A-Za-z]*p", tokens[-1]) and index + 1 < len(strings):
-                tokens.append(strings[index + 1].value)
+        func = ast.unparse(node.func)
+        direct = func == "pytest.main" or func.endswith((".parse", ".parse_args"))
+        if not direct and func not in {"session.run", "os.system"} and not func.startswith("subprocess."):
+            continue
+        # // CHANGED: Only argv contributes flags. Ignore metadata, env and other keywords.
+        args = node.args or [kw.value for kw in node.keywords if kw.arg in {"args", "cmd", "command"}]
+        if not args:
+            continue
+        first = args[0]
+        elements = args if func == "session.run" else [first]
+        if isinstance(first, (ast.List, ast.Tuple)):
+            elements = first.elts
+        started = direct
+        pending_plugin = False
+        for item in elements:
+            if not isinstance(item, ast.Constant) or not isinstance(item.value, str):
+                continue
+            tokens = [item.value] if isinstance(first, (ast.List, ast.Tuple)) or func == "session.run" else _split_options(item.value)
+            if not started:
+                if "pytest" not in tokens:
+                    continue
+                tokens = tokens[tokens.index("pytest") + 1:]
+                started = True
+            if pending_plugin:
+                tokens.insert(0, "-p")
+            pending_plugin = bool(tokens and re.fullmatch(r"-[A-Za-z]*p", tokens[-1]))
             if label := _addopts_bypass(tokens):
                 for number in range(item.lineno, (item.end_lineno or item.lineno) + 1):
                     flags[number] = label

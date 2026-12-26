@@ -1,0 +1,30 @@
+"""Strike-6 pytest argument positions. // CHANGED"""
+
+import pytest
+
+from riglock.harnesses import git_gate
+from tests.test_audit_strike1 import _git, _init_repo
+
+
+@pytest.mark.parametrize("source,blocked", [
+    ('subprocess.run([sys.executable, "-m", "pip", "--version"], check=True)', False),
+    ('subprocess.run([sys.executable, "-m", "pytest", "tests/"], check=True)', False),
+    ('subprocess.run([sys.executable, "-m", "pytest", "-k", "ok"], check=True)', True),
+    ('@pytest.mark.parametrize("flag", ["-k", "-m"])\ndef test_flag(flag): pass', False),
+    ('pytest.main(["-k", "ok"])', True),
+    ('os.system("python -m pytest -k ok")', True),
+    ('session.run("pytest", "tests/", env={"DATA": "-k"})', False),
+])
+def test_pytest_arguments(tmp_path, source, blocked):
+    _init_repo(tmp_path)
+    name = "tests/test_version.py"
+    (tmp_path / name).write_text(source + "\n", encoding="utf-8")
+    _git(tmp_path, "add", name)
+    staged = git_gate.check_anti_gaming(tmp_path, ("--cached",))
+    _git(tmp_path, "commit", "-m", "runner")
+    committed = git_gate.check_anti_gaming(tmp_path, ("HEAD~1..HEAD",))
+    for hits in (staged, committed):
+        if blocked:
+            assert any(v["rule_id"] == "ANTI_GAMING_CONFIG_BYPASS" and "-k" in str(v) for v in hits)
+        else:
+            assert hits == []
