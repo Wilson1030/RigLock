@@ -9,7 +9,6 @@ import os
 import sqlite3
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -22,7 +21,7 @@ from riglock.policy.authorization import issue_authorization_ticket, verify_auth
 from riglock.policy.env import scrubbed_env
 from riglock.storage.store import LeaseContentionError, StateStore
 from riglock.tasks import proof
-from riglock.tasks.state import TaskError, TaskManager, _repo_guard
+from riglock.tasks.state import TaskManager, _repo_guard
 
 
 def _git(cwd: Path, *args: str) -> str:

@@ -32,7 +32,7 @@ npx @wilson1030/riglock check  # 0-token static check, zero writes
 
 ### Use in GitHub Actions (5 lines)
 
-Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm. Use the floating minor tag `@v0.3` (tracks `0.3.x` patches only) or pin an exact release tag `@v0.3.1`:
+Run 0-token static guardrails (`mode: check`) or PR proof-envelope verification (`mode: ci-verify`) on Linux, macOS, or Windows runners without installing packages from PyPI or npm. Use the floating minor tag `@v0.3` (tracks `0.3.x` patches only) or pin an exact release tag `@v0.3.2`:
 
 ```yaml
 - uses: Wilson1030/RigLock@v0.3
@@ -98,20 +98,20 @@ Interactive setup offers two default-No choices after applying the configuration
 <details>
 <summary>Download and Verify an Archive Manually, or Clone from Source</summary>
 
-Download `riglock-v0.3.1.tar.gz` (macOS/Linux) or `riglock-v0.3.1.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.1).
+Download `riglock-v0.3.2.tar.gz` (macOS/Linux) or `riglock-v0.3.2.zip` (Windows) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.2).
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.3.1.tar.gz && cd riglock-v0.3.1
+tar -xzf riglock-v0.3.2.tar.gz && cd riglock-v0.3.2
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.3.1.zip
-Expand-Archive .\riglock-v0.3.1.zip -DestinationPath .
-cd riglock-v0.3.1
+Get-FileHash -Algorithm SHA256 .\riglock-v0.3.2.zip
+Expand-Archive .\riglock-v0.3.2.zip -DestinationPath .
+cd riglock-v0.3.2
 .\install.ps1
 ```
 

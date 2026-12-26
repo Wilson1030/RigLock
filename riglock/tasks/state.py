@@ -35,7 +35,6 @@ from riglock.policy.env import (
     scrubbed_env as scrubbed_env,
 )
 from riglock.policy.risk import (
-    HARD_POLICY_FILES,
     RISK_RANK,
     classify_risk,
     is_protected_decision,
@@ -886,7 +885,7 @@ class TaskManager:
         state["provider"] = str(state_provider).strip().lower()
 
         worktree, head, main_sha = self._prepare_worktree(state)
-        from riglock.tasks import invariants, proof, ratchet
+        from riglock.tasks import proof
 
         spec_hashes = state.get("spec_test_hashes") or {}
         if spec_hashes:
