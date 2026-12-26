@@ -147,122 +147,7 @@ def _publish_snapshot(target: Path, snapshot: Mapping[str, Any]) -> bool:
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def build_confirmation_snapshot(
-    repo: str | Path,
-    *,
-    out_path: str | Path | None = None,
-    timeout: float = 60.0,
-) -> dict[str, Any]:
-    """Validate every closure condition and write the immutable confirmation snapshot."""
-    root = Path(repo).expanduser().resolve()
-    violations: list[dict[str, Any]] = []
-
-    contract_res = spec_compiler.validate_closed_loop_contract(root)
-    violations.extend(contract_res["violations"])
-    contract = contract_res.get("contract")
-
-    red_res: dict[str, Any] = {"status": "fail", "results": {}, "violations": []}
-    if isinstance(contract, Mapping):
-        red_res = spec_compiler.run_stub_red_check(root, contract, timeout=timeout)
-        violations.extend(red_res["violations"])
-
-    render_check = renderer.check_docs(root)
-    if render_check["status"] != "pass":
-        drift_detail = "; ".join(
-            f"{item.get('file')} [{item.get('reason')}] {item.get('detail', '')}".strip()
-            for item in (render_check.get("drift") or [])
-        ) or "rendered docs do not match the contract"
-        violations.append(_violation(
-            "RENDERED_DOCS_DRIFT",
-            f"Rendered 6-doc check failed: {drift_detail}",
-            file=renderer.DEFAULT_OUT_DIR_REL,
-        ))
-
-    if violations or not isinstance(contract, Mapping):
-        if not violations:
-            violations.append(_violation("CONTRACT_INVALID", "Closed-loop contract could not be built."))
-        return {
-            "status": "fail",
-            "code": "CLOSURE_INCOMPLETE",
-            "error": f"{len(violations)} closure condition(s) failed; confirmation refused.",
-            "violations": violations,
-            "checks": {
-                "contract": contract_res["status"],
-                "assertion_density": {
-                    fid: report["status"] for fid, report in sorted((contract_res.get("density") or {}).items())
-                },
-                "red_baseline": red_res["status"],
-                "rendered_docs": render_check["status"],
-            },
-        }
-
-    # All closure conditions passed: build the immutable snapshot record.
-    feature_map_bytes = (root / FEATURE_MAP_REL).read_bytes()
-    docs = renderer.render_docs(root)
-    rendered_docs = {
-        name: {"sha256": spec_compiler.sha256_hex(docs[name]), "bytes": len(docs[name])}
-        for name in renderer.RENDERED_DOC_NAMES
-    }
-    features = contract.get("features") or {}
-    acceptance: dict[str, Any] = {}
-    for fid in sorted(features):
-        feat = features[fid]
-        files: dict[str, str] = {}
-        for rel in feat.get("acceptance_tests") or []:
-            fpath = root / rel
-            if fpath.is_file() and not fpath.is_symlink():
-                files[rel] = spec_compiler.sha256_hex(fpath.read_bytes())
-        acceptance[fid] = {
-            "fast_test_cmd": list(feat.get("fast_test_cmd") or []),
-            "files": files,
-        }
-
-    red_baseline = {
-        fid: {
-            "argv": list(result.get("argv") or []),
-            "exit_code": int(result.get("exit_code", 0) or 0),
-            "red": bool(result.get("red")),
-        }
-        for fid, result in sorted((red_res.get("results") or {}).items())
-    }
-
-    envelopes = renderer._load_proof_envelopes(root)
-    snapshot: dict[str, Any] = {
-        "schema": SNAPSHOT_SCHEMA,
-        "contract": {
-            "goal": contract.get("goal") or "",
-            "non_goals": list(contract.get("non_goals") or []),
-            "io_contract": contract.get("io_contract"),
-            "unmeasured": list(contract.get("unmeasured") or []),
-        },
-        "feature_map": {
-            "path": FEATURE_MAP_REL,
-            "sha256": spec_compiler.sha256_hex(feature_map_bytes),
-        },
-        "skeleton_defaults": dict(contract.get("skeleton_defaults") or {}),
-        "skeleton_defaults_hash": contract.get("skeleton_defaults_hash") or "",
-        "public_interfaces": {
-            fid: list(feat.get("public_interfaces") or [])
-            for fid, feat in sorted(features.items())
-        },
-        "features": {
-            fid: {
-                "summary": feat.get("summary") or "",
-                "risk_tier": feat.get("risk_tier") or "fast",
-                "behavioral": bool(feat.get("behavioral")),
-                "owned_files": list(feat.get("owned_files") or []),
-                "prerequisites": list(feat.get("prerequisites") or []),
-            }
-            for fid, feat in sorted(features.items())
-        },
-        "acceptance": acceptance,
-        "red_baseline": red_baseline,
-        "rendered_docs": rendered_docs,
-        "confirmation_view": _confirmation_view(contract, red_baseline, rendered_docs, envelopes),
-    }
-    snapshot["snapshot_sha256"] = snapshot_sha256(snapshot)
-
-    target = _resolve_out(root, out_path)
+def _confirm(target: Path, snapshot: dict[str, Any], checks: dict[str, Any]) -> dict[str, Any]:
     if target.is_symlink():
         return {
             "status": "fail", "code": "SNAPSHOT_PATH_UNSAFE",
@@ -304,12 +189,147 @@ def build_confirmation_snapshot(
         "snapshot_path": str(target),
         "snapshot_sha256": snapshot["snapshot_sha256"],
         "snapshot": snapshot,
-        "checks": {
-            "contract": contract_res["status"],
-            "red_baseline": red_res["status"],
-            "rendered_docs": render_check["status"],
-        },
+        "checks": checks,
     }
+
+
+def _acceptance_hashes(root: Path, features: Mapping[str, Any]) -> dict[str, Any]:
+    acceptance: dict[str, Any] = {}
+    for fid in sorted(features):
+        feat = features[fid]
+        files: dict[str, str] = {}
+        for rel in feat.get("acceptance_tests") or []:
+            fpath = root / rel
+            if fpath.is_file() and not fpath.is_symlink():
+                files[rel] = spec_compiler.sha256_hex(fpath.read_bytes())
+        acceptance[fid] = {
+            "fast_test_cmd": list(feat.get("fast_test_cmd") or []),
+            "files": files,
+        }
+    return acceptance
+
+
+def _red_results(red_res: dict[str, Any]) -> dict[str, Any]:
+    red_baseline = {
+        fid: {
+            "argv": list(result.get("argv") or []),
+            "exit_code": int(result.get("exit_code", 0) or 0),
+            "red": bool(result.get("red")),
+        }
+        for fid, result in sorted((red_res.get("results") or {}).items())
+    }
+    return red_baseline
+
+
+def _snapshot_features(features: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        fid: {
+            "summary": feat.get("summary") or "",
+            "risk_tier": feat.get("risk_tier") or "fast",
+            "behavioral": bool(feat.get("behavioral")),
+            "owned_files": list(feat.get("owned_files") or []),
+            "prerequisites": list(feat.get("prerequisites") or []),
+        }
+        for fid, feat in sorted(features.items())
+    }
+
+
+def _snapshot_record(root: Path, contract: Mapping[str, Any], red_res: dict[str, Any]) -> dict[str, Any]:
+    # All closure conditions passed: build the immutable snapshot record.
+    feature_map_bytes = (root / FEATURE_MAP_REL).read_bytes()
+    docs = renderer.render_docs(root)
+    rendered_docs = {
+        name: {"sha256": spec_compiler.sha256_hex(docs[name]), "bytes": len(docs[name])}
+        for name in renderer.RENDERED_DOC_NAMES
+    }
+    features = contract.get("features") or {}
+    acceptance = _acceptance_hashes(root, features)
+    red_baseline = _red_results(red_res)
+    envelopes = renderer._load_proof_envelopes(root)
+    snapshot: dict[str, Any] = {
+        "schema": SNAPSHOT_SCHEMA,
+        "contract": {
+            "goal": contract.get("goal") or "",
+            "non_goals": list(contract.get("non_goals") or []),
+            "io_contract": contract.get("io_contract"),
+            "unmeasured": list(contract.get("unmeasured") or []),
+        },
+        "feature_map": {
+            "path": FEATURE_MAP_REL,
+            "sha256": spec_compiler.sha256_hex(feature_map_bytes),
+        },
+        "skeleton_defaults": dict(contract.get("skeleton_defaults") or {}),
+        "skeleton_defaults_hash": contract.get("skeleton_defaults_hash") or "",
+        "public_interfaces": {
+            fid: list(feat.get("public_interfaces") or [])
+            for fid, feat in sorted(features.items())
+        },
+        "features": _snapshot_features(features),
+        "acceptance": acceptance,
+        "red_baseline": red_baseline,
+        "rendered_docs": rendered_docs,
+        "confirmation_view": _confirmation_view(contract, red_baseline, rendered_docs, envelopes),
+    }
+    snapshot["snapshot_sha256"] = snapshot_sha256(snapshot)
+    return snapshot
+
+
+def _check_drift(render_check: dict[str, Any], violations: list[dict[str, Any]]) -> None:
+    if render_check["status"] != "pass":
+        drift_detail = "; ".join(
+            f"{item.get('file')} [{item.get('reason')}] {item.get('detail', '')}".strip()
+            for item in (render_check.get("drift") or [])
+        ) or "rendered docs do not match the contract"
+        violations.append(_violation(
+            "RENDERED_DOCS_DRIFT",
+            f"Rendered 6-doc check failed: {drift_detail}",
+            file=renderer.DEFAULT_OUT_DIR_REL,
+        ))
+
+
+def build_confirmation_snapshot(
+    repo: str | Path,
+    *,
+    out_path: str | Path | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Validate every closure condition and write the immutable confirmation snapshot."""
+    root = Path(repo).expanduser().resolve()
+    violations: list[dict[str, Any]] = []
+
+    contract_res = spec_compiler.validate_closed_loop_contract(root)
+    violations.extend(contract_res["violations"])
+    contract = contract_res.get("contract")
+
+    red_res: dict[str, Any] = {"status": "fail", "results": {}, "violations": []}
+    if isinstance(contract, Mapping):
+        red_res = spec_compiler.run_stub_red_check(root, contract, timeout=timeout)
+        violations.extend(red_res["violations"])
+
+    render_check = renderer.check_docs(root)
+    _check_drift(render_check, violations)
+    if violations or not isinstance(contract, Mapping):
+        if not violations:
+            violations.append(_violation("CONTRACT_INVALID", "Closed-loop contract could not be built."))
+        return {
+            "status": "fail",
+            "code": "CLOSURE_INCOMPLETE",
+            "error": f"{len(violations)} closure condition(s) failed; confirmation refused.",
+            "violations": violations,
+            "checks": {
+                "contract": contract_res["status"],
+                "assertion_density": {
+                    fid: report["status"] for fid, report in sorted((contract_res.get("density") or {}).items())
+                },
+                "red_baseline": red_res["status"],
+                "rendered_docs": render_check["status"],
+            },
+        }
+
+    snapshot = _snapshot_record(root, contract, red_res)
+    return _confirm(_resolve_out(root, out_path), snapshot, {
+        "contract": contract_res["status"], "red_baseline": red_res["status"], "rendered_docs": render_check["status"],
+    })
 
 
 def render_confirmation_text(payload: Mapping[str, Any]) -> str:

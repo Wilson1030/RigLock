@@ -120,60 +120,7 @@ def _iter_skeleton_files(root: Path) -> list[tuple[str, Path]]:
     return files
 
 
-def init_skeleton(
-    target: str | Path,
-    *,
-    skeleton: str = SKELETON_ID,
-    force: bool = False,
-) -> dict[str, Any]:
-    """Copy the stdlib-only Python library skeleton into ``target``."""
-    try:
-        source_root = _skeleton_root(skeleton)
-    except ValueError as exc:
-        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "SKELETON_UNKNOWN", "error": str(exc)}
-    dest_root = Path(target).expanduser().resolve()
-    if dest_root.exists() and not dest_root.is_dir():
-        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_DIRECTORY",
-                "error": f"Target exists and is not a directory: {dest_root}"}
-    files = _iter_skeleton_files(source_root)
-    missing = SKELETON_FILES.difference(src.relative_to(source_root).as_posix() for _, src in files)
-    if missing:
-        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "SKELETON_INCOMPLETE",
-                "error": "Missing skeleton files: " + ", ".join(sorted(missing))}
-    unsafe = _unsafe_link_paths(dest_root, [rel for rel, _ in files])
-    if unsafe:
-        return {
-            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
-            "error": (
-                "Refusing to write through symlink/junction path(s): "
-                + ", ".join(unsafe[:5])
-            ),
-            "target": str(dest_root), "unsafe": unsafe, "files": [],
-        }
-    conflicts: list[str] = []
-    for rel, src in files:
-        dest = dest_root / rel
-        if _is_link(dest):
-            unsafe.append(rel)
-            continue
-        if dest.is_file():
-            try:
-                if dest.read_bytes() != src.read_bytes():
-                    conflicts.append(rel)
-            except OSError:
-                conflicts.append(rel)
-    if unsafe:
-        return {
-            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
-            "error": "Refusing to write through symlink/junction path(s): " + ", ".join(unsafe[:5]),
-            "target": str(dest_root), "unsafe": sorted(set(unsafe)), "files": [],
-        }
-    if conflicts and not force:
-        return {
-            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_EMPTY",
-            "error": f"{len(conflicts)} skeleton file(s) already exist in {dest_root} with different content.",
-            "target": str(dest_root), "conflicts": conflicts, "files": [],
-        }
+def _write_skeleton(dest_root: Path, skeleton: str, files: list[tuple[str, Path]], conflicts: list[str]) -> dict[str, Any]:
     written: list[str] = []
     try:
         dest_root.mkdir(parents=True, exist_ok=True)
@@ -204,6 +151,61 @@ def init_skeleton(
         "files": sorted(written),
         "conflicts_overwritten": sorted(conflicts),
     }
+
+
+def _conflicts(dest_root: Path, files: list[tuple[str, Path]], unsafe: list[str]) -> list[str]:
+    if unsafe:
+        return []
+    conflicts: list[str] = []
+    for rel, src in files:
+        dest = dest_root / rel
+        if _is_link(dest):
+            unsafe.append(rel)
+            continue
+        if dest.is_file():
+            try:
+                if dest.read_bytes() != src.read_bytes():
+                    conflicts.append(rel)
+            except OSError:
+                conflicts.append(rel)
+    return conflicts
+
+
+def init_skeleton(
+    target: str | Path,
+    *,
+    skeleton: str = SKELETON_ID,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Copy the stdlib-only Python library skeleton into ``target``."""
+    try:
+        source_root = _skeleton_root(skeleton)
+    except ValueError as exc:
+        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "SKELETON_UNKNOWN", "error": str(exc)}
+    dest_root = Path(target).expanduser().resolve()
+    if dest_root.exists() and not dest_root.is_dir():
+        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_DIRECTORY",
+                "error": f"Target exists and is not a directory: {dest_root}"}
+    files = _iter_skeleton_files(source_root)
+    missing = SKELETON_FILES.difference(src.relative_to(source_root).as_posix() for _, src in files)
+    if missing:
+        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "SKELETON_INCOMPLETE",
+                "error": "Missing skeleton files: " + ", ".join(sorted(missing))}
+    unsafe = _unsafe_link_paths(dest_root, [rel for rel, _ in files])
+    conflicts = _conflicts(dest_root, files, unsafe)
+    if unsafe:
+        return {
+            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_SYMLINK_UNSAFE",
+            "error": "Refusing to write through symlink/junction path(s): " + ", ".join(unsafe[:5]),
+            "target": str(dest_root), "unsafe": sorted(set(unsafe)), "files": [],
+        }
+    if conflicts and not force:
+        return {
+            "status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_EMPTY",
+            "error": f"{len(conflicts)} skeleton file(s) already exist in {dest_root} with different content.",
+            "target": str(dest_root), "conflicts": conflicts, "files": [],
+        }
+    return _write_skeleton(dest_root, skeleton, files, conflicts)
 
 
 def render_skeleton_text(payload: Mapping[str, Any]) -> str:

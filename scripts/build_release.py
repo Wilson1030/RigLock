@@ -120,6 +120,16 @@ def build_release(output_dir: Path | None = None, repo_root: Path = REPO_ROOT) -
     return {"zip": zip_path, "tar_gz": tgz_path, "sha256sums": sums_path}
 
 
+def _check_executables(members: list[tarfile.TarInfo]) -> None:
+    for exec_rel in sorted(EXECUTABLE_REL_PATHS):
+        matched = [m for m in members if m.name.endswith(f"/{exec_rel}")]
+        if not matched:
+            raise AssertionError(f"Tarball missing executable entry {exec_rel}")
+        for m in matched:
+            if (m.mode & 0o777) != 0o755:
+                raise AssertionError(f"Tarball member {m.name} has mode {oct(m.mode & 0o777)}, expected 0o755")
+
+
 def verify_release(artifacts: dict[str, Path]) -> None:
     """Verify allowlisted files, POSIX executable bits, and absence of secrets/junk in both archives."""
     required_suffixes = (
@@ -143,40 +153,23 @@ def verify_release(artifacts: dict[str, Path]) -> None:
         "telemetry.jsonl",
     )
 
-    def _has_top_level_assets(entry_names: list[str]) -> bool:
-        return any(n.split("/", 2)[1:2] == ["assets"] for n in entry_names)
+    def check_members(names: list[str], label: str) -> None:
+        missing = {ARCHIVE_STEM + req for req in required_suffixes}.difference(names)
+        if missing:
+            raise AssertionError(f"{label} missing required entries: {sorted(missing)}")
+        if any(n.split("/", 2)[1:2] == ["assets"] for n in names):
+            raise AssertionError(f"{label} contains forbidden top-level /assets/ path")
+        for bad in forbidden_parts:
+            if any(bad in n for n in names):
+                raise AssertionError(f"{label} contains forbidden path {bad}")
 
     with zipfile.ZipFile(artifacts["zip"], "r") as zf:
-        names = zf.namelist()
-    for req in required_suffixes:
-        if not any(n.endswith(req) for n in names):
-            raise AssertionError(f"Zip missing required entry ending with {req}")
-    if _has_top_level_assets(names):
-        raise AssertionError("Zip contains forbidden top-level /assets/ path")
-    for bad in forbidden_parts:
-        if any(bad in n for n in names):
-            raise AssertionError(f"Zip contains forbidden path {bad}")
-
+        check_members(zf.namelist(), "Zip")
     with tarfile.open(artifacts["tar_gz"], "r:gz") as tf:
         members = tf.getmembers()
-        tnames = [m.name for m in members]
-    for req in required_suffixes:
-        if not any(n.endswith(req) for n in tnames):
-            raise AssertionError(f"Tarball missing required entry ending with {req}")
-    if _has_top_level_assets(tnames):
-        raise AssertionError("Tarball contains forbidden top-level /assets/ path")
-    for bad in forbidden_parts:
-        if any(bad in n for n in tnames):
-            raise AssertionError(f"Tarball contains forbidden path {bad}")
+        check_members([m.name for m in members], "Tarball")
 
-    for exec_rel in sorted(EXECUTABLE_REL_PATHS):
-        matched = [m for m in members if m.name.endswith(f"/{exec_rel}")]
-        if not matched:
-            raise AssertionError(f"Tarball missing executable entry {exec_rel}")
-        for m in matched:
-            if (m.mode & 0o777) != 0o755:
-                raise AssertionError(f"Tarball member {m.name} has mode {oct(m.mode & 0o777)}, expected 0o755")
-
+    _check_executables(members)
     sums_text = artifacts["sha256sums"].read_text(encoding="utf-8")
     if artifacts["zip"].name not in sums_text or artifacts["tar_gz"].name not in sums_text:
         raise AssertionError("SHA256SUMS.txt missing archive entries")
