@@ -98,7 +98,7 @@ def verify_verdict_collection(
     max_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
 ) -> dict[str, Any]:
     """Load a verifier artifact collection and run pairwise collision detection (fail-closed)."""
-    artifacts: list[tuple[VerifierArtifact, str]] = []
+    artifacts: list[dict[str, Any]] = []
     valid: list[tuple[VerifierArtifact, str]] = []
     violations: list[dict[str, str]] = []
     seen_paths: set[str] = set()
@@ -117,10 +117,11 @@ def verify_verdict_collection(
         if art.path in seen_paths:
             continue
         seen_paths.add(art.path)
-        row = (art, _digest(art.raw))
-        artifacts.append(row)
+        digest = _digest(art.raw)
+        artifacts.append({"label": art.label, "dispatch_id": art.dispatch_id, "path": art.path,
+                          "bytes": len(art.raw), "raw_sha256_prefix": digest})
         if meaningful_bytes(art.raw):
-            valid.append(row)
+            valid.append((art, digest))
         else:
             violations.append({
                 "code": EMPTY_CODE,
@@ -133,16 +134,7 @@ def verify_verdict_collection(
     violations.extend(_collisions(valid))
     return {
         "status": "fail" if violations else "pass",
-        "artifacts": [
-            {
-                "label": a.label,
-                "dispatch_id": a.dispatch_id,
-                "path": a.path,
-                "bytes": len(a.raw),
-                "raw_sha256_prefix": digest,
-            }
-            for a, digest in artifacts
-        ],
+        "artifacts": artifacts,
         "collisions": [v for v in violations if v["code"] == COLLISION_CODE],
         "violations": violations,
     }

@@ -132,7 +132,7 @@ _JS_PROSE_RE = re.compile(r"^[A-Za-z][a-z]+(?:[ ,]+[A-Za-z][a-z]+){2,}")
 _JS_REGEX_PREV_CHARS = set("(,=:[!&|?{};+-*%<>~^")
 _JS_REGEX_PREV_WORDS = frozenset({
     "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do",
-    "else", "yield", "await", "throw",
+    "else", "yield", "await", "throw", "default",
 })
 _JS_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with"})
 
@@ -426,7 +426,7 @@ class _JsLexer:
                 self._scan_template(jsx_expression=jsx_expression)
                 prev_char, prev_word, after_dot, pending_word = "`", "", False, ""
                 continue
-            if ch == "<" and self.jsx and (prev_word == "default" or _js_regex_allowed(prev_char, prev_word)):
+            if ch == "<" and self.jsx and _js_regex_allowed(prev_char, prev_word):
                 line, comment_count = self.line, len(self.comments)
                 if self._scan_jsx_element():
                     prev_char, prev_word, after_dot, pending_word = ")", "", False, ""

@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -261,8 +260,6 @@ class TestVerdictCollisionGuard(unittest.TestCase):
         self.assertEqual(res_same["collisions"][0]["code"], COLLISION_CODE)
 
     # T11
-    @unittest.skipUnless(shutil.which("node") and (Path(__file__).resolve().parents[1] / "dist/index.js").exists(),
-                         "requires built Node CLI")
     def test_node_batch_parity(self):
         root = Path(__file__).resolve().parents[1]
         a = self._write_bytes("a", b"same")

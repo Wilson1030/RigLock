@@ -2525,6 +2525,49 @@ def _staged_toolchain_violations(
     ]
 
 
+def _staged_source_loader(repo: Path) -> Callable[[str], str]:
+    staged_cache: dict[str, str] = {}
+
+    def _staged_loader(rel: str) -> str:
+        norm = normalize_posix_path(rel)
+        if norm in staged_cache:
+            return staged_cache[norm]
+        proc = git(repo, "show", f":{norm}", check=False)
+        if proc.returncode == 0:
+            content = proc.stdout
+        else:
+            disk_path = repo / norm
+            content = disk_path.read_text(encoding="utf-8", errors="replace") if disk_path.is_file() else ""
+        staged_cache[norm] = content
+        return content
+    return _staged_loader
+
+
+def _staged_syntax_errors(staged_files: list[str], _staged_loader: Callable[[str], str]) -> list[dict]:
+    violations: list[dict] = []
+    for f in staged_files:
+        if f.endswith(".py"):
+            try:
+                ast.parse(_staged_loader(f), filename=f)
+            except SyntaxError as exc:
+                violations.append(make_violation(
+                    "SYNTAX_ERROR", f, exc.lineno or 1,
+                    f"Python syntax error: {exc.msg}",
+                    f"Fix syntax error in '{f}' at line {exc.lineno or 1}.",
+                ))
+    return violations
+
+
+def _emit_staged_errors(violations: list[dict], fmt: str) -> int:
+    if fmt == "json":
+        print(json.dumps({"status": "fail", "violations": violations}, separators=(",", ":"),
+                         ensure_ascii=False), flush=True)
+    else:
+        for v in violations:
+            print(f"[{v['rule_id']}] {v['file']}:{v['line']} - {v['fix_hint']}", file=sys.stderr)
+    return 1
+
+
 def cmd_pre_commit_check(a: argparse.Namespace) -> int:
     """Fast staged-files pre-commit check (syntax, anti-watering, simplicity, comments, rules, tools)."""
     repo = Path(a.repo).resolve()
@@ -2540,32 +2583,8 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
     staged_files = sorted(set(staged_files))
     policy = _staged_policy(repo)
 
-    staged_cache: dict[str, str] = {}
-
-    def _staged_loader(rel: str) -> str:
-        norm = normalize_posix_path(rel)
-        if norm in staged_cache:
-            return staged_cache[norm]
-        proc = git(repo, "show", f":{norm}", check=False)
-        if proc.returncode == 0:
-            content = proc.stdout
-        else:
-            disk_path = repo / norm
-            content = disk_path.read_text(encoding="utf-8", errors="replace") if disk_path.is_file() else ""
-        staged_cache[norm] = content
-        return content
-
-    violations: list[dict] = []
-    for f in staged_files:
-        if f.endswith(".py"):
-            try:
-                ast.parse(_staged_loader(f), filename=f)
-            except SyntaxError as exc:
-                violations.append(make_violation(
-                    "SYNTAX_ERROR", f, exc.lineno or 1,
-                    f"Python syntax error: {exc.msg}",
-                    f"Fix syntax error in '{f}' at line {exc.lineno or 1}.",
-                ))
+    _staged_loader = _staged_source_loader(repo)
+    violations = _staged_syntax_errors(staged_files, _staged_loader)
     cached_diff = git(repo, "diff", "--unified=0", "--no-color", "--cached").stdout
     added_lines = collect_added_lines(repo, ("--cached",), diff_text=cached_diff)
     violations.extend(check_anti_gaming(repo, ("--cached",), diff_text=cached_diff))
@@ -2585,13 +2604,7 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
         require_tools=list(getattr(a, "require_tool", None) or []),
     ))
     if violations:
-        if fmt == "json":
-            print(json.dumps({"status": "fail", "violations": violations}, separators=(",", ":"),
-                             ensure_ascii=False), flush=True)
-        else:
-            for v in violations:
-                print(f"[{v['rule_id']}] {v['file']}:{v['line']} - {v['fix_hint']}", file=sys.stderr)
-        return 1
+        return _emit_staged_errors(violations, fmt)
     emit("ok", "", "", "pre-commit", f"{len(staged_files)} staged files", str(repo), fmt=fmt)
     return 0
 
