@@ -348,7 +348,9 @@ def run_step11_benchmark(*, keep: bool = False) -> dict[str, Any]:
         )
         payload: dict[str, Any] = {
             "schema": BENCHMARK_SCHEMA,
-            "status": "pass" if (hard_pass and report.get("status") == "pass" and all(criteria.values())) else "fail",
+            "status": "pass" if (hard_pass and report.get("delivery") == "partial"
+                                 and report.get("proven") == ["alpha", "beta", "gamma"]
+                                 and report.get("incomplete") == ["delta", "epsilon"] and all(criteria.values())) else "fail",
             "skeleton": skeleton.SKELETON_ID,
             "snapshot_sha256": prepared.get("snapshot_sha256", ""),
             "tiers": sorted(resolve_manifest_tiers(repo / "manifest.json")),

@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from riglock import cli
 from riglock.harnesses import git_gate
@@ -491,7 +492,47 @@ class TestQueueClosedLoop(unittest.TestCase):
             self.assertEqual(add_state["calls"], 0)
             self.assertEqual(add_state["reason"], "prerequisite_incomplete:sub")
             self.assertEqual([c["shot"] for c in executor.calls], [1])
-            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(report["delivery"], "refused")
+
+    def test_baseline_error_and_missing_tier_do_not_touch_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            target = repo / FEATURE_DEFS["add"]["rel"]
+            before = target.read_bytes()
+            read = Path.read_bytes
+
+            def denied(path):
+                if path == target:
+                    raise PermissionError("denied")
+                return read(path)
+
+            with patch.object(Path, "read_bytes", denied):
+                report = queue.QueueRunner(repo).run()
+            self.assertEqual(target.read_bytes(), before)
+            self.assertEqual(report["code"], "BASELINE_UNREADABLE")
+            self.assertFalse((repo / queue.QUEUE_STATE_REL).exists())
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                self.assertEqual(cli.main(["queue", "run", "--repo", str(repo), "--json"]), 1)
+            self.assertEqual(json.loads(buf.getvalue())["features"]["add"]["rolled_back"], [])
+
+    def test_partial_delivery_and_restore_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add", "sub"])
+            manifest = repo / "manifest.json"
+            executor = _impl_writer({("add", 1): "return a + b"})
+            with patch.object(queue, "load_executor", return_value=executor), contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = cli.main(["queue", "run", "--repo", str(repo), "--manifest", str(manifest),
+                               "--executor", "mock", "--json"])
+            report = json.loads(buf.getvalue())
+            self.assertEqual((rc, report["delivery"], report["proven"], report["incomplete"]),
+                             (1, "partial", ["add"], ["sub"]))
+            before = _git(repo, "rev-parse", "HEAD")
+            with patch.object(Path, "write_bytes", side_effect=PermissionError("denied")):
+                report = queue.QueueRunner(repo, manifest_path=manifest, executor=executor).run()
+            self.assertEqual(report["delivery"], "refused")
+            self.assertIn(FEATURE_DEFS["sub"]["rel"], queue.render_queue_text(report))
+            self.assertEqual(_git(repo, "rev-parse", "HEAD"), before)
 
     def test_queue_rolls_back_failed_feature_and_isolates_transitive_dependents(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -552,6 +593,47 @@ class TestQueueClosedLoop(unittest.TestCase):
             self.assertEqual(report["batches"], [["p1", "q"], ["p2"]])
             self.assertEqual(report["features"]["p1"]["status"], "incomplete")
             self.assertEqual(report["features"]["p2"]["status"], "incomplete")
+
+    def test_dirty_index_refused_before_executor_and_finalization(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            executor = _impl_writer({("add", 1): "return a + b"})
+            runner = queue.QueueRunner(repo, manifest_path=repo / "manifest.json", executor=executor)
+            self.assertEqual(runner._load_contract()["status"], "pass")
+            (repo / "other").write_bytes(b"staged")
+            _git(repo, "add", "other")
+            index = repo / ".git/index"
+            before = index.read_bytes(), _git(repo, "rev-parse", "HEAD")
+            self.assertEqual(runner._finalize(["add"])["status"], "fail")
+            self.assertEqual(runner.run()["status"], "fail")
+            self.assertEqual(executor.calls, [])
+            self.assertEqual((index.read_bytes(), _git(repo, "rev-parse", "HEAD")), before)
+
+    def test_cli_ready_and_noop(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            executor = _impl_writer({("add", 1): "return a + b"})
+            for expected in ("committed", "noop"):
+                with patch.object(queue, "load_executor", return_value=executor), contextlib.redirect_stdout(io.StringIO()) as buf:
+                    rc = cli.main(["queue", "run", "--repo", str(repo), "--manifest", str(repo / "manifest.json"),
+                                   "--executor", "mock", "--json"])
+                report = json.loads(buf.getvalue())
+                self.assertEqual((rc, report["delivery"], report["finalization"]["merge"]["status"]),
+                                 (0, "ready", expected))
+
+    def test_rollback_empty_and_absent(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add", "sub"])
+            empty, absent = (repo / FEATURE_DEFS[f]["rel"] for f in ("add", "sub"))
+            empty.write_bytes(b"")
+            absent.unlink()
+            runner = queue.QueueRunner(repo)
+            self.assertEqual(runner._load_contract()["status"], "pass")
+            for target in (empty, absent):
+                target.write_bytes(b"change")
+            self.assertEqual(len(runner._rollback(list(runner.baseline))), 2)
+            self.assertEqual(empty.read_bytes(), b"")
+            self.assertFalse(absent.exists())
 
     def test_queue_requires_confirmed_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -849,7 +931,7 @@ class TestItem11Benchmark(unittest.TestCase):
         self.assertGreater(metrics["unsliced_baseline_bytes"], metrics["riglock_max_prompt_bytes"])
         self.assertGreater(metrics["prompt_bytes_ratio_max"], 1.0)
         self.assertTrue(payload["finalization"]["render_check"]["status"] == "pass")
-        self.assertEqual(payload["delivery"], "ready")
+        self.assertEqual(payload["delivery"], "partial")
 
     def test_benchmark_cli_json(self) -> None:
         buf = io.StringIO()
