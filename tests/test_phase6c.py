@@ -498,12 +498,12 @@ class TestQueueClosedLoop(unittest.TestCase):
     def test_baseline_error_and_missing_tier_do_not_touch_files(self):
         with tempfile.TemporaryDirectory() as td:
             repo = _build_repo(Path(td), ["add"])
-            target = repo / FEATURE_DEFS["add"]["rel"]
+            target = (repo / FEATURE_DEFS["add"]["rel"]).resolve()
             before = target.read_bytes()
             read = Path.read_bytes
 
             def denied(path):
-                if path == target:
+                if path.resolve() == target:
                     raise PermissionError("denied")
                 return read(path)
 

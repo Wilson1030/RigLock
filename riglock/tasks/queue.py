@@ -112,8 +112,10 @@ def _safe_join(root: Path, rel: str) -> Path | None:
     if not norm or norm.startswith("/") or ".." in norm.split("/"):
         return None
     try:
-        resolved = (root / norm).resolve()
-        if resolved != root / norm or not resolved.is_relative_to(root.resolve()):
+        base = root.resolve()
+        expected = base / norm
+        resolved = expected.resolve()
+        if resolved != expected or not resolved.is_relative_to(base):
             return None
     except (OSError, RuntimeError, ValueError):
         return None

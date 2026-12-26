@@ -1328,10 +1328,11 @@ def _publish_snapshot(repo, target, barrier, results):
 
     publish = snapshot.os.link
     replace = snapshot.os.replace
+    resolved_target = Path(target).resolve()
 
     def synchronized(fn):
         def write(src, dst):
-            if Path(dst) == target:
+            if Path(dst).resolve() == resolved_target:
                 barrier.wait(timeout=30)
             return fn(src, dst)
         return write
