@@ -755,6 +755,7 @@ def _pytest_options(source: str, name: str) -> list[str]:
             return _split_options(opts) if isinstance(opts, str) else []
     parser = configparser.RawConfigParser(strict=False, default_section="", inline_comment_prefixes=("#", ";"))
     try:
+        setattr(parser, "optionxform", str)  # // CHANGED: pytest keys are case-sensitive.
         parser.read_string(source)
     except configparser.Error:
         return []
@@ -955,6 +956,58 @@ def _collect_python_skip_violations(
     return hits
 
 
+def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
+    # // CHANGED: Python folds adjacent string literals before exposing Constant values.
+    flags: dict[int, str] = {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        for number, line in enumerate(source.splitlines(), 1):
+            args = re.findall(r"""["']([^"']+)["']""", line)
+            if label := _addopts_bypass([token for arg in args for token in arg.split()]):
+                flags[number] = label
+        return flags
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = ast.unparse(node.func)
+            if not runner_config and not (
+                func.startswith(("pytest.", "subprocess.", "session."))
+                or func.split(".")[-1] in {"parse", "parse_args", "pytest"}
+            ):
+                continue
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if not runner_config and "config.option." not in ast.unparse(node):
+                continue
+        else:
+            continue
+        strings = sorted(
+            (item for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)),
+            key=lambda item: (item.lineno, item.col_offset),
+        )
+        for index, item in enumerate(strings):
+            tokens = item.value.split()
+            if tokens and re.fullmatch(r"-[A-Za-z]*p", tokens[-1]) and index + 1 < len(strings):
+                tokens.append(strings[index + 1].value)
+            if label := _addopts_bypass(tokens):
+                for number in range(item.lineno, (item.end_lineno or item.lineno) + 1):
+                    flags[number] = label
+    return flags
+
+
+def _previous_options(repo: Path, refs: tuple[str, ...], path: str | None) -> list[str]:
+    # // CHANGED: Read the preimage from Git, including the original path on renames.
+    if not path:
+        return []
+    revision = next((ref for ref in refs if not ref.startswith("-")), "")
+    if "..." in revision:
+        left, right = revision.split("...", 1)
+        base = git(repo, "merge-base", left or "HEAD", right or "HEAD").stdout.strip()
+    else:
+        base = revision.split("..", 1)[0] or ("HEAD" if refs else "")
+    old = git(repo, "show", f"{base}:{path}", check=False)
+    return _pytest_options(old.stdout, Path(path).name.lower()) if old.returncode == 0 else []
+
+
 def check_anti_gaming(
     worktree: Path,
     diff_ref: tuple[str, ...] = ("main..HEAD",),
@@ -969,6 +1022,7 @@ def check_anti_gaming(
     counts: dict[str, dict[str, int]] = {}
     py_added_lines: dict[str, set[int]] = {}
     checked_configs: set[str] = set()  # // CHANGED
+    runner_flags: dict[str, dict[int, str]] = {}
     loader = source_loader or (
         lambda rel: (worktree / rel).read_text(encoding="utf-8", errors="replace")
         if (worktree / rel).is_file()
@@ -981,25 +1035,24 @@ def check_anti_gaming(
             continue
 
         # Layer 1: Config Layer Guard (pytest / conftest / runner bypasses).
-        if op == "+" and _is_test_runner_config_file(file_path):
+        runner_config = _is_test_runner_config_file(file_path)
+        python_runner = file_path.endswith(".py") and (
+            is_anti_gaming_test_file(file_path) or Path(file_path).stem in {"runner", "run_tests", "runtests"}
+        )
+        if op == "+" and (runner_config or python_runner):
             lower_name = file_path.rsplit("/", 1)[-1].lower()
-            if content.lstrip().startswith(("#", ";")):
-                continue
             label = ""
-            if lower_name in {"conftest.py", "noxfile.py"}:
-                label = next((name for name, rx in _CONFIG_BYPASS_PATTERNS if rx.search(content)), "")
-                if not label:
-                    args = re.findall(r"""["']([^"']+)["']""", content)
-                    label = _addopts_bypass([token for arg in args for token in arg.split()])
+            if lower_name.endswith(".py"):
+                if runner_config and not content.lstrip().startswith("#"):
+                    label = next((name for name, rx in _CONFIG_BYPASS_PATTERNS if rx.search(content)), "")
+                if file_path not in runner_flags:
+                    runner_flags[file_path] = _runner_flags(loader(file_path), runner_config)
+                label = label or runner_flags[file_path].get(line_no, "")
             elif file_path not in checked_configs:
-                source = loader(file_path)
-                options = _pytest_options(source, lower_name)
-                if options:
-                    lines = source.splitlines()
-                    without_line = "\n".join(lines[:line_no - 1] + lines[line_no:])
-                    if options != _pytest_options(without_line, lower_name):
-                        checked_configs.add(file_path)
-                        label = _addopts_bypass(options)
+                checked_configs.add(file_path)
+                options = _pytest_options(loader(file_path), lower_name)
+                if options and options != _previous_options(worktree, diff_ref, old_file):
+                    label = _addopts_bypass(options)
             if label:
                 violations.append(make_violation(
                     "ANTI_GAMING_CONFIG_BYPASS",
@@ -2103,7 +2156,7 @@ def _run_static_gate_checks(
             decision["changed_files"], repo=worktree, already_consumed_nonces=consumed_nonces
         )),
         ("anti_gaming", check_anti_gaming(
-            worktree, diff_text=diff_text, already_consumed_nonces=consumed_nonces
+            worktree, (f"{main_sha}..{head}",), diff_text=diff_text, already_consumed_nonces=consumed_nonces
         ) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
     )
     simp_v, simp_w, simplicity_stats = check_ast_simplicity(
