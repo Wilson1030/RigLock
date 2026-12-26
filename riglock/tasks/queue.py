@@ -179,14 +179,16 @@ class QueueRunner:
         if error := self._index_error():
             return {"status": "fail", "code": "INDEX_NOT_CLEAN", "error": error}
         head = _git(self.repo, "rev-parse", "HEAD")
+        if (self.repo / ".git").exists() and head.returncode:
+            return {"status": "fail", "code": "HEAD_UNAVAILABLE", "error": head.stderr.strip()}
         self.base_sha = head.stdout.strip() if head.returncode == 0 else ""
         self.baseline.clear()
         self.rollback_errors.clear()
         for spec in self.features.values():
             for rel in spec.get("owned_files") or []:
-                path = _safe_join(self.repo, str(rel))
                 if str(rel) in self.baseline:
                     continue
+                path = _safe_join(self.repo, str(rel))
                 try:
                     if path is None:
                         raise OSError("unsafe owned path")
@@ -241,7 +243,8 @@ class QueueRunner:
                     path.unlink(missing_ok=True)
                 else:
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(base)
+                    if path.write_bytes(base) != len(base):
+                        raise OSError("short write restoring owned file")
                 restored.append(str(rel))
             except OSError as exc:
                 self.rollback_errors[rel] = str(exc)
@@ -575,6 +578,9 @@ class QueueRunner:
             return {"schema": QUEUE_SCHEMA, "status": "fail", "code": loaded["code"],
                     "delivery": "refused", "proven": [], "incomplete": sorted(self.features),
                     "error": loaded.get("error", ""), "features": {}, "batches": []}
+        self._calls = 0
+        self._prompt_bytes.clear()
+        self._prefix_shas.clear()
         self.tiers = resolve_manifest_tiers(self.manifest_path)
         deps = self._dependents()
         states: dict[str, dict[str, Any]] = {
@@ -673,8 +679,14 @@ def queue_status(repo: str | Path) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return {"schema": QUEUE_SCHEMA, "status": "fail", "error": str(exc)}
-    return data if isinstance(data, dict) else {"schema": QUEUE_SCHEMA, "status": "fail",
-                                                "error": "queue state is not an object"}
+    if not isinstance(data, dict):
+        return {"schema": QUEUE_SCHEMA, "status": "fail", "error": "queue state is not an object"}
+    if data.get("status") == "pass" and (data.get("incomplete") or data.get("rollback_errors")):
+        partial = data.get("proven") and not data.get("rollback_errors") and (
+            data.get("finalization") or {}
+        ).get("status") == "pass"
+        data.update(status="fail", delivery="partial" if partial else "refused")
+    return data
 
 
 def render_queue_text(payload: Mapping[str, Any]) -> str:

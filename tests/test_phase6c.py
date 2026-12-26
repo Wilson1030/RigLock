@@ -609,6 +609,54 @@ class TestQueueClosedLoop(unittest.TestCase):
             self.assertEqual(executor.calls, [])
             self.assertEqual((index.read_bytes(), _git(repo, "rev-parse", "HEAD")), before)
 
+    def test_status_rejects_legacy_incomplete_ready_reports(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / queue.QUEUE_STATE_REL
+            path.parent.mkdir()
+            for proven, delivery in [([], "refused"), (["add"], "partial")]:
+                data = {"schema": queue.QUEUE_SCHEMA, "status": "pass", "delivery": "ready",
+                        "proven": proven, "incomplete": ["sub"], "finalization": {"status": "pass"}}
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()) as buf:
+                    rc = cli.main(["queue", "status", "--repo", td, "--json"])
+                report = json.loads(buf.getvalue())
+                self.assertEqual((rc, report["status"], report["delivery"]), (1, "fail", delivery))
+                self.assertEqual(report["proven"], proven)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), data)
+
+    def test_index_probe_errors_prevent_calls(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add"])
+            executor = _impl_writer({("add", 1): "return a + b"})
+            runner = queue.QueueRunner(repo, manifest_path=repo / "manifest.json", executor=executor)
+            with patch.object(queue, "_git", return_value=subprocess.CompletedProcess([], 128, "", "bad index")):
+                report = runner.run()
+            self.assertEqual(executor.calls, [])
+            self.assertEqual(report["code"], "INDEX_NOT_CLEAN")
+            self.assertIn("bad index", report["error"])
+
+    def test_shared_owned_path_keeps_proven_bytes(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _build_repo(Path(td), ["add", "sub"], prereqs={"sub": ["add"]})
+            snap = repo / ".project/SNAPSHOT.json"
+            data = json.loads(snap.read_text(encoding="utf-8"))
+            rel = FEATURE_DEFS["add"]["rel"]
+            data["features"]["sub"]["owned_files"].append(rel)
+            data["snapshot_sha256"] = snapshot.snapshot_sha256(data)
+            snap.write_text(json.dumps(data), encoding="utf-8")
+            implement = _impl_writer({("add", 1): "return a + b"})
+
+            def execute(ctx):
+                if ctx["feature"] == "sub":
+                    (repo / rel).write_bytes(b"bad")
+                    return {"ok": False}
+                return implement(ctx)
+
+            runner = queue.QueueRunner(repo, manifest_path=repo / "manifest.json", executor=execute)
+            report = runner.run()
+            self.assertEqual((report["proven"], report["delivery"]), (["add"], "partial"))
+            self.assertIn("return a + b", _git(repo, "show", f"HEAD:{rel}"))
+
     def test_cli_ready_and_noop(self):
         with tempfile.TemporaryDirectory() as td:
             repo = _build_repo(Path(td), ["add"])
