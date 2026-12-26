@@ -715,15 +715,8 @@ def is_anti_gaming_test_file(path: str) -> bool:
     return any(glob_match(name, pat) for pat in ("*_test.*", "*.test.*", "*.spec.*", "test_*.py"))
 
 
-_CONFIG_BYPASS_FILES = ("pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyproject.toml")
+_CONFIG_BYPASS_FILES = (".pytest.ini", "pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyproject.toml")
 _CONFIG_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    # // CHANGED: Short options accept attached arguments at a flag boundary.
-    ("--deselect", re.compile(r"""(?:^|[\s"'=])--deselect(?=[=\s"']|$)""")),
-    ("-k", re.compile(r"""(?:^|[\s"'=])-k""")),
-    ("-m", re.compile(r"""(?:^|[\s"'=])-m""")),
-    ("--ignore-glob", re.compile(r"""(?:^|[\s"'=])--ignore-glob(?=[=\s"']|$)""")),
-    ("--ignore", re.compile(r"""(?:^|[\s"'=])--ignore(?=[=\s"']|$)""")),
-    ("-p no:", re.compile(r"""(?:^|[\s"'=])-p\s*no:\S+""")),
     ("pytest_collection_modifyitems", re.compile(r"\bpytest_collection_modifyitems\b")),
     ("collect_ignore_glob", re.compile(r"\bcollect_ignore_glob\b")),
     ("collect_ignore", re.compile(r"\bcollect_ignore\b")),
@@ -751,6 +744,46 @@ def _pyproject_line_in_pytest_section(source: str, line_no: int) -> bool:
         if stripped.startswith("[") and stripped.endswith("]"):
             section = stripped[1:-1].strip().lower()
     return section.startswith("tool.pytest") or section == "pytest"
+
+
+def _addopts_bypass(source: str, line_no: int, toml: bool) -> str:
+    # // CHANGED: Inspect only the addopts assignment containing the added line.
+    lines = source.splitlines()
+    if not 1 <= line_no <= len(lines):
+        return ""
+    for idx in range(line_no - 1, -1, -1):
+        line = lines[idx]
+        if line.lstrip().startswith(("#", ";")) or not line.strip():
+            continue
+        match = re.match(r"""^\s*["']?addopts["']?\s*[:=](.*)""", line, re.I)
+        if match:
+            break
+        if not line.lstrip().startswith("no:") and re.match(r"""^\s*(?:\[\w|["']?\w[\w.-]*["']?\s*[:=])""", line):
+            return ""
+        if not toml and not line[0].isspace():
+            return ""
+    else:
+        return ""
+    values = [match[1], *lines[idx + 1:line_no]]
+    tokens: list[str] = re.findall(r"""[^\s"'\[\],]+""", " ".join(
+        value for value in values if not value.lstrip().startswith(("#", ";"))
+    ))
+    for pos, token in enumerate(tokens):
+        if token.split("=", 1)[0] in {"--ignore", "--ignore-glob", "--deselect"}:
+            return token.split("=", 1)[0]
+        if not re.match(r"^-[A-Za-z]", token):
+            continue
+        for offset, flag in enumerate(token[1:], 2):
+            if flag in "km":
+                return "-" + flag
+            if flag == "p":
+                arg = token[offset:] or (tokens[pos + 1] if pos + 1 < len(tokens) else "")
+                if arg.startswith("no:"):
+                    return "-p no:"
+                break
+            if not flag.isalpha():
+                break
+    return ""
 
 
 def _collect_python_skip_violations(
@@ -947,26 +980,24 @@ def check_anti_gaming(
         # Layer 1: Config Layer Guard (pytest / conftest / runner bypasses).
         if op == "+" and _is_test_runner_config_file(file_path):
             lower_name = file_path.rsplit("/", 1)[-1].lower()
-            in_scope = True
-            if lower_name == "pyproject.toml":
-                in_scope = _pyproject_line_in_pytest_section(loader(file_path), line_no)
-            if in_scope:
-                stripped = content.lstrip()
-                is_comment = (
-                    stripped.startswith("#")
-                    or (lower_name in {"pytest.ini", "tox.ini", "setup.cfg"} and stripped.startswith(";"))
-                )
-                if not is_comment:
-                    for label, rx in _CONFIG_BYPASS_PATTERNS:
-                        if rx.search(content):
-                            violations.append(make_violation(
-                                "ANTI_GAMING_CONFIG_BYPASS",
-                                file_path,
-                                line_no,
-                                f"Test-runner config bypass '{label}' is forbidden in '{file_path}'.",
-                                "Remove the test filtering/skipping hook or config flag.",
-                            ))
-                            break
+            if content.lstrip().startswith(("#", ";")):
+                continue
+            label = ""
+            if lower_name in {"conftest.py", "noxfile.py"}:
+                label = next((name for name, rx in _CONFIG_BYPASS_PATTERNS if rx.search(content)), "")
+            else:
+                source = loader(file_path)
+                toml = lower_name == "pyproject.toml"
+                if not toml or _pyproject_line_in_pytest_section(source, line_no):
+                    label = _addopts_bypass(source, line_no, toml)
+            if label:
+                violations.append(make_violation(
+                    "ANTI_GAMING_CONFIG_BYPASS",
+                    file_path,
+                    line_no,
+                    f"Test-runner config bypass '{label}' is forbidden in '{file_path}'.",
+                    "Remove the test filtering/skipping hook or config flag.",
+                ))
 
         if not is_anti_gaming_test_file(file_path):
             continue

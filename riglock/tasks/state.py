@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar  # // CHANGED
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ SCHEMA = "riglock-task-v1"
 ACTIVE_STATES = {"approved", "strike_1", "strike_2", "gated", "ready_to_merge"}
 DEFAULT_PROVIDER = "local"
 _GUARD_RLOCK = threading.RLock()
-_GUARD_DEPTH: dict[str, int] = {}
+_GUARD_OWNERS: ContextVar[dict[tuple[Path, str], str]] = ContextVar("guard_owners", default={})  # // CHANGED
 _GUARD_LEASE_TTL = 30.0
 _GUARD_HEARTBEAT_INTERVAL = 10.0
 _GUARD_WAIT_TIMEOUT = 10.0
@@ -68,15 +69,11 @@ def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Itera
     """Serialize lock/state transactions using atomic SQLite WAL TTL leases with heartbeat renewal."""
     resolved_db = db_path if db_path is not None else (ledger.repo_state_dir(repo, root) / "state.db")
     scope = f"repo:{repo.resolve()}"
-    key = f"{resolved_db}:{scope}"
+    key = (resolved_db.resolve(), scope)  # // CHANGED
     with _GUARD_RLOCK:
-        depth = _GUARD_DEPTH.get(key, 0)
-        if depth:
-            _GUARD_DEPTH[key] = depth + 1
-            try:
-                yield
-            finally:
-                _GUARD_DEPTH[key] -= 1
+        owners = _GUARD_OWNERS.get()
+        if key in owners:
+            yield
             return
         store = StateStore(resolved_db)
         owner_id = f"pid:{os.getpid()}:tid:{threading.get_ident()}:{secrets.token_hex(4)}"
@@ -113,13 +110,13 @@ def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Itera
 
         hb_thread = threading.Thread(target=_heartbeat, name=f"riglock-hb-{os.getpid()}", daemon=True)
         hb_thread.start()
-        _GUARD_DEPTH[key] = 1
+        token = _GUARD_OWNERS.set({**owners, key: owner_id})
         try:
             yield
         finally:
             stop_event.set()
             hb_thread.join(timeout=1.0)
-            _GUARD_DEPTH.pop(key, None)
+            _GUARD_OWNERS.reset(token)
             try:
                 if not store.release_lease(scope, owner_id):
                     lost.set()
@@ -307,11 +304,26 @@ class TaskManager:
         self.db_path = _db_path_for(self.repo, self.root, explicit_state_root=explicit_root)
         self._store_cache: StateStore | None = None
 
+    @contextmanager
+    def _write_fence(self) -> Iterator[tuple[str | None, str | None]]:
+        # // CHANGED: A nested guard reuses the original lease for this database.
+        scope = f"repo:{self.repo}"
+        owner = _GUARD_OWNERS.get().get((self.db_path.resolve(), scope))
+        try:
+            yield (scope if owner else None, owner)
+        except LeaseContentionError as exc:
+            if owner and exc.owner_id != "sqlite-busy":
+                raise TaskError("LOCK_LOST", f"Repository lease lost for '{scope}'.", scope=scope) from exc
+            raise
+
     def _store(self) -> StateStore:
         if self._store_cache is None:
             store = StateStore(self.db_path)
             legacy_dir = ledger.repo_state_dir(self.repo, self.root)
-            store.migrate_legacy_state_dir(legacy_dir, repo_path=self.repo)
+            with self._write_fence() as (scope, owner):
+                store.migrate_legacy_state_dir(
+                    legacy_dir, repo_path=self.repo, fence_scope=scope, fence_owner_id=owner,
+                )
             self._store_cache = store
         return self._store_cache
 
@@ -335,7 +347,8 @@ class TaskManager:
 
     def save(self, state: dict[str, Any]) -> None:
         state["updated_at"] = _now()
-        self._store().put_task(state["task_id"], self.repo, state)
+        with self._write_fence() as (scope, owner):
+            self._store().put_task(state["task_id"], self.repo, state, fence_scope=scope, fence_owner_id=owner)
 
     def _append_ledger(self, state: dict[str, Any], **record: Any) -> Path:
         record.setdefault("task_id", state["task_id"])

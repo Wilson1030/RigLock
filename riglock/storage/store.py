@@ -282,13 +282,31 @@ class StateStore:
         }
 
     # --- task state persistence ----------------------------------------
-    def put_task(self, task_id: str, repo_path: str | Path, state: Mapping[str, Any]) -> None:
+    @staticmethod
+    def _check_fence(conn: sqlite3.Connection, scope: str | None, owner: str | None, now: float | None) -> None:
+        # // CHANGED: Read the lease only after acquiring the SQLite writer lock.
+        if scope is None and owner is None:
+            return
+        row = conn.execute(
+            "SELECT owner_id, host_pid, heartbeat_at + ttl_sec FROM leases WHERE scope = ?", (scope,),
+        ).fetchone()
+        if not row or row[0] != owner or (time.time() if now is None else now) > row[2]:
+            raise LeaseContentionError(
+                scope or "", owner_id=row[0] if row else "", host_pid=row[1] if row else 0,
+                expires_at=row[2] if row else 0.0,
+            )
+
+    def put_task(
+        self, task_id: str, repo_path: str | Path, state: Mapping[str, Any], *,
+        fence_scope: str | None = None, fence_owner_id: str | None = None, now: float | None = None,
+    ) -> None:
         """Upsert serialized task state atomically."""
         payload = json.dumps(dict(state), ensure_ascii=False, separators=(",", ":"))
         ts = time.time()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            self._check_fence(conn, fence_scope, fence_owner_id, now)  # // CHANGED
             conn.execute(
                 "INSERT OR REPLACE INTO tasks (task_id, repo_path, state_json, updated_at) "
                 "VALUES (?, ?, ?, ?)",
@@ -351,7 +369,10 @@ class StateStore:
                 results.append(data)
         return results
 
-    def migrate_legacy_state_dir(self, legacy_dir: Path, *, repo_path: str | Path | None = None) -> int:
+    def migrate_legacy_state_dir(
+        self, legacy_dir: Path, *, repo_path: str | Path | None = None,
+        fence_scope: str | None = None, fence_owner_id: str | None = None, now: float | None = None,
+    ) -> int:
         """One-time read-only import of legacy ``*/state.json`` files (never deletes sources)."""
         if not legacy_dir.is_dir():
             return 0
@@ -376,6 +397,7 @@ class StateStore:
                 task_id = str(raw["task_id"])
                 repo_str = str(Path(repo_path).resolve()) if repo_path is not None else str(raw.get("repo_root") or "")
                 conn.execute("BEGIN IMMEDIATE")
+                self._check_fence(conn, fence_scope, fence_owner_id, now)  # // CHANGED
                 existing = conn.execute(
                     "SELECT 1 FROM tasks WHERE task_id = ?",
                     (task_id,),
