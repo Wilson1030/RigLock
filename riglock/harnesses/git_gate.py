@@ -975,7 +975,56 @@ def _literal_argv(item: ast.expr) -> Iterator[tuple[ast.expr, str]]:
             yield from right
 
 
-def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
+# // CHANGED: Resolve simple parser bindings in statement order within each scope.
+def _parser_name(expr: ast.expr, aliases: dict[str, str]) -> str:
+    if isinstance(expr, ast.Name):
+        return aliases.get(expr.id, expr.id)
+    if isinstance(expr, ast.Attribute):
+        return f"{_parser_name(expr.value, aliases)}.{expr.attr}"
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Name) and expr.func.id == "getattr" and len(expr.args) >= 2:
+            attr = expr.args[1]
+            if isinstance(attr, ast.Constant) and attr.value == "_parser":
+                return f"{_parser_name(expr.args[0], aliases)}._parser"
+        # Constructor results, including argparse.ArgumentParser(), shadow parser aliases.
+    return ""
+
+
+def _runner_calls(node: ast.AST, aliases: dict[str, str]) -> Iterator[tuple[ast.Call, str]]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+        aliases = aliases.copy()
+        if not isinstance(node, ast.ClassDef):
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                aliases[arg.arg] = arg.arg
+    if isinstance(node, ast.Call):
+        yield node, _parser_name(node.func, aliases)
+    for child in ast.iter_child_nodes(node):
+        yield from _runner_calls(child, aliases)
+    if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        binding = _parser_name(node.value, aliases)
+        for target in targets:
+            if isinstance(target, ast.Name):
+                aliases[target.id] = binding
+
+
+def _option_writes(tree: ast.Module) -> dict[int, str]:
+    filters = {"keyword": "-k", "markexpr": "-m", "ignore": "--ignore",
+               "ignore_glob": "--ignore-glob", "deselect": "--deselect"}
+    writes: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            if node.attr in filters and ast.unparse(node.value) == "config.option":
+                writes[node.lineno] = filters[node.attr]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr":
+            if len(node.args) == 3 and ast.unparse(node.args[0]) == "config.option":
+                key = node.args[1]
+                if isinstance(key, ast.Constant) and key.value in filters:
+                    writes[node.lineno] = filters[key.value]
+    return writes
+
+
+def _runner_flags(source: str, conftest: bool) -> dict[int, str]:
     # // CHANGED: Python folds adjacent string literals before exposing Constant values.
     flags: dict[int, str] = {}
     try:
@@ -986,10 +1035,9 @@ def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
             if label := _addopts_bypass([token for arg in args for token in arg.split()]):
                 flags[number] = label
         return flags
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = ast.unparse(node.func)
+    if conftest:
+        flags.update(_option_writes(tree))
+    for node, func in _runner_calls(tree, {}):
         receiver, _, method = func.rpartition(".")  # // CHANGED
         direct = func == "pytest.main" or (
             method in {"parse", "parse_args", "parse_known_and_unknown_args"}
@@ -1073,7 +1121,7 @@ def check_anti_gaming(
                 if runner_config and not content.lstrip().startswith("#"):
                     label = next((name for name, rx in _CONFIG_BYPASS_PATTERNS if rx.search(content)), "")
                 if file_path not in runner_flags:
-                    runner_flags[file_path] = _runner_flags(loader(file_path), runner_config)
+                    runner_flags[file_path] = _runner_flags(loader(file_path), lower_name == "conftest.py")
                 label = label or runner_flags[file_path].get(line_no, "")
             elif file_path not in checked_configs:
                 checked_configs.add(file_path)
