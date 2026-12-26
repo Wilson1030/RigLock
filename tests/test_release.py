@@ -11,11 +11,28 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.build_release import REPO_ROOT, build_release, verify_release
 
 
 class TestReleaseBuilder(unittest.TestCase):
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        riglock_home = Path(state.name) / "riglock_home"
+        riglock_home.mkdir()
+        env = patch.dict(
+            os.environ,
+            {
+                "RIGLOCK_HOME": str(riglock_home),
+                "RIGLOCK_NO_UPDATE_CHECK": "1",
+            },
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_build_and_verify_release_archives_and_exec_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "dist-release"

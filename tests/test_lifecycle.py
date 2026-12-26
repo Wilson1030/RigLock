@@ -19,6 +19,22 @@ from riglock.solver import solve_tiers
 
 
 class TestLifecycle(unittest.TestCase):
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        riglock_home = Path(state.name) / "riglock_home"
+        riglock_home.mkdir()
+        env = patch.dict(
+            os.environ,
+            {
+                "RIGLOCK_HOME": str(riglock_home),
+                "RIGLOCK_NO_UPDATE_CHECK": "1",
+            },
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_doctor_and_upgrade_preserve_custom_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

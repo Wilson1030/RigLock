@@ -33,6 +33,8 @@ class TestWizard(unittest.TestCase):
         env = patch.dict(os.environ, {
             "LOCALAPPDATA": str(root / "local"), "XDG_CACHE_HOME": str(root / "cache"),
             "CODEX_HOME": str(root / "codex"),
+            "RIGLOCK_HOME": str(root / "riglock_home"),
+            "RIGLOCK_NO_UPDATE_CHECK": "1",
         })
         env.start()
         self.addCleanup(env.stop)

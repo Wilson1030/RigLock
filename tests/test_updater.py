@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -406,6 +407,55 @@ class TestUpdaterCLI(unittest.TestCase):
         # Node wizard calls upgrade --check --cached --json
         wizard_ts = (REPO_ROOT / "src" / "wizard.ts").read_text(encoding="utf-8")
         self.assertIn('["upgrade", "--check", "--cached", "--json"', wizard_ts)
+
+    def test_riglock_home_isolation_leaves_user_home_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "user_home"
+            real_riglock = fake_home / ".riglock"
+            real_riglock.mkdir(parents=True)
+            state_file = real_riglock / "update_state.json"
+            journal_file = real_riglock / "updater_journal.json"
+            initial_state = json.dumps({"update_check": True, "auto_update": True}, indent=2) + "\n"
+            initial_journal = json.dumps({"agent_notice": "keep-untouched"}, indent=2) + "\n"
+            state_file.write_text(initial_state, encoding="utf-8")
+            journal_file.write_text(initial_journal, encoding="utf-8")
+            before_mtimes = (state_file.stat().st_mtime_ns, journal_file.stat().st_mtime_ns)
+
+            isolated_home = root / "isolated_riglock_home"
+            isolated_home.mkdir()
+            env = {
+                **os.environ,
+                "USERPROFILE": str(fake_home),
+                "HOME": str(fake_home),
+                "RIGLOCK_HOME": str(isolated_home),
+                "PYTHONPATH": str(REPO_ROOT),
+            }
+            for key in ("RIGLOCK_NO_UPDATE_CHECK", "CI", "GITHUB_ACTIONS", "PYTEST_CURRENT_TEST"):
+                env.pop(key, None)
+
+            py_proc = subprocess.run(
+                [sys.executable, "-B", "-m", "riglock", "config", "set", "update_check", "false", "--json"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(py_proc.returncode, 0, py_proc.stderr)
+            self.assertFalse(json.loads(py_proc.stdout)["update_check"])
+            self.assertFalse(json.loads((isolated_home / "update_state.json").read_text(encoding="utf-8"))["update_check"])
+
+            node_bin = shutil.which("node")
+            if node_bin and (REPO_ROOT / "dist" / "index.js").is_file():
+                node_proc = subprocess.run(
+                    [node_bin, str(REPO_ROOT / "bin" / "riglock.js"), "config", "set", "auto_update", "false", "--json"],
+                    cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
+                self.assertFalse(json.loads(node_proc.stdout)["auto_update"])
+                self.assertFalse(json.loads((isolated_home / "update_state.json").read_text(encoding="utf-8"))["auto_update"])
+
+            self.assertEqual(state_file.read_text(encoding="utf-8"), initial_state)
+            self.assertEqual(journal_file.read_text(encoding="utf-8"), initial_journal)
+            self.assertEqual((state_file.stat().st_mtime_ns, journal_file.stat().st_mtime_ns), before_mtimes)
+            self.assertEqual(sorted(p.name for p in real_riglock.iterdir()), ["update_state.json", "updater_journal.json"])
 
 
 if __name__ == "__main__":

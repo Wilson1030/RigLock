@@ -46,6 +46,7 @@ class TestModels(unittest.TestCase):
         environment = patch.dict(os.environ, {
             "CODEX_HOME": str(self.root / "codex"), "LOCALAPPDATA": str(local),
             "XDG_CACHE_HOME": str(local), "RIGLOCK_HMAC_KEY_FILE": str(self.root / "coordinator.key"),
+            "RIGLOCK_HOME": str(self.root / "riglock_home"), "RIGLOCK_NO_UPDATE_CHECK": "1",
         })
         environment.start()
         self.addCleanup(environment.stop)
