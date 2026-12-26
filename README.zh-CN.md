@@ -32,7 +32,7 @@ npx @wilson1030/riglock check  # 零 Token 静态检查，零写入
 
 ### 在 GitHub Actions 中使用（5 行配置）
 
-在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖。建议使用浮动 minor 标签 `@v0.3`（仅跟随 `0.3.x` 补丁），或固定精确版本 `@v0.3.0`：
+在 Linux、macOS 或 Windows Runner 上直接运行零 Token 静态护栏（`mode: check`）或 PR 证明包校验（`mode: ci-verify`），无需从 PyPI 或 npm 安装依赖。建议使用浮动 minor 标签 `@v0.3`（仅跟随 `0.3.x` 补丁），或固定精确版本 `@v0.3.1`：
 
 ```yaml
 - uses: Wilson1030/RigLock@v0.3
@@ -98,20 +98,20 @@ powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://raw.githubusercont
 <details>
 <summary>手动下载校验压缩包，或从源码克隆运行</summary>
 
-从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.0) 下载 `riglock-v0.3.0.tar.gz`（macOS/Linux）或 `riglock-v0.3.0.zip`（Windows）以及 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/Wilson1030/RigLock/releases/tag/v0.3.1) 下载 `riglock-v0.3.1.tar.gz`（macOS/Linux）或 `riglock-v0.3.1.zip`（Windows）以及 `SHA256SUMS.txt`。
 
 ```sh
 # macOS / Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf riglock-v0.3.0.tar.gz && cd riglock-v0.3.0
+tar -xzf riglock-v0.3.1.tar.gz && cd riglock-v0.3.1
 ./install.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 .\riglock-v0.3.0.zip
-Expand-Archive .\riglock-v0.3.0.zip -DestinationPath .
-cd riglock-v0.3.0
+Get-FileHash -Algorithm SHA256 .\riglock-v0.3.1.zip
+Expand-Archive .\riglock-v0.3.1.zip -DestinationPath .
+cd riglock-v0.3.1
 .\install.ps1
 ```
 

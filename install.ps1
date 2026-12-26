@@ -7,7 +7,7 @@ try {
 }
 
 $DefaultRigLockRepo = "https://github.com/Wilson1030/RigLock"
-$RigLockVersion = if ($env:RIGLOCK_VERSION) { $env:RIGLOCK_VERSION } else { "v0.3.0" }
+$RigLockVersion = if ($env:RIGLOCK_VERSION) { $env:RIGLOCK_VERSION } else { "v0.3.1" }
 $RigLockRepo = if ($env:RIGLOCK_REPO) { $env:RIGLOCK_REPO } else { $DefaultRigLockRepo }
 $InstallDir = if ($env:RIGLOCK_INSTALL_DIR) { $env:RIGLOCK_INSTALL_DIR } else { Join-Path $HOME ".riglock\app" }
 if ($RigLockRepo -ne $DefaultRigLockRepo) {

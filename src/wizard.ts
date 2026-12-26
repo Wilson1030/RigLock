@@ -221,7 +221,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     const modelStatus = checkModels();
     if (modelStatus) return modelStatus;
     console.log();
-    console.log(`  ${pal.pill(" RigLock v0.3.0 ")}  ${pal.gray(headerTitle)}`);
+    console.log(`  ${pal.pill(" RigLock v0.3.1 ")}  ${pal.gray(headerTitle)}`);
     console.log(`  ${pal.rail("│")}`);
     console.log(`  ${pal.accent("●")}  ${pal.accent("Step 1/5")}  ${pal.bold("Workspace, Host & Reply Language")}`);
     console.log(`  ${pal.green("✓")}  Target: ${targetDir} · Host: ${host} · Language: ${userLanguage}`);
@@ -287,7 +287,7 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
     return doc.status === "fail" ? 1 : 0;
   }
 
-  p.intro(`${pal.pill(" RigLock v0.3.0 ")}  ${pal.gray(headerTitle)}`);
+  p.intro(`${pal.pill(" RigLock v0.3.1 ")}  ${pal.gray(headerTitle)}`);
 
   if (offerExtras) {
     try {
@@ -297,10 +297,10 @@ export async function runNodeWizard(options: WizardOptions): Promise<number> {
         const isMajor = upd.tier === "major";
         const labelPrefix = isMajor ? "Major update available" : "Update available";
         const action = await p.select({
-          message: `${labelPrefix} (${upd.current ?? "0.3.0"} -> ${upd.latest})`,
+          message: `${labelPrefix} (${upd.current ?? "0.3.1"} -> ${upd.latest})`,
           initialValue: "skip",
           options: [
-            { value: "update", label: `Update now (${upd.current ?? "0.3.0"} -> ${upd.latest})` },
+            { value: "update", label: `Update now (${upd.current ?? "0.3.1"} -> ${upd.latest})` },
             { value: "skip", label: "Skip for now" },
           ],
         });
