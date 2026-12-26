@@ -28,6 +28,8 @@ from riglock.gate.envelope import build_envelope
 from riglock.harnesses import git_gate
 from riglock.policy.assertions import (
     _constant_compare as _constant_compare,
+    constant_fold as _constant_fold,  # noqa: F401
+    is_constant_truthy as _is_constant_truthy,  # noqa: F401
     is_trivial_py_assert as _is_trivial_py_assert,
     is_trivial_unittest_assert as _is_trivial_unittest_assert,
 )
