@@ -311,7 +311,11 @@ class TestProofAndCIVerify(unittest.TestCase):
         self.assertTrue(verify_proof_envelope(valid_env)[0])
         valid_path = self.tmp / "valid.json"
         valid_path.write_text(json.dumps(valid_env), encoding="utf-8")
-        res_ok = ci_verify(self.repo, self.base, head, proof_path=valid_path)
+        from unittest.mock import patch  # // CHANGED: isolate anonymous CI from host keys.
+        with patch("riglock.dispatch.resolve_hmac_key_file", return_value=self.tmp / "absent.key"), patch.dict(
+            os.environ, {"RIGLOCK_HMAC_KEY_FILE": "", "PED_HMAC_KEY_FILE": ""},
+        ):
+            res_ok = ci_verify(self.repo, self.base, head, proof_path=valid_path)
         self.assertEqual(res_ok["status"], "pass")
 
         # Tampered proof fails

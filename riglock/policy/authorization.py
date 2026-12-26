@@ -207,7 +207,17 @@ def verify_authorization_ticket(
     if already_consumed_nonces is not None and nonce in already_consumed_nonces:
         return True, "ok"
 
-    db_path = root / ".riglock" / "state.db"
+    # // CHANGED: Linked worktrees share a single atomic nonce ledger.
+    common = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"], cwd=root, env=scrubbed_env(),
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if common.returncode == 0 and common.stdout.strip():
+        db_path = (root / common.stdout.strip()).resolve() / "riglock" / "nonces.db"
+    elif (root / ".git").exists() or "not a git repository" not in common.stderr.lower():
+        return False, "Cannot resolve Git common directory for authorization."
+    else:
+        db_path = root / ".riglock" / "state.db"
     if consume or db_path.is_file():
         from riglock.storage.store import LeaseContentionError, StateStore
 

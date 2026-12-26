@@ -240,6 +240,14 @@ class StateStore:
             )
             conn.execute("COMMIT")
             return cur.rowcount > 0
+        except sqlite3.OperationalError as exc:  # // CHANGED
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+            raise LeaseContentionError(
+                scope, owner_id="sqlite-busy", host_pid=0, expires_at=0.0,
+            ) from exc
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -384,6 +392,14 @@ class StateStore:
                     (src_key, ts),
                 )
                 conn.execute("COMMIT")
+        except sqlite3.OperationalError as exc:  # // CHANGED
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+            raise LeaseContentionError(
+                str(self.db_path), owner_id="sqlite-busy", host_pid=0, expires_at=0.0,
+            ) from exc
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")

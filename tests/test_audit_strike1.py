@@ -204,6 +204,23 @@ class TestFinding3CiHmacVerification(unittest.TestCase):
             self.assertEqual(bad_res["coverage"]["hmac_verification"], "fail")
             self.assertFalse(bad_res["hmac_verified"])
 
+            # // CHANGED
+            del env["hmac_sha256"]
+            env["proof_sha256"] = proof.compute_proof_sha256(env)
+            pf.write_text(json.dumps(env), encoding="utf-8")
+            with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": str(key_file)}):
+                stripped = proof.ci_verify(repo, base, head, proof_path=pf)
+            self.assertEqual(stripped["status"], "fail")
+            self.assertEqual(stripped["coverage"]["hmac_verification"], "fail")
+            self.assertFalse(stripped["hmac_verified"])
+            with patch.dict(os.environ, {"RIGLOCK_HMAC_KEY_FILE": "", "PED_HMAC_KEY_FILE": ""}):
+                with patch.object(dispatch, "DEFAULT_HMAC_KEY_FILE", key_file):
+                    self.assertEqual(proof.verify_proof_hmac(env)[0], "fail")
+                with patch.object(dispatch, "DEFAULT_HMAC_KEY_FILE", tmp / "absent"):
+                    anonymous = proof.ci_verify(repo, base, head, proof_path=pf)
+                    self.assertEqual(anonymous["status"], "pass")
+                    self.assertFalse(anonymous["hmac_verified"])
+
 
 class TestFinding4SingleUseTicketReplay(unittest.TestCase):
     def test_ticket_consumed_on_first_verification_and_replay_rejected(self) -> None:
@@ -325,6 +342,7 @@ class TestFinding6And10EnvWhitelist(unittest.TestCase):
             "GIT_EXEC_PATH",
             "GIT_ASKPASS",
             "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER",  # // CHANGED
             "RIGLOCK_HMAC_KEY_FILE",
             "GITHUB_TOKEN",
         ):
@@ -335,7 +353,6 @@ class TestFinding6And10EnvWhitelist(unittest.TestCase):
             "GIT_COMMITTER_NAME",
             "GIT_COMMITTER_EMAIL",
             "GIT_TERMINAL_PROMPT",
-            "GIT_PAGER",
             "RIGLOCK_NO_UPDATE_CHECK",
             "RIGLOCK_NO_AUTO_UPDATE",
             "RIGLOCK_HOME",

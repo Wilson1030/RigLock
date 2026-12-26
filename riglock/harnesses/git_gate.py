@@ -717,12 +717,13 @@ def is_anti_gaming_test_file(path: str) -> bool:
 
 _CONFIG_BYPASS_FILES = ("pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyproject.toml")
 _CONFIG_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("--deselect", re.compile(r"--deselect\b")),
-    ("-k", re.compile(r"(?:^|[\s\"'=])-k(?:$|[\s\"'=])")),
-    ("-m", re.compile(r"(?:^|[\s\"'=])-m(?:$|[\s\"'=])")),
-    ("--ignore-glob", re.compile(r"--ignore-glob(?:=|\s|$)")),
-    ("--ignore", re.compile(r"--ignore(?:=|\s|$)")),
-    ("-p no:", re.compile(r"-p\s+no:")),
+    # // CHANGED: Short options accept attached arguments at a flag boundary.
+    ("--deselect", re.compile(r"""(?:^|[\s"'=])--deselect(?=[=\s"']|$)""")),
+    ("-k", re.compile(r"""(?:^|[\s"'=])-k""")),
+    ("-m", re.compile(r"""(?:^|[\s"'=])-m""")),
+    ("--ignore-glob", re.compile(r"""(?:^|[\s"'=])--ignore-glob(?=[=\s"']|$)""")),
+    ("--ignore", re.compile(r"""(?:^|[\s"'=])--ignore(?=[=\s"']|$)""")),
+    ("-p no:", re.compile(r"""(?:^|[\s"'=])-p\s*no:\S+""")),
     ("pytest_collection_modifyitems", re.compile(r"\bpytest_collection_modifyitems\b")),
     ("collect_ignore_glob", re.compile(r"\bcollect_ignore_glob\b")),
     ("collect_ignore", re.compile(r"\bcollect_ignore\b")),

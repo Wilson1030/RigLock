@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os  # // CHANGED
 import re
 import subprocess
 import tempfile
@@ -537,14 +538,15 @@ def verify_proof_hmac(
     try:
         has_key = dispatch.validate_hmac_key(key_path, resolved_repo) is not None
     except dispatch.DispatchError as exc:
-        if sig:
-            return "fail", f"Coordinator HMAC key error: {exc}"
-        return "skipped", f"HMAC key unavailable: {exc}"
+        return "fail", f"Coordinator HMAC key error: {exc}"
 
-    if not sig:
-        if has_key and key_file is not None:
-            return "fail", "Proof envelope is missing required hmac_sha256 signature."
+    # // CHANGED: Only an absent, unconfigured key permits anonymous verification.
+    if not has_key:
+        if sig or key_file is not None or os.getenv("RIGLOCK_HMAC_KEY_FILE") or os.getenv("PED_HMAC_KEY_FILE"):
+            return "fail", "Coordinator HMAC key unavailable."
         return "skipped", "Anonymous CI run without coordinator HMAC key or signature."
+    if not sig:
+        return "fail", "Proof envelope is missing required hmac_sha256 signature."
 
     if not isinstance(sig, str):
         return "fail", "Proof envelope hmac_sha256 must be a string."
@@ -553,7 +555,7 @@ def verify_proof_hmac(
 
     unsigned = {k: v for k, v in envelope.items() if k not in {"proof_sha256", "hmac_sha256"}}
     try:
-        if not dispatch.verify_record(unsigned, sig, key_file=key_file, repo_root=resolved_repo, kind="proof"):
+        if not dispatch.verify_record(unsigned, sig, key_file=key_path, repo_root=resolved_repo, kind="proof"):
             return "fail", "Proof envelope HMAC signature verification failed."
     except dispatch.DispatchError as exc:
         return "fail", f"Coordinator HMAC verification failed: {exc}"

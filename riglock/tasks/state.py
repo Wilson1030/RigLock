@@ -97,12 +97,19 @@ def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Itera
         stop_event = threading.Event()
         hb_interval = max(0.01, min(_GUARD_HEARTBEAT_INTERVAL, _GUARD_LEASE_TTL / 3.0))
 
+        lost = threading.Event()  # // CHANGED
+
         def _heartbeat() -> None:
-            while not stop_event.wait(hb_interval):
+            delay = hb_interval
+            while not stop_event.wait(delay):
                 try:
                     store.renew_lease(scope, owner_id, ttl_sec=_GUARD_LEASE_TTL)
-                except LeaseContentionError:
-                    return
+                    delay = hb_interval
+                except LeaseContentionError as exc:
+                    if exc.owner_id != "sqlite-busy":
+                        lost.set()
+                        return
+                    delay = min(0.02, hb_interval)
 
         hb_thread = threading.Thread(target=_heartbeat, name=f"riglock-hb-{os.getpid()}", daemon=True)
         hb_thread.start()
@@ -114,9 +121,12 @@ def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Itera
             hb_thread.join(timeout=1.0)
             _GUARD_DEPTH.pop(key, None)
             try:
-                store.release_lease(scope, owner_id)
+                if not store.release_lease(scope, owner_id):
+                    lost.set()
             except LeaseContentionError:
                 pass
+        if lost.is_set():
+            raise TaskError("LOCK_LOST", f"Repository lease lost for '{scope}'.", scope=scope)
 
 
 class TaskError(RuntimeError):

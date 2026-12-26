@@ -333,7 +333,11 @@ class TestItem3CiVerifyAndWorkflowTemplate(unittest.TestCase):
             self.assertEqual(env_ok["proof_classification"], "behavior_proven")
             p_ok = tmp / "ok.json"
             p_ok.write_text(json.dumps(env_ok), encoding="utf-8")
-            res_ok = ci_verify(repo, base, head, proof_path=p_ok)
+            from unittest.mock import patch  # // CHANGED: isolate anonymous CI from host keys.
+            with patch("riglock.dispatch.resolve_hmac_key_file", return_value=tmp / "absent.key"), patch.dict(
+                os.environ, {"RIGLOCK_HMAC_KEY_FILE": "", "PED_HMAC_KEY_FILE": ""},
+            ):
+                res_ok = ci_verify(repo, base, head, proof_path=p_ok)
             self.assertEqual(res_ok["status"], "pass")
             self.assertEqual(res_ok["proof_classification"], "behavior_proven")
 
