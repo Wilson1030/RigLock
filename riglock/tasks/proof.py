@@ -585,6 +585,8 @@ def prove_task(
     timeout: float = 120.0,
 ) -> dict[str, Any]:
     """Generate a Proof Envelope for a task and optionally verify Red->Green."""
+    from riglock import dispatch  # // CHANGED
+
     state = manager.load(task_id)
     worktree = Path(state["worktree"]).resolve()
     base_sha = str(state.get("main_sha") or state.get("base_sha") or "")
@@ -611,7 +613,10 @@ def prove_task(
     if not assert_res["assertion_preserved"]:
         risk = "high"
 
+    key_path = dispatch.resolve_hmac_key_file(manager.key_file)  # // CHANGED
     envelope = build_proof_envelope(
+        key_file=key_path if key_path.exists() or manager.key_file is not None else None,
+        repo_root=manager.repo,
         base_sha=base_sha,
         head_sha=head_sha,
         tree_sha=tree_sha,

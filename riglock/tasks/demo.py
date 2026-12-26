@@ -219,6 +219,7 @@ def run_offline_demo(*, keep_dir: bool = False) -> dict[str, Any]:
             proof_env["base_sha"],
             proof_env["head_sha"],
             proof_path=proof_file,
+            hmac_key_file=key_file,  # // CHANGED
         )
         if ci_out.get("status") != "pass":
             raise RuntimeError(f"Expected ci-verify pass, got: {ci_out}")
