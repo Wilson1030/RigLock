@@ -53,6 +53,7 @@ DEFAULT_PROVIDER = "local"
 _GUARD_RLOCK = threading.RLock()
 _GUARD_DEPTH: dict[str, int] = {}
 _GUARD_LEASE_TTL = 30.0
+_GUARD_HEARTBEAT_INTERVAL = 10.0
 _GUARD_WAIT_TIMEOUT = 10.0
 
 
@@ -64,7 +65,7 @@ def _db_path_for(repo: Path, root: Path, *, explicit_state_root: bool) -> Path:
 
 @contextmanager
 def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Iterator[None]:
-    """Serialize lock/state transactions using atomic SQLite WAL TTL leases."""
+    """Serialize lock/state transactions using atomic SQLite WAL TTL leases with heartbeat renewal."""
     resolved_db = db_path if db_path is not None else (ledger.repo_state_dir(repo, root) / "state.db")
     scope = f"repo:{repo.resolve()}"
     key = f"{resolved_db}:{scope}"
@@ -93,12 +94,29 @@ def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Itera
                         owner_id=exc.owner_id,
                     ) from exc
                 time.sleep(0.02)
+        stop_event = threading.Event()
+        hb_interval = max(0.01, min(_GUARD_HEARTBEAT_INTERVAL, _GUARD_LEASE_TTL / 3.0))
+
+        def _heartbeat() -> None:
+            while not stop_event.wait(hb_interval):
+                try:
+                    store.renew_lease(scope, owner_id, ttl_sec=_GUARD_LEASE_TTL)
+                except LeaseContentionError:
+                    return
+
+        hb_thread = threading.Thread(target=_heartbeat, name=f"riglock-hb-{os.getpid()}", daemon=True)
+        hb_thread.start()
         _GUARD_DEPTH[key] = 1
         try:
             yield
         finally:
+            stop_event.set()
+            hb_thread.join(timeout=1.0)
             _GUARD_DEPTH.pop(key, None)
-            store.release_lease(scope, owner_id)
+            try:
+                store.release_lease(scope, owner_id)
+            except LeaseContentionError:
+                pass
 
 
 class TaskError(RuntimeError):
@@ -1006,52 +1024,27 @@ class TaskManager:
             },
         )
         outcome_map = {o.id: o for o in outcomes}
+        coverage = engine.coverage_map(outcomes)
+        all_viols = engine.all_violations(outcomes)
+        # Drive verdict directly from UnifiedGateEngine: any required fail/missing check fails the gate.
+        for outcome in outcomes:
+            if outcome.status in {"fail", "missing"}:
+                ok = False
+                if outcome.id == "hmac_verification":
+                    state["gate_hmac_verified"] = False
+                if outcome.id != "mutation_probe":
+                    checks.append({
+                        "name": outcome.id,
+                        "cmd": f"riglock {outcome.id}",
+                        "exit_code": 1,
+                        "tail": "\n".join(str(v.get("detail", "")) for v in outcome.violations[:10])[-3000:] or f"{outcome.id} status={outcome.status}",
+                    })
         inv_outcome = outcome_map.get("invariants")
         state["invariants_passed"] = (inv_outcome is None or inv_outcome.status in {"pass", "skipped"})
-        if inv_outcome and inv_outcome.status == "fail":
-            ok = False
-            checks.append({
-                "name": "invariants",
-                "cmd": "riglock invariant check",
-                "exit_code": 1,
-                "tail": "\n".join(str(v.get("detail", "")) for v in inv_outcome.violations[:10])[-3000:],
-            })
         rat_outcome = outcome_map.get("ratchet")
         state["ratchet_passed"] = (rat_outcome is None or rat_outcome.status in {"pass", "skipped"})
-        if rat_outcome and rat_outcome.status == "fail":
-            ok = False
-            checks.append({
-                "name": "ratchet",
-                "cmd": "riglock ratchet check",
-                "exit_code": 1,
-                "tail": "\n".join(str(v.get("detail", "")) for v in rat_outcome.violations[:10])[-3000:],
-            })
         sq_outcome = outcome_map.get("static_quality_gate")
         state["static_quality_passed"] = (sq_outcome is None or sq_outcome.status in {"pass", "skipped"})
-        if sq_outcome and sq_outcome.status == "fail":
-            ok = False
-            checks.append({
-                "name": "static_quality_gate",
-                "cmd": "riglock static_quality_gate",
-                "exit_code": 1,
-                "tail": "\n".join(str(v.get("detail", "")) for v in sq_outcome.violations[:10])[-3000:],
-            })
-        tree_outcome = outcome_map.get("tree_stability")
-        if tree_outcome and tree_outcome.status == "fail":
-            ok = False
-            checks.append({
-                "name": "tree_stability",
-                "cmd": "riglock tree stability check",
-                "exit_code": 1,
-                "tail": "\n".join(str(v.get("detail", "")) for v in tree_outcome.violations[:10])[-3000:],
-            })
-        mut_outcome = outcome_map.get("mutation_probe")
-        if mut_outcome and mut_outcome.status == "fail":
-            ok = False
-        hmac_outcome = outcome_map.get("hmac_verification")
-        if hmac_outcome and hmac_outcome.status == "fail":
-            ok = False
-            state["gate_hmac_verified"] = False
 
         boundary_failures = self._boundary_probe_failures(worktree, state)
         state["boundary_probe_passed"] = not boundary_failures
@@ -1081,8 +1074,6 @@ class TaskManager:
                 checks.extend(snapshot_failures)
         state["checks"] = checks
         state["mutation"], state["mutation_reason"] = mutation, mutation_reason
-        coverage = engine.coverage_map(outcomes)
-        all_viols = engine.all_violations(outcomes)
 
         if not ok:
             fingerprint = compute_failure_fingerprint(checks, mutation=mutation, mutation_reason=mutation_reason)

@@ -355,7 +355,7 @@ class PreCommitIndexSnapshotTests(unittest.TestCase):
             _git(repo, "add", "app.py")
             _write_files(repo, {"app.py": "VALUE = 2\n"})
             rc, payload = _pre_commit(repo)
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             self.assertEqual([v["rule_id"] for v in payload["violations"]], ["COMMENT_NOISE"])
 
             _write_files(repo, {"app.py": "VALUE = 2\n"})
@@ -374,7 +374,7 @@ class PreCommitIndexSnapshotTests(unittest.TestCase):
             _git(repo, "add", "app.py")
             _write_files(repo, {"app.py": "VALUE = 1\n"})
             rc, payload = _pre_commit(repo)
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             self.assertEqual([v["rule_id"] for v in payload["violations"]], ["COMMENT_NOISE"])
 
             _write_files(repo, {"app.py": "VALUE = 1\n"})
@@ -426,7 +426,7 @@ class PreCommitIndexSnapshotTests(unittest.TestCase):
                     sqg.shutil, "which", return_value=None,
                 ), patch.object(sqg, "subprocess", SimpleNamespace(run=fake_run)):
                     rc, payload = _pre_commit(repo)
-                self.assertEqual(rc, 1)
+                self.assertEqual(rc, 2)
                 self.assertEqual([v["rule_id"] for v in payload["violations"]], ["TOOLCHAIN_PROBE_FAILED"])
                 self.assertEqual(len(calls), 1)
                 self.assertNotEqual(calls[0][0].resolve(), repo.resolve())
@@ -695,7 +695,7 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
                     _write_files(repo, {name: comments})
                     _git(repo, "add", name)
                     rc, payload = _pre_commit(repo)
-                    self.assertEqual(rc, 1)
+                    self.assertEqual(rc, 2)
                     self.assertEqual([v["line"] for v in payload["violations"]], [1, 2, 4])
 
     def test_js_lexical_cases_blocked_by_staged_gate(self):
@@ -719,7 +719,7 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
                 _write_files(repo, {name: source})
             _git(repo, "add", "-A")
             rc, payload = _pre_commit(repo)
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             found = {(v["file"], v["line"]) for v in payload["violations"] if v["rule_id"] == "COMMENT_NOISE"}
             self.assertEqual(found, {(name, line) for name, (_src, line) in cases.items()})
 

@@ -48,16 +48,24 @@ class StateStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=BUSY_TIMEOUT_MS / 1000.0,
-            isolation_level=None,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        try:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=BUSY_TIMEOUT_MS / 1000.0,
+                isolation_level=None,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            return conn
+        except sqlite3.OperationalError as exc:
+            raise LeaseContentionError(
+                str(self.db_path),
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
 
     def _init_schema(self) -> None:
         conn = self._connect()
@@ -88,6 +96,13 @@ class StateStore:
                 );
                 """
             )
+        except sqlite3.OperationalError as exc:
+            raise LeaseContentionError(
+                str(self.db_path),
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
         finally:
             conn.close()
 
@@ -105,8 +120,9 @@ class StateStore:
         ts = time.time() if now is None else float(now)
         ttl = max(0.001, float(ttl_sec))
         pid = int(host_pid) if host_pid is not None else os.getpid()
-        conn = self._connect()
+        conn: sqlite3.Connection | None = None
         try:
+            conn = self._connect()
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT scope, owner_id, host_pid, acquired_at, ttl_sec, heartbeat_at "
@@ -131,12 +147,22 @@ class StateStore:
                 (scope, owner_id, pid, ts, ttl, ts),
             )
             conn.execute("COMMIT")
+        except sqlite3.OperationalError as exc:
+            if conn is not None and conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise LeaseContentionError(
+                scope,
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
         except Exception:
-            if conn.in_transaction:
+            if conn is not None and conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
         return {
             "scope": scope,
             "owner_id": owner_id,
@@ -186,6 +212,15 @@ class StateStore:
                 "ttl_sec": new_ttl,
                 "heartbeat_at": ts,
             }
+        except sqlite3.OperationalError as exc:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise LeaseContentionError(
+                scope,
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -252,6 +287,15 @@ class StateStore:
                 (task_id, str(Path(repo_path).resolve()), payload, ts),
             )
             conn.execute("COMMIT")
+        except sqlite3.OperationalError as exc:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise LeaseContentionError(
+                "tasks",
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -373,6 +417,15 @@ class StateStore:
             )
             conn.execute("COMMIT")
             return cur.rowcount > 0
+        except sqlite3.OperationalError as exc:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise LeaseContentionError(
+                "used_nonces",
+                owner_id="sqlite-busy",
+                host_pid=0,
+                expires_at=0.0,
+            ) from exc
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")

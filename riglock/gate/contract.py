@@ -104,18 +104,18 @@ CHECKS: tuple[CheckSpec, ...] = (
         evidence_kind="mutation",
     ),
     CheckSpec(
-        id="hmac_verification",
-        engine_scope=LOCAL_ENGINES,
-        required_at=ALL_TIERS,
-        cost_class="local_fast",
-        evidence_kind="hmac",
-    ),
-    CheckSpec(
         id="proof_envelope",
         engine_scope=frozenset({"ci_verify"}),
         required_at=ELEVATED_TIERS,
         cost_class="local_fast",
         evidence_kind="proof",
+    ),
+    CheckSpec(
+        id="hmac_verification",
+        engine_scope=ALL_ENGINES,
+        required_at=ALL_TIERS,
+        cost_class="local_fast",
+        evidence_kind="hmac",
     ),
 )
 

@@ -470,8 +470,12 @@ def build_proof_envelope(
     invariants_passed: bool = True,
     ratchet_passed: bool = True,
     oracle_direct: bool = False,
+    key_file: Path | str | None = None,
+    repo_root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Build a compact, portable JSON Proof Envelope with integrity SHA-256."""
+    """Build a compact, portable JSON Proof Envelope with SHA-256 and optional coordinator HMAC."""
+    from riglock import dispatch
+
     r2g_dict = dict(red_to_green) if red_to_green else {"verified": False, "failure_fingerprint": ""}
     mut_status = _mutation_status(mutation)
     mut_value: str | dict[str, Any] = dict(mutation) if isinstance(mutation, Mapping) else str(mutation)
@@ -504,8 +508,56 @@ def build_proof_envelope(
         "oracle_direct": bool(oracle_direct),
         "proof_classification": "behavior_proven" if behavior_proven else "unmeasured",
     }
+    if key_file is not None:
+        resolved_repo = Path(repo_root).expanduser().resolve() if repo_root is not None else None
+        envelope["hmac_sha256"] = dispatch.sign_record(
+            envelope, key_file=key_file, repo_root=resolved_repo, kind="proof"
+        )
     envelope["proof_sha256"] = compute_proof_sha256(envelope)
     return envelope
+
+
+def verify_proof_hmac(
+    envelope: Mapping[str, Any],
+    *,
+    key_file: Path | str | None = None,
+    repo_root: Path | str | None = None,
+    expected_head_sha: str = "",
+) -> tuple[str, str]:
+    """Verify coordinator HMAC signature on a proof envelope.
+
+    Returns ``(status, reason)`` where status is one of ``"pass"``, ``"fail"``, or ``"skipped"``.
+    """
+    from riglock import dispatch
+
+    sig = envelope.get("hmac_sha256")
+    resolved_repo = Path(repo_root).expanduser().resolve() if repo_root is not None else None
+    key_path = dispatch.resolve_hmac_key_file(key_file)
+    has_key = False
+    try:
+        has_key = dispatch.validate_hmac_key(key_path, resolved_repo) is not None
+    except dispatch.DispatchError as exc:
+        if sig:
+            return "fail", f"Coordinator HMAC key error: {exc}"
+        return "skipped", f"HMAC key unavailable: {exc}"
+
+    if not sig:
+        if has_key and key_file is not None:
+            return "fail", "Proof envelope is missing required hmac_sha256 signature."
+        return "skipped", "Anonymous CI run without coordinator HMAC key or signature."
+
+    if not isinstance(sig, str):
+        return "fail", "Proof envelope hmac_sha256 must be a string."
+    if expected_head_sha and str(envelope.get("head_sha") or "") != expected_head_sha:
+        return "fail", "Proof envelope head_sha does not match verified HEAD commit."
+
+    unsigned = {k: v for k, v in envelope.items() if k not in {"proof_sha256", "hmac_sha256"}}
+    try:
+        if not dispatch.verify_record(unsigned, sig, key_file=key_file, repo_root=resolved_repo, kind="proof"):
+            return "fail", "Proof envelope HMAC signature verification failed."
+    except dispatch.DispatchError as exc:
+        return "fail", f"Coordinator HMAC verification failed: {exc}"
+    return "pass", "ok"
 
 
 def verify_proof_envelope(envelope: Any) -> tuple[bool, list[str]]:
@@ -711,6 +763,7 @@ def ci_verify(
     require_tools: Sequence[str] = (),
     verifier_artifacts: Sequence[str | Path] = (),
     verifier_dispatch_ids: Sequence[str] | None = None,
+    hmac_key_file: str | Path | None = None,
 ) -> dict[str, Any]:
     """Independent remote CI hard gate verifying risk, assertions, invariants, ratchet, and proof.
 
@@ -763,6 +816,8 @@ def ci_verify(
     proof_checked = False
     proof_valid = False
     proof_classification = "oracle_direct" if risk == "fast" else "unmeasured"
+    proof_env_obj: dict[str, Any] | None = None
+    hmac_verified = False
 
     with tempfile.TemporaryDirectory(prefix="riglock-civerify-") as tmp:
         snapshot = Path(tmp) / "head"
@@ -819,7 +874,7 @@ def ci_verify(
         violations.extend(_diff_rule_violations(snapshot, sq_policy, diff_text))
 
         def _proof_outcome() -> CheckOutcome:
-            nonlocal proof_checked, proof_valid, proof_classification
+            nonlocal proof_checked, proof_valid, proof_classification, proof_env_obj
             proof_viols: list[dict[str, str]] = []
             if risk not in {"standard", "high"}:
                 return CheckOutcome(id="proof_envelope", status="skipped", evidence={"required": False})
@@ -848,7 +903,16 @@ def ci_verify(
                             "detail": f"Invalid Proof Envelope JSON: {exc}",
                         })
                         env_data = None
-                    if env_data is not None:
+                    else:
+                        if not isinstance(env_data, dict):
+                            proof_viols.append({
+                                "code": "PROOF_INVALID_JSON",
+                                "file": str(proof_path),
+                                "detail": f"Proof Envelope must be a JSON object, got {type(env_data).__name__}.",
+                            })
+                            env_data = None
+                    if isinstance(env_data, dict):
+                        proof_env_obj = env_data
                         ok_hash, hash_errors = verify_proof_envelope(env_data)
                         if not ok_hash:
                             for err in hash_errors:
@@ -939,9 +1003,34 @@ def ci_verify(
                         proof_classification = "behavior_proven" if proof_valid else "unmeasured"
             return CheckOutcome(
                 id="proof_envelope",
-                status="pass" if not proof_viols else "fail",
+                status="pass" if (proof_valid and not proof_viols) else "fail",
                 violations=tuple(proof_viols),
                 evidence={"required": True, "valid": proof_valid, "classification": proof_classification},
+            )
+
+        def _hmac_ci_outcome() -> CheckOutcome:
+            nonlocal hmac_verified
+            if proof_env_obj is None:
+                return CheckOutcome(
+                    id="hmac_verification",
+                    status="skipped",
+                    evidence={"verified": False, "reason": "no proof envelope object"},
+                )
+            st, reason = verify_proof_hmac(
+                proof_env_obj,
+                key_file=hmac_key_file,
+                repo_root=root,
+                expected_head_sha=resolved_head,
+            )
+            hmac_verified = (st == "pass")
+            viols = () if st != "fail" else (
+                {"code": "PROOF_HMAC_INVALID", "file": str(proof_path or "."), "detail": reason},
+            )
+            return CheckOutcome(
+                id="hmac_verification",
+                status=st,
+                violations=viols,
+                evidence={"verified": hmac_verified, "reason": reason},
             )
 
         outcomes = engine.run(
@@ -954,6 +1043,7 @@ def ci_verify(
                 "static_quality_gate": _sq_outcome,
                 "public_signature_lock": lambda: run_public_signature_lock_outcome(snapshot),
                 "proof_envelope": _proof_outcome,
+                "hmac_verification": _hmac_ci_outcome,
             },
         )
         coverage = engine.coverage_map(outcomes)
@@ -975,7 +1065,7 @@ def ci_verify(
         status=status,
         head=resolved_head,
         coverage=coverage,
-        data={"risk": risk, "checks": [o.to_dict() for o in outcomes]},
+        data={"risk": risk, "checks": [o.to_dict() for o in outcomes], "hmac_verified": hmac_verified},
         violations=violations,
     )
     return {
@@ -993,6 +1083,7 @@ def ci_verify(
         "proof_required": proof_checked,
         "proof_valid": (proof_valid if proof_checked else True) and not artifact_invalid,
         "proof_classification": proof_classification,
+        "hmac_verified": hmac_verified,
         "verifier_collection": collection,
         "violations": violations,
     }

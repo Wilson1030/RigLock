@@ -139,9 +139,10 @@ def verify_authorization_ticket(
     scope: str = "policy_edit",
     head_sha: str | None = None,
     key_file: Path | str | None = None,
-    consume: bool = False,
+    consume: bool = True,
+    already_consumed_nonces: set[str] | None = None,
 ) -> tuple[bool, str]:
-    """Verify signed `.riglock/authorization.json` for exact HEAD, expiry, scope, and paths."""
+    """Verify signed `.riglock/authorization.json` for exact HEAD, expiry, scope, paths, and single-use nonce."""
     root = Path(repo).expanduser().resolve()
     ticket_path = root / AUTH_TICKET_REL
     if not ticket_path.is_file() or ticket_path.is_symlink():
@@ -202,14 +203,24 @@ def verify_authorization_ticket(
     if unauthorized:
         return False, f"Authorization ticket does not cover path(s): {unauthorized}"
 
-    db_path = root / ".riglock" / "state.db"
-    if db_path.is_file() or consume:
-        from riglock.storage.store import StateStore
+    # Allow multiple checks within the same gate invocation to share one ticket before replay protection blocks reuse.
+    if already_consumed_nonces is not None and nonce in already_consumed_nonces:
+        return True, "ok"
 
-        store = StateStore(db_path)
-        if store.is_nonce_consumed(nonce):
-            return False, "Authorization ticket nonce has already been consumed."
-        if consume:
-            store.consume_nonce(nonce)
+    db_path = root / ".riglock" / "state.db"
+    if consume or db_path.is_file():
+        from riglock.storage.store import LeaseContentionError, StateStore
+
+        try:
+            store = StateStore(db_path)
+            if consume:
+                if not store.consume_nonce(nonce):
+                    return False, "Authorization ticket nonce has already been consumed."
+                if already_consumed_nonces is not None:
+                    already_consumed_nonces.add(nonce)
+            elif store.is_nonce_consumed(nonce):
+                return False, "Authorization ticket nonce has already been consumed."
+        except LeaseContentionError as exc:
+            return False, f"Authorization ticket nonce store busy: {exc}"
 
     return True, "ok"

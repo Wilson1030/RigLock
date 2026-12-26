@@ -719,9 +719,13 @@ _CONFIG_BYPASS_FILES = ("pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyp
 _CONFIG_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("--deselect", re.compile(r"--deselect\b")),
     ("-k", re.compile(r"(?:^|[\s\"'=])-k(?:$|[\s\"'=])")),
+    ("-m", re.compile(r"(?:^|[\s\"'=])-m(?:$|[\s\"'=])")),
+    ("--ignore-glob", re.compile(r"--ignore-glob(?:=|\s|$)")),
     ("--ignore", re.compile(r"--ignore(?:=|\s|$)")),
     ("-p no:", re.compile(r"-p\s+no:")),
     ("pytest_collection_modifyitems", re.compile(r"\bpytest_collection_modifyitems\b")),
+    ("collect_ignore_glob", re.compile(r"\bcollect_ignore_glob\b")),
+    ("collect_ignore", re.compile(r"\bcollect_ignore\b")),
 )
 _PY_SKIP_MARK_ATTRS = frozenset({"skip", "skipif", "xfail"})
 _PY_UNITTEST_SKIP_ATTRS = frozenset({"skip", "skipIf", "skipUnless", "expectedFailure"})
@@ -798,6 +802,58 @@ def _collect_python_skip_violations(
             return ".".join(reversed(parts))
         return ""
 
+    # Propagate local/module alias assignments (e.g., `m = pytest.mark`, `s = m.skip`, `pt = pytest`).
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            rhs = _dotted_name(node.value)
+            if not rhs:
+                continue
+            parts = rhs.split(".")
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                name = target.id
+                if len(parts) == 1:
+                    src = parts[0]
+                    if src in pytest_aliases and name not in pytest_aliases:
+                        pytest_aliases.add(name)
+                        changed = True
+                    elif src in mark_aliases and name not in mark_aliases:
+                        mark_aliases.add(name)
+                        changed = True
+                    elif src in unittest_aliases and name not in unittest_aliases:
+                        unittest_aliases.add(name)
+                        changed = True
+                    elif src in skip_func_aliases and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+                elif len(parts) == 2:
+                    root, attr = parts
+                    if root in pytest_aliases and attr == "mark" and name not in mark_aliases:
+                        mark_aliases.add(name)
+                        changed = True
+                    elif root in pytest_aliases and attr in {"skip", "xfail"} and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+                    elif root in mark_aliases and attr in _PY_SKIP_MARK_ATTRS and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+                    elif root in unittest_aliases and attr in _PY_UNITTEST_SKIP_ATTRS and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+                elif len(parts) == 3:
+                    root, mid, attr = parts
+                    if root in pytest_aliases and mid == "mark" and attr in _PY_SKIP_MARK_ATTRS and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+                    elif root in unittest_aliases and mid == "case" and attr in _PY_UNITTEST_SKIP_ATTRS and name not in skip_func_aliases:
+                        skip_func_aliases.add(name)
+                        changed = True
+
     def _is_skip_expr(expr: ast.expr) -> str | None:
         target = expr.func if isinstance(expr, ast.Call) else expr
         dotted = _dotted_name(target)
@@ -870,6 +926,7 @@ def check_anti_gaming(
     *,
     source_loader: Callable[[str], str] | None = None,
     key_file: Path | str | None = None,
+    already_consumed_nonces: set[str] | None = None,
 ) -> list[dict]:
     """3-layer anti-gaming guard: runner config bypasses, AST skip detection, signed assertion-drop auth."""
     violations: list[dict] = []
@@ -948,7 +1005,12 @@ def check_anti_gaming(
     dropping_files = [fp for fp, entry in counts.items() if entry["removed"] > entry["added"]]
     if dropping_files:
         ok, reason = verify_authorization_ticket(
-            worktree, dropping_files, scope="test_edit", key_file=key_file
+            worktree,
+            dropping_files,
+            scope="test_edit",
+            key_file=key_file,
+            consume=True,
+            already_consumed_nonces=already_consumed_nonces,
         )
         if not ok:
             for file_path in dropping_files:
@@ -969,6 +1031,7 @@ def check_policy_self_protection(
     *,
     repo: Path | None = None,
     key_file: Path | str | None = None,
+    already_consumed_nonces: set[str] | None = None,
 ) -> list[dict]:
     """Block unauthorized edits to policy and gate config files unless authorized by a signed HMAC ticket."""
     touched = [
@@ -981,7 +1044,12 @@ def check_policy_self_protection(
     auth_reason = "No repository context for signed authorization ticket."
     if repo is not None:
         ok, auth_reason = verify_authorization_ticket(
-            repo, touched, scope="policy_edit", key_file=key_file
+            repo,
+            touched,
+            scope="policy_edit",
+            key_file=key_file,
+            consume=True,
+            already_consumed_nonces=already_consumed_nonces,
         )
         if ok:
             return []
@@ -1986,10 +2054,15 @@ def _run_static_gate_checks(
     loc_added, loc_deleted = totals if totals is not None else _numstat_totals(worktree, f"{main_sha}..{head}")
     allowed_paths = resolve_allowed_paths(repo, policy, getattr(a, "allowed_paths", ""), getattr(a, "feature", ""), main_sha)
     warnings: list[dict] = []
+    consumed_nonces: set[str] = set()
     groups: tuple[tuple[str, list[dict]], ...] = (
         ("allowed_paths", check_allowed_paths(decision["changed_files"], allowed_paths)),
-        ("policy_self_protection", check_policy_self_protection(decision["changed_files"], repo=worktree)),
-        ("anti_gaming", check_anti_gaming(worktree, diff_text=diff_text) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
+        ("policy_self_protection", check_policy_self_protection(
+            decision["changed_files"], repo=worktree, already_consumed_nonces=consumed_nonces
+        )),
+        ("anti_gaming", check_anti_gaming(
+            worktree, diff_text=diff_text, already_consumed_nonces=consumed_nonces
+        ) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
     )
     simp_v, simp_w, simplicity_stats = check_ast_simplicity(
         worktree, policy, added_lines, decision["changed_files"], net_loc_added=max(0, loc_added - loc_deleted)
@@ -2131,10 +2204,20 @@ def _main_feature_risk(repo: Path, feature_id: str, revision: str = "main") -> s
     return main_feature_risk(repo, feature_id, revision)
 
 
-def _resolve_risk_tier(repo: Path, a: argparse.Namespace, meta: dict, policy: dict, mode: str, feature_id: str = "", revision: str = "main") -> str:
+def _resolve_risk_tier(
+    repo: Path,
+    a: argparse.Namespace,
+    meta: dict,
+    policy: dict,
+    mode: str,
+    feature_id: str = "",
+    revision: str = "main",
+    decision: dict | None = None,
+) -> str:
     """Derive maximal risk_tier via canonical classify_risk; CLI cannot downgrade."""
     feat = feature_id or getattr(a, "feature", "") or meta.get("feature", "")
     return classify_risk(
+        decision,
         policy=policy,
         mode=str(mode or "standard"),
         feature_risk=main_feature_risk(repo, str(feat), revision),
@@ -2178,7 +2261,7 @@ def cmd_gate(a: argparse.Namespace) -> int:
     evidence, skipped, mode = _run_verify_commands(a, repo, worktree, p, head, main_sha, mode, decision, prior_passes, commands)
     _require_stable_gate_tree(worktree, fp, head)
     oracle_passed = (not skipped) and (len(evidence) >= 1)
-    risk_tier = _resolve_risk_tier(repo, a, meta, policy, mode, revision=main_sha)
+    risk_tier = _resolve_risk_tier(repo, a, meta, policy, mode, revision=main_sha, decision=decision)
     mutation_status = _run_mutation_gate(
         a, repo, worktree, p, head, main_sha, mode, decision, evidence, skipped, policy, risk_tier, static_quality, commands
     )
@@ -2812,7 +2895,7 @@ def _emit_staged_errors(violations: list[dict], fmt: str) -> int:
     else:
         for v in violations:
             print(f"[{v['rule_id']}] {v['file']}:{v['line']} - {v['fix_hint']}", file=sys.stderr)
-    return 1
+    return exit_code_for_status("fail")
 
 
 def cmd_pre_commit_check(a: argparse.Namespace) -> int:

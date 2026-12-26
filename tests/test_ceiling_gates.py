@@ -113,7 +113,7 @@ class CommentNoiseTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = git_gate.main(["pre-commit-check", "--repo", str(repo), "--format", "json"])
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             payload = json.loads(buf.getvalue())
             self.assertEqual([v["rule_id"] for v in payload["violations"]], ["COMMENT_NOISE"])
 
