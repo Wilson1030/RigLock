@@ -1141,6 +1141,23 @@ class TestItem6Renderer(unittest.TestCase):
 
 
 class TestItem7Prompt(unittest.TestCase):
+    def test_byte_cap_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            for name in ("a.py", "b.py"):
+                (repo / name).write_text("value = '中文'", encoding="utf-8")
+            state = _snapshot_state(repo, paths=["a.py", "b.py"])
+            for role in ("build", "verify"):
+                full = assemble_prompt_pack(state, role=role, include_diff=False)["prompt"]
+                cut = len(full[:full.index("#### `b.py`")].encode()) + len("\n... [truncated to byte cap]")
+                for cap, files in [(20, []), (cut, ["a.py"])]:
+                    pack = assemble_prompt_pack(state, max_bytes=cap, role=role, include_diff=False)
+                    self.assertEqual(pack["target_files"], files)
+                    self.assertFalse(pack["sliced_skeleton_files"] or pack["related_tests"])
+                    self.assertLessEqual(pack["prompt_bytes"], cap)
+                    self.assertEqual(pack["immutable_prefix_sha256"],
+                                     hashlib.sha256(pack["prompt"].split(PER_FEATURE_DELTA_MARKER)[0].encode()).hexdigest())
+
     def test_prompt_refuses_rendered_docs_prd_and_skill_prose(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             sentinels = {rel: f"SENTINEL_SECRET_{index}_DO_NOT_LEAK" for index, rel in enumerate(SENTINEL_PATHS)}

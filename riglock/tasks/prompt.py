@@ -290,7 +290,8 @@ def _build_1hop_neighbors(
     py_files: list[tuple[str, Path]],
     ts_js_files: list[tuple[str, Path]],
     skipped_unsafe: set[str],
-) -> tuple[list[str], dict[str, str]]:
+    source_cache: dict[str, str],
+) -> list[str]:
     """Build 1-hop dependency-graph neighbor list (imports and reverse-imports) and source cache."""
     target_set = set(target_rels)
     has_src_pkg = (worktree_root / "src").is_dir() and not (worktree_root / "src" / "__init__.py").exists()
@@ -309,10 +310,11 @@ def _build_1hop_neighbors(
     ts_js_set = {rel for rel, _ in ts_js_files}
     edges: dict[str, set[str]] = {rel: set() for rel in [r for r, _ in py_files] + [r for r, _ in ts_js_files]}
     reverse_edges: dict[str, set[str]] = {rel: set() for rel in edges}
-    source_cache: dict[str, str] = {}
 
     for rel, canonical, is_init in py_meta:
-        src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
+        src = source_cache.get(rel)
+        if src is None:
+            src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
         if src is None:
             continue
         source_cache[rel] = src
@@ -331,7 +333,9 @@ def _build_1hop_neighbors(
     if ts_js_files:
         base_url, tsconfig_paths = sqg._load_tsconfig_paths(worktree_root)
         for rel, _ in ts_js_files:
-            src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
+            src = source_cache.get(rel)
+            if src is None:
+                src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
             if src is None:
                 continue
             source_cache[rel] = src
@@ -346,7 +350,7 @@ def _build_1hop_neighbors(
         neighbors.update(edges.get(tgt, set()))
         neighbors.update(reverse_edges.get(tgt, set()))
     neighbors.difference_update(target_set)
-    return sorted(neighbors), source_cache
+    return sorted(neighbors)
 
 
 def _find_related_tests(
@@ -735,6 +739,52 @@ def _render_verify_part4(state: dict[str, Any]) -> str:
     ])
 
 
+def _fit_context(
+    targets: list[tuple[str, str]], skeletons: list[tuple[str, str]], tests: list[str], remaining: int,
+) -> tuple[str, list[list[tuple[str, int]]]]:
+    """Allocate in priority order, recording complete block ends for the final UTF-8 cut."""
+    chunks: list[str] = []
+    ends: list[list[tuple[str, int]]] = [[], [], []]
+    size = 0
+    for rel, content in targets:
+        start = f"\n#### `{rel}`\n```\n"
+        end = "\n```"
+        available = remaining - size - len(start) - len(end)
+        content = content.rstrip("\n")
+        partial = len(content) > available
+        if partial:
+            if available < 64:
+                break
+            content = _truncate_to_tokens(content, available // 4)
+        chunks.append(start + content + end)
+        size += len(chunks[-1])
+        ends[0].append((rel, size))
+        if partial:
+            break
+    if not chunks:
+        chunks.append("\n- (no readable target files)")
+        size += len(chunks[-1])
+    if len(ends[0]) == len(targets):
+        for rel, skel in skeletons:
+            header = "" if ends[1] else "\n### 1-Hop Dependency Skeletons"
+            block = f"{header}\n#### `{rel}` (signatures only)\n```\n{skel}\n```"
+            if size + len(block) > remaining:
+                break
+            chunks.append(block)
+            size += len(block)
+            ends[1].append((rel, size))
+        else:
+            for rel in tests:
+                header = "" if ends[2] else "\n### Related Tests"
+                block = f"{header}\n- `{rel}`"
+                if size + len(block) > remaining:
+                    break
+                chunks.append(block)
+                size += len(block)
+                ends[2].append((rel, size))
+    return "".join(chunks), ends
+
+
 def assemble_prompt_pack(
     state: dict[str, Any],
     *,
@@ -811,14 +861,13 @@ def assemble_prompt_pack(
             target_blocks.append((label, content))
 
     # Build 1-hop dependency-graph skeletons.
-    neighbors, source_cache = _build_1hop_neighbors(
-        worktree_root, target_rels, py_files, ts_js_files, skipped_unsafe
+    source_cache = dict(target_blocks)
+    neighbors = _build_1hop_neighbors(
+        worktree_root, target_rels, py_files, ts_js_files, skipped_unsafe, source_cache
     )
     skeleton_blocks: list[tuple[str, str]] = []
     for rel in neighbors:
         src = source_cache.get(rel)
-        if src is None:
-            src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
         if src is None:
             continue
         if rel.endswith(".py"):
@@ -844,91 +893,36 @@ def assemble_prompt_pack(
     else:
         part3_core, part3_diff = _render_part3(state, diff_text)
         part4 = _render_part4(state)
-        delta_core = _render_feature_delta(state, contract, diff_text, skeleton_blocks)
+        delta_core = _render_feature_delta(state, contract, diff_text, [])
+        if part3_diff and (int(state.get("strike_level", 0) or 0) >= 1 or state.get("same_error_loop")):
+            lines = diff_text.strip().splitlines()
+            rest = [line[160:] for line in lines[:10] if len(line) > 160] + lines[10:]
+            part3_diff = "### Diff Summary (continued)\n```\n" + "\n".join(rest) + "\n```" if rest else ""
 
-    def join_prompt(
-        p1: str,
-        p3_core: str,
-        p3_diff: str,
-        t_blocks: list[tuple[str, str]],
-        s_blocks: list[tuple[str, str]],
-        tests: list[str],
-        p4: str,
-    ) -> str:
-        sections: list[str] = [prefix.rstrip("\n"), delta_core.rstrip("\n"), p1]
-        p2_lines: list[str] = ["## Part 2: Target Context, 1-Hop Skeletons & Related Tests"]
-        if t_blocks:
-            p2_lines.append("### Target Files")
-            for rel, content in t_blocks:
-                p2_lines.append(f"#### `{rel}`")
-                p2_lines.append("```")
-                p2_lines.append(content.rstrip("\n"))
-                p2_lines.append("```")
-        else:
-            p2_lines.append("### Target Files\n- (no readable target files)")
-        if s_blocks:
-            p2_lines.append("### 1-Hop Dependency Skeletons")
-            for rel, skel in s_blocks:
-                p2_lines.append(f"#### `{rel}` (signatures only)")
-                p2_lines.append("```")
-                p2_lines.append(skel)
-                p2_lines.append("```")
-        if tests:
-            p2_lines.append("### Related Tests")
-            for rel in tests:
-                p2_lines.append(f"- `{rel}`")
-        sections.append("\n".join(p2_lines))
-        if p3_core:
-            sections.append(p3_core + ("\n\n" + p3_diff if p3_diff else ""))
-        elif p3_diff:
-            sections.append(p3_diff)
-        sections.append(p4)
-        return "\n\n".join(sections) + "\n"
+    head = "\n\n".join((prefix.rstrip("\n"), delta_core.rstrip("\n"), part1,
+                         "## Part 2: Target Context, 1-Hop Skeletons & Related Tests\n### Target Files"))
+    tail = "\n\n".join(["", *filter(None, (part3_core, part3_diff, part4))]) + "\n"
+    blocks, ends = _fit_context(target_blocks, skeleton_blocks, related_tests, budget * 4 - len(head) - len(tail))
+    if norm_role == "build":
+        dropped = skeleton_blocks[len(ends[1]):]
+        if dropped:
+            delta = _render_feature_delta(state, contract, diff_text, dropped)
+            extra = len(delta) - len(delta_core)
+            if len(head) + extra + len(blocks) + len(tail) <= budget * 4:
+                head = head.replace(delta_core.rstrip("\n"), delta.rstrip("\n"), 1)
+    if part3_diff and len(head) + len(tail) > budget * 4:
+        tail = "\n\n".join(["", *filter(None, (part3_core, part4))]) + "\n"
 
-    kept_targets = list(target_blocks)
-    kept_skeletons = list(skeleton_blocks)
-    kept_tests = list(related_tests)
-    kept_diff = part3_diff
-    kept_p1, kept_p3_core, kept_p4 = part1, part3_core, part4
-
-    rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-
-    # 1. Drop related tests from end first.
-    while estimate_tokens(rendered) > budget and kept_tests:
-        kept_tests.pop()
-        rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-
-    # 2. Drop 1-hop skeletons from end next.
-    while estimate_tokens(rendered) > budget and kept_skeletons:
-        kept_skeletons.pop()
-        rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-
-    # 3. Drop/truncate target files from end next.
-    while estimate_tokens(rendered) > budget and kept_targets:
-        rel, content = kept_targets.pop()
-        remaining_tokens = budget - estimate_tokens(
-            join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-        )
-        if remaining_tokens > 32:
-            truncated = _truncate_to_tokens(content, remaining_tokens - 16)
-            if truncated:
-                kept_targets.append((rel, truncated))
-                rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-                break
-        rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-
-    # 4. Drop/truncate diff if still over budget.
-    if estimate_tokens(rendered) > budget and kept_diff:
-        kept_diff = ""
-        rendered = join_prompt(kept_p1, kept_p3_core, kept_diff, kept_targets, kept_skeletons, kept_tests, kept_p4)
-
-    # 5. Final hard token and byte caps (prompt size never grows with repo size).
-    if estimate_tokens(rendered) > budget:
-        rendered = _truncate_to_tokens(rendered, budget)
-    if len(rendered.encode("utf-8")) > byte_cap:
-        rendered = _truncate_utf8_bytes(rendered, byte_cap)
-
-    sliced_skeleton_files = [rel for rel, _ in kept_skeletons]
+    rendered = _truncate_to_tokens(head + blocks + tail, budget)
+    rendered = _truncate_utf8_bytes(rendered, byte_cap)
+    # Compare exact section offsets, never filenames that can also occur in the prefix or source.
+    visible = len(rendered) - len(head)
+    for marker in ("\n... [truncated to byte cap]", "\n... [truncated to token budget]"):
+        if rendered.endswith(marker):
+            visible -= len(marker)
+    kept_targets, sliced_skeleton_files, kept_tests = [
+        [rel for rel, end in group if end <= visible] for group in ends
+    ]
     skipped_list = sorted(skipped_unsafe)
     prompt_bytes = len(rendered.encode("utf-8"))
     est_tokens = estimate_tokens(rendered)
@@ -946,7 +940,7 @@ def assemble_prompt_pack(
         "max_bytes": byte_cap,
         "immutable_prefix_bytes": len(prefix_bytes),
         "immutable_prefix_sha256": hashlib.sha256(prefix_bytes).hexdigest(),
-        "target_files": [rel for rel, _ in kept_targets],
+        "target_files": kept_targets,
         "sliced_skeleton_files": sliced_skeleton_files,
         "related_tests": kept_tests,
         "skipped_unsafe_paths": skipped_list,
