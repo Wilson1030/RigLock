@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
+import sys
 from collections.abc import Mapping, Sequence
 
 SAFE_ENV_KEYS: frozenset[str] = frozenset({
@@ -64,3 +67,30 @@ def scrubbed_env(
         for key, value in extra.items():
             cleaned[key] = str(value)
     return cleaned
+
+
+def parse_command_argv(cmd: str | Sequence[str], *, python_exe: str | None = None) -> list[str]:
+    """Parse a command string or sequence into an argv list for shell=False execution."""
+    exe = python_exe or sys.executable
+    if isinstance(cmd, (list, tuple)):
+        argv = [str(part).replace("{PYTHON}", exe) for part in cmd if str(part)]
+    else:
+        raw = str(cmd or "").strip()
+        if not raw:
+            return []
+        placeholder = "__RIGLOCK_PYTHON_EXE__"
+        raw_sub = raw.replace("{PYTHON}", placeholder)
+        is_posix = os.name != "nt"
+        parts = shlex.split(raw_sub, posix=is_posix)
+        argv = []
+        for part in parts:
+            if not is_posix and len(part) >= 2 and part[0] == part[-1] and part[0] in {'"', "'"}:
+                part = part[1:-1]
+            if placeholder in part:
+                part = part.replace(placeholder, exe)
+            argv.append(part)
+    if argv and os.name == "nt":
+        resolved = shutil.which(argv[0])
+        if resolved:
+            argv[0] = resolved
+    return argv

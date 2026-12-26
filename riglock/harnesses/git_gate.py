@@ -48,6 +48,7 @@ from riglock.gate.engine import (
     run_ratchet_outcome,
 )
 from riglock.gate.envelope import EXIT_FAIL, build_envelope, exit_code_for_status
+from riglock.policy.authorization import verify_authorization_ticket
 from riglock.policy.env import scrubbed_env
 from riglock.policy.risk import (
     DEFAULT_POLICY as DEFAULT_POLICY,
@@ -714,27 +715,218 @@ def is_anti_gaming_test_file(path: str) -> bool:
     return any(glob_match(name, pat) for pat in ("*_test.*", "*.test.*", "*.spec.*", "test_*.py"))
 
 
-def check_anti_gaming(
-    worktree: Path, diff_ref: tuple[str, ...] = ("main..HEAD",), diff_text: str | None = None
+_CONFIG_BYPASS_FILES = ("pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyproject.toml")
+_CONFIG_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("--deselect", re.compile(r"--deselect\b")),
+    ("-k", re.compile(r"(?:^|[\s\"'=])-k(?:$|[\s\"'=])")),
+    ("--ignore", re.compile(r"--ignore(?:=|\s|$)")),
+    ("-p no:", re.compile(r"-p\s+no:")),
+    ("pytest_collection_modifyitems", re.compile(r"\bpytest_collection_modifyitems\b")),
+)
+_PY_SKIP_MARK_ATTRS = frozenset({"skip", "skipif", "xfail"})
+_PY_UNITTEST_SKIP_ATTRS = frozenset({"skip", "skipIf", "skipUnless", "expectedFailure"})
+
+
+def _is_test_runner_config_file(path: str) -> bool:
+    norm = normalize_posix_path(path)
+    if not norm:
+        return False
+    name = norm.rsplit("/", 1)[-1].lower()
+    if name == "conftest.py":
+        return True
+    return name in _CONFIG_BYPASS_FILES
+
+
+def _pyproject_line_in_pytest_section(source: str, line_no: int) -> bool:
+    section = ""
+    for idx, line in enumerate(source.splitlines(), 1):
+        if idx > line_no:
+            break
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().lower()
+    return section.startswith("tool.pytest") or section == "pytest"
+
+
+def _collect_python_skip_violations(
+    file_path: str, source: str, added_lines: set[int]
 ) -> list[dict]:
-    """Block test skip/xfail markers and net assertion deletions in test files."""
+    """Detect newly added pytest/unittest skip constructs via Python AST (ignores comments/docstrings)."""
+    if not added_lines:
+        return []
+    try:
+        tree = ast.parse(source, filename=file_path)
+    except SyntaxError:
+        return []
+
+    pytest_aliases: set[str] = {"pytest"}
+    mark_aliases: set[str] = set()
+    unittest_aliases: set[str] = {"unittest"}
+    skip_func_aliases: set[str] = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                if alias.name == "pytest":
+                    pytest_aliases.add(local)
+                elif alias.name == "unittest":
+                    unittest_aliases.add(local)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "pytest":
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if alias.name == "mark":
+                        mark_aliases.add(local)
+                    elif alias.name in {"skip", "xfail"}:
+                        skip_func_aliases.add(local)
+            elif mod in {"unittest", "unittest.case"}:
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if alias.name in _PY_UNITTEST_SKIP_ATTRS:
+                        skip_func_aliases.add(local)
+
+    def _dotted_name(expr: ast.expr) -> str:
+        parts: list[str] = []
+        cur: ast.expr = expr
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            return ".".join(reversed(parts))
+        return ""
+
+    def _is_skip_expr(expr: ast.expr) -> str | None:
+        target = expr.func if isinstance(expr, ast.Call) else expr
+        dotted = _dotted_name(target)
+        if not dotted:
+            return None
+        parts = dotted.split(".")
+        if len(parts) == 1 and parts[0] in skip_func_aliases:
+            return dotted
+        if len(parts) == 2:
+            root, attr = parts
+            if root in pytest_aliases and attr in {"skip", "xfail"}:
+                return dotted
+            if root in mark_aliases and attr in _PY_SKIP_MARK_ATTRS:
+                return dotted
+            if root in unittest_aliases and attr in _PY_UNITTEST_SKIP_ATTRS:
+                return dotted
+            if attr.startswith("skipTest") and isinstance(expr, ast.Call):
+                return dotted
+        if len(parts) == 3:
+            root, mid, attr = parts
+            if root in pytest_aliases and mid == "mark" and attr in _PY_SKIP_MARK_ATTRS:
+                return dotted
+            if root in unittest_aliases and mid == "case" and attr in _PY_UNITTEST_SKIP_ATTRS:
+                return dotted
+        return None
+
+    hits: list[dict] = []
+    seen_lines: set[tuple[int, str]] = set()
+
+    def _record(lineno: int, label: str) -> None:
+        key = (lineno, label)
+        if lineno in added_lines and key not in seen_lines:
+            seen_lines.add(key)
+            hits.append(make_violation(
+                "anti_gaming_test_skip",
+                file_path,
+                lineno,
+                f"Newly introduced test skip/xfail construct '{label}' is forbidden.",
+                "Remove the skip/xfail construct and make the test pass deterministically.",
+            ))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                label = _is_skip_expr(dec)
+                if label:
+                    _record(getattr(dec, "lineno", node.lineno), label)
+        elif isinstance(node, ast.Call):
+            label = _is_skip_expr(node)
+            if label:
+                _record(node.lineno, label)
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
+                items = (
+                    node.value.elts
+                    if isinstance(node.value, (ast.List, ast.Tuple))
+                    else [node.value]
+                )
+                for item in items:
+                    label = _is_skip_expr(item)
+                    if label:
+                        _record(getattr(item, "lineno", node.lineno), f"pytestmark={label}")
+    return hits
+
+
+def check_anti_gaming(
+    worktree: Path,
+    diff_ref: tuple[str, ...] = ("main..HEAD",),
+    diff_text: str | None = None,
+    *,
+    source_loader: Callable[[str], str] | None = None,
+    key_file: Path | str | None = None,
+) -> list[dict]:
+    """3-layer anti-gaming guard: runner config bypasses, AST skip detection, signed assertion-drop auth."""
     violations: list[dict] = []
     counts: dict[str, dict[str, int]] = {}
+    py_added_lines: dict[str, set[int]] = {}
+    loader = source_loader or (
+        lambda rel: (worktree / rel).read_text(encoding="utf-8", errors="replace")
+        if (worktree / rel).is_file()
+        else ""
+    )
+
     for op, new_file, old_file, line_no, content in iter_unified_diff_lines(worktree, diff_ref, diff_text=diff_text):
         file_path = new_file if op == "+" else (new_file or old_file)
-        if not file_path or not is_anti_gaming_test_file(file_path):
+        if not file_path:
             continue
+
+        # Layer 1: Config Layer Guard (pytest / conftest / runner bypasses).
+        if op == "+" and _is_test_runner_config_file(file_path):
+            lower_name = file_path.rsplit("/", 1)[-1].lower()
+            in_scope = True
+            if lower_name == "pyproject.toml":
+                in_scope = _pyproject_line_in_pytest_section(loader(file_path), line_no)
+            if in_scope:
+                stripped = content.lstrip()
+                is_comment = (
+                    stripped.startswith("#")
+                    or (lower_name in {"pytest.ini", "tox.ini", "setup.cfg"} and stripped.startswith(";"))
+                )
+                if not is_comment:
+                    for label, rx in _CONFIG_BYPASS_PATTERNS:
+                        if rx.search(content):
+                            violations.append(make_violation(
+                                "ANTI_GAMING_CONFIG_BYPASS",
+                                file_path,
+                                line_no,
+                                f"Test-runner config bypass '{label}' is forbidden in '{file_path}'.",
+                                "Remove the test filtering/skipping hook or config flag.",
+                            ))
+                            break
+
+        if not is_anti_gaming_test_file(file_path):
+            continue
+
         if op == "+":
-            for marker in ANTI_GAMING_SKIP_MARKERS:
-                if marker in content:
-                    violations.append(make_violation(
-                        "anti_gaming_test_skip",
-                        file_path,
-                        line_no,
-                        f"Newly introduced test skip/xfail marker '{marker}' is forbidden.",
-                        "Remove the skip/xfail marker and make the test pass deterministically.",
-                    ))
-                    break
+            if file_path.endswith(".py"):
+                py_added_lines.setdefault(file_path, set()).add(line_no)
+            else:
+                for marker in ANTI_GAMING_SKIP_MARKERS:
+                    if marker in content:
+                        violations.append(make_violation(
+                            "anti_gaming_test_skip",
+                            file_path,
+                            line_no,
+                            f"Newly introduced test skip/xfail marker '{marker}' is forbidden.",
+                            "Remove the skip/xfail marker and make the test pass deterministically.",
+                        ))
+                        break
         if old_file is not None:
             entry = counts.setdefault(file_path, {"removed": 0, "added": 0, "first_drop_line": line_no})
             hits = len(ANTI_GAMING_ASSERTION_RE.findall(content))
@@ -745,36 +937,64 @@ def check_anti_gaming(
                     entry["removed"] += hits
                 else:
                     entry["added"] += hits
-    if os.environ.get("PED_ALLOW_TEST_EDIT") != "1":
-        for file_path, entry in counts.items():
-            if entry["removed"] > entry["added"]:
+
+    # Layer 3: Semantic AST Skip Detection for Python test files.
+    for file_path, added_set in sorted(py_added_lines.items()):
+        source = loader(file_path)
+        if source:
+            violations.extend(_collect_python_skip_violations(file_path, source, added_set))
+
+    # Layer 2: Signed HMAC Authorization Ticket check for net assertion deletions.
+    dropping_files = [fp for fp, entry in counts.items() if entry["removed"] > entry["added"]]
+    if dropping_files:
+        ok, reason = verify_authorization_ticket(
+            worktree, dropping_files, scope="test_edit", key_file=key_file
+        )
+        if not ok:
+            for file_path in dropping_files:
+                entry = counts[file_path]
                 violations.append(make_violation(
                     "anti_gaming_assertion_drop",
                     file_path,
                     entry["first_drop_line"],
                     f"Net assertion deletion in modified test '{file_path}' "
                     f"(removed={entry['removed']}, added={entry['added']}).",
-                    "Restore removed assertions or set PED_ALLOW_TEST_EDIT=1 explicitly as a human to authorize.",
+                    f"Restore removed assertions or run `riglock policy authorize --edit --paths {file_path}` ({reason}).",
                 ))
     return violations
 
 
-def check_policy_self_protection(changed_files: list[str]) -> list[dict]:
-    """Block unauthorized edits to policy and gate config files regardless of JSON policy settings."""
-    if os.environ.get("PED_ALLOW_POLICY_EDIT") == "1":
+def check_policy_self_protection(
+    changed_files: list[str],
+    *,
+    repo: Path | None = None,
+    key_file: Path | str | None = None,
+) -> list[dict]:
+    """Block unauthorized edits to policy and gate config files unless authorized by a signed HMAC ticket."""
+    touched = [
+        normalize_posix_path(raw)
+        for raw in changed_files
+        if normalize_posix_path(raw) in HARD_PROTECTED_POLICY_PATHS
+    ]
+    if not touched:
         return []
-    violations: list[dict] = []
-    for raw in changed_files:
-        norm = normalize_posix_path(raw)
-        if norm in HARD_PROTECTED_POLICY_PATHS:
-            violations.append(make_violation(
-                "policy_self_protection",
-                norm,
-                0,
-                f"Protected policy/gate config '{norm}' cannot be modified without authorization.",
-                "Set PED_ALLOW_POLICY_EDIT=1 explicitly as a human to authorize policy changes.",
-            ))
-    return violations
+    auth_reason = "No repository context for signed authorization ticket."
+    if repo is not None:
+        ok, auth_reason = verify_authorization_ticket(
+            repo, touched, scope="policy_edit", key_file=key_file
+        )
+        if ok:
+            return []
+    return [
+        make_violation(
+            "policy_self_protection",
+            norm,
+            0,
+            f"Protected policy/gate config '{norm}' cannot be modified without authorization.",
+            f"Run `riglock policy authorize --edit --paths {norm}` to mint a signed HMAC ticket ({auth_reason}).",
+        )
+        for norm in touched
+    ]
 
 
 def resolve_allowed_paths(repo: Path, policy: dict, allowed_paths_csv: str = "", feature_id: str = "", revision: str = "main") -> list[str] | None:
@@ -1768,7 +1988,7 @@ def _run_static_gate_checks(
     warnings: list[dict] = []
     groups: tuple[tuple[str, list[dict]], ...] = (
         ("allowed_paths", check_allowed_paths(decision["changed_files"], allowed_paths)),
-        ("policy_self_protection", check_policy_self_protection(decision["changed_files"])),
+        ("policy_self_protection", check_policy_self_protection(decision["changed_files"], repo=worktree)),
         ("anti_gaming", check_anti_gaming(worktree, diff_text=diff_text) + check_ast_anti_watering(worktree, added_lines, decision["changed_files"])),
     )
     simp_v, simp_w, simplicity_stats = check_ast_simplicity(
@@ -2614,7 +2834,7 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
     violations = _staged_syntax_errors(staged_files, _staged_loader)
     cached_diff = git(repo, "diff", "--unified=0", "--no-color", "--cached").stdout
     added_lines = collect_added_lines(repo, ("--cached",), diff_text=cached_diff)
-    violations.extend(check_anti_gaming(repo, ("--cached",), diff_text=cached_diff))
+    violations.extend(check_anti_gaming(repo, ("--cached",), diff_text=cached_diff, source_loader=_staged_loader))
     violations.extend(check_ast_anti_watering(repo, added_lines, staged_files, source_loader=_staged_loader))
     simp_v, _simp_w, _stats = check_ast_simplicity(
         repo, policy, added_lines, staged_files, source_loader=_staged_loader

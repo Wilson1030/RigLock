@@ -479,6 +479,7 @@ class Phase3IntegrationTests(unittest.TestCase):
         init_proc = run_node(
             "init", "--task", "lc1", "--risk", "high",
             "--provider", "openai", "--author-dispatch-id", "auth1",
+            "--pid", str(os.getpid()),
         )
         self.assertEqual(init_proc.returncode, 0, init_proc.stderr or init_proc.stdout)
         init = json.loads(init_proc.stdout)

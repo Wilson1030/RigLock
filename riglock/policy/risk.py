@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -143,6 +144,91 @@ def cyclomatic_complexity(func_node: ast.AST) -> int:
     visitor = _CyclomaticVisitor(func_node)
     visitor.visit(func_node)
     return visitor.score
+
+
+def _segments_overlap(left: str, right: str) -> bool:
+    """Return True when two /-separated glob patterns can match at least one common path."""
+    literals = {c for c in left + right if c not in "*?"}
+    other = "\0"
+    while other in literals:
+        other += "\0"
+    alphabet = sorted(literals | {other})
+
+    def closure(pattern: str, states: set[int]) -> frozenset[int]:
+        out, stack = set(states), list(states)
+        while stack:
+            idx = stack.pop()
+            if idx < len(pattern) and pattern[idx] == "*" and idx + 1 not in out:
+                out.add(idx + 1)
+                stack.append(idx + 1)
+        return frozenset(out)
+
+    def step(pattern: str, states: frozenset[int], char: str) -> frozenset[int]:
+        nxt: set[int] = set()
+        for idx in states:
+            if idx >= len(pattern):
+                continue
+            token = pattern[idx]
+            if token == "*":
+                nxt.add(idx)
+            elif token == "?" or token == char:
+                nxt.add(idx + 1)
+        return closure(pattern, nxt)
+
+    start = (closure(left, {0}), closure(right, {0}))
+    seen, stack = {start}, [start]
+    while stack:
+        a_states, b_states = stack.pop()
+        if len(left) in a_states and len(right) in b_states:
+            return True
+        for char in alphabet:
+            na, nb = step(left, a_states, char), step(right, b_states, char)
+            if na and nb and (na, nb) not in seen:
+                seen.add((na, nb))
+                stack.append((na, nb))
+    return False
+
+
+def _glob_paths_overlap(left: str, right: str) -> bool:
+    a_parts, b_parts = left.split("/"), right.split("/")
+    memo: dict[tuple[int, int], bool] = {}
+
+    def walk(i: int, j: int) -> bool:
+        key = (i, j)
+        if key in memo:
+            return memo[key]
+        if i == len(a_parts) and j == len(b_parts):
+            result = True
+        elif i < len(a_parts) and a_parts[i] == "**":
+            result = walk(i + 1, j) or (j < len(b_parts) and walk(i, j + 1))
+        elif j < len(b_parts) and b_parts[j] == "**":
+            result = walk(i, j + 1) or (i < len(a_parts) and walk(i + 1, j))
+        elif i < len(a_parts) and j < len(b_parts):
+            result = _segments_overlap(a_parts[i], b_parts[j]) and walk(i + 1, j + 1)
+        else:
+            result = False
+        memo[key] = result
+        return result
+
+    return walk(0, 0)
+
+
+def paths_overlap(left: str, right: str) -> bool:
+    """Return True if two repo-relative paths or glob patterns can match a common file."""
+    a_norm = normalize_posix_path(str(left))
+    b_norm = normalize_posix_path(str(right))
+    a = a_norm.casefold() if os.name == "nt" else a_norm
+    b = b_norm.casefold() if os.name == "nt" else b_norm
+    if a == b:
+        return True
+    if a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/"):
+        return True
+    try:
+        if glob_match(a, b) or glob_match(b, a):
+            return True
+    except Exception:
+        pass
+    return _glob_paths_overlap(a, b)
 
 
 def _git_run(repo: Path, *args: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:

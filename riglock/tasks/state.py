@@ -7,12 +7,12 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from riglock import dispatch
-from riglock.adapters import file_lock
 from riglock.gate.contract import CheckOutcome
 from riglock.gate.engine import (
     UnifiedGateEngine,
@@ -30,7 +29,10 @@ from riglock.gate.engine import (
 )
 from riglock.gate.envelope import build_envelope
 from riglock.harnesses import git_gate
-from riglock.policy.env import scrubbed_env as scrubbed_env
+from riglock.policy.env import (
+    parse_command_argv as parse_command_argv,
+    scrubbed_env as scrubbed_env,
+)
 from riglock.policy.risk import (
     HARD_POLICY_FILES,
     RISK_RANK,
@@ -39,8 +41,10 @@ from riglock.policy.risk import (
     load_policy_bundle,
     main_feature_risk,
     numstat_totals,
+    paths_overlap as paths_overlap,
 )
 from riglock.solver import solve_tiers
+from riglock.storage.store import LeaseContentionError, StateStore
 import riglock.tasks.ledger as ledger
 
 SCHEMA = "riglock-task-v1"
@@ -48,13 +52,22 @@ ACTIVE_STATES = {"approved", "strike_1", "strike_2", "gated", "ready_to_merge"}
 DEFAULT_PROVIDER = "local"
 _GUARD_RLOCK = threading.RLock()
 _GUARD_DEPTH: dict[str, int] = {}
+_GUARD_LEASE_TTL = 30.0
+_GUARD_WAIT_TIMEOUT = 10.0
+
+
+def _db_path_for(repo: Path, root: Path, *, explicit_state_root: bool) -> Path:
+    if not explicit_state_root:
+        return repo / ".riglock" / "state.db"
+    return ledger.repo_state_dir(repo, root) / "state.db"
 
 
 @contextmanager
-def _repo_guard(repo: Path, root: Path) -> Iterator[None]:
-    """Serialize lock/state transactions across threads and processes for one repo."""
-    lock_path = ledger.repo_state_dir(repo, root) / ".tasks.lock"
-    key = str(lock_path)
+def _repo_guard(repo: Path, root: Path, *, db_path: Path | None = None) -> Iterator[None]:
+    """Serialize lock/state transactions using atomic SQLite WAL TTL leases."""
+    resolved_db = db_path if db_path is not None else (ledger.repo_state_dir(repo, root) / "state.db")
+    scope = f"repo:{repo.resolve()}"
+    key = f"{resolved_db}:{scope}"
     with _GUARD_RLOCK:
         depth = _GUARD_DEPTH.get(key, 0)
         if depth:
@@ -64,12 +77,28 @@ def _repo_guard(repo: Path, root: Path) -> Iterator[None]:
             finally:
                 _GUARD_DEPTH[key] -= 1
             return
+        store = StateStore(resolved_db)
+        owner_id = f"pid:{os.getpid()}:tid:{threading.get_ident()}:{secrets.token_hex(4)}"
+        deadline = time.monotonic() + max(0.0, _GUARD_WAIT_TIMEOUT)
+        while True:
+            try:
+                store.acquire_lease(scope, owner_id, host_pid=os.getpid(), ttl_sec=_GUARD_LEASE_TTL)
+                break
+            except LeaseContentionError as exc:
+                if time.monotonic() >= deadline:
+                    raise TaskError(
+                        "LOCK_CONTENDED",
+                        f"Repository lock '{scope}' is held by '{exc.owner_id}' (pid {exc.host_pid}).",
+                        scope=scope,
+                        owner_id=exc.owner_id,
+                    ) from exc
+                time.sleep(0.02)
         _GUARD_DEPTH[key] = 1
         try:
-            with file_lock(lock_path):
-                yield
+            yield
         finally:
             _GUARD_DEPTH.pop(key, None)
+            store.release_lease(scope, owner_id)
 
 
 class TaskError(RuntimeError):
@@ -94,33 +123,6 @@ _FP_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
 _FP_ERROR_HINT_RE = re.compile(
     r"(?:FAIL|ERROR|Error|Exception|Assertion|Assert|Traceback|SyntaxError|TypeError|ValueError|ModuleNotFoundError|ImportError|KeyError|AttributeError|exit[= ]+[1-9])"
 )
-
-
-def parse_command_argv(cmd: str | Sequence[str], *, python_exe: str | None = None) -> list[str]:
-    """Parse a command string or sequence into an argv list for shell=False execution."""
-    exe = python_exe or sys.executable
-    if isinstance(cmd, (list, tuple)):
-        argv = [str(part).replace("{PYTHON}", exe) for part in cmd if str(part)]
-    else:
-        raw = str(cmd or "").strip()
-        if not raw:
-            return []
-        placeholder = "__RIGLOCK_PYTHON_EXE__"
-        raw_sub = raw.replace("{PYTHON}", placeholder)
-        is_posix = os.name != "nt"
-        parts = shlex.split(raw_sub, posix=is_posix)
-        argv = []
-        for part in parts:
-            if not is_posix and len(part) >= 2 and part[0] == part[-1] and part[0] in {'"', "'"}:
-                part = part[1:-1]
-            if placeholder in part:
-                part = part.replace(placeholder, exe)
-            argv.append(part)
-    if argv and os.name == "nt":
-        resolved = shutil.which(argv[0])
-        if resolved:
-            argv[0] = resolved
-    return argv
 
 
 def _format_cmd_display(cmd: str | Sequence[str]) -> str:
@@ -228,14 +230,7 @@ def _pid_alive(pid: Any) -> bool:
 
 
 def _default_pid() -> int:
-    raw = (os.environ.get("RIGLOCK_PARENT_PID") or "").strip()
-    if raw:
-        try:
-            parent_pid = int(raw)
-            if parent_pid > 0:
-                return parent_pid
-        except ValueError:
-            pass
+    """Return kernel-reported parent PID (never trusts forgeable RIGLOCK_PARENT_PID)."""
     ppid = os.getppid()
     return ppid if ppid > 0 else os.getpid()
 
@@ -250,87 +245,6 @@ def _norm_path(raw: str) -> str:
 def _canonical_path(raw: str) -> str:
     path = _norm_path(raw)
     return path.casefold() if os.name == "nt" else path
-
-
-def _segments_overlap(left: str, right: str) -> bool:
-    """Return True when two /-separated glob patterns can match at least one common path."""
-    literals = {c for c in left + right if c not in "*?"}
-    other = "\0"
-    while other in literals:
-        other += "\0"
-    alphabet = sorted(literals | {other})
-
-    def closure(pattern: str, states: set[int]) -> frozenset[int]:
-        out, stack = set(states), list(states)
-        while stack:
-            idx = stack.pop()
-            if idx < len(pattern) and pattern[idx] == "*" and idx + 1 not in out:
-                out.add(idx + 1)
-                stack.append(idx + 1)
-        return frozenset(out)
-
-    def step(pattern: str, states: frozenset[int], char: str) -> frozenset[int]:
-        nxt: set[int] = set()
-        for idx in states:
-            if idx >= len(pattern):
-                continue
-            token = pattern[idx]
-            if token == "*":
-                nxt.add(idx)
-            elif token == "?" or token == char:
-                nxt.add(idx + 1)
-        return closure(pattern, nxt)
-
-    start = (closure(left, {0}), closure(right, {0}))
-    seen, stack = {start}, [start]
-    while stack:
-        a_states, b_states = stack.pop()
-        if len(left) in a_states and len(right) in b_states:
-            return True
-        for char in alphabet:
-            na, nb = step(left, a_states, char), step(right, b_states, char)
-            if na and nb and (na, nb) not in seen:
-                seen.add((na, nb))
-                stack.append((na, nb))
-    return False
-
-
-def _glob_paths_overlap(left: str, right: str) -> bool:
-    a_parts, b_parts = left.split("/"), right.split("/")
-    memo: dict[tuple[int, int], bool] = {}
-
-    def walk(i: int, j: int) -> bool:
-        key = (i, j)
-        if key in memo:
-            return memo[key]
-        if i == len(a_parts) and j == len(b_parts):
-            result = True
-        elif i < len(a_parts) and a_parts[i] == "**":
-            result = walk(i + 1, j) or (j < len(b_parts) and walk(i, j + 1))
-        elif j < len(b_parts) and b_parts[j] == "**":
-            result = walk(i, j + 1) or (i < len(a_parts) and walk(i + 1, j))
-        elif i < len(a_parts) and j < len(b_parts):
-            result = _segments_overlap(a_parts[i], b_parts[j]) and walk(i + 1, j + 1)
-        else:
-            result = False
-        memo[key] = result
-        return result
-
-    return walk(0, 0)
-
-
-def paths_overlap(left: str, right: str) -> bool:
-    a, b = _canonical_path(left), _canonical_path(right)
-    if a == b:
-        return True
-    if a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/"):
-        return True
-    try:
-        if git_gate.glob_match(a, b) or git_gate.glob_match(b, a):
-            return True
-    except Exception:
-        pass
-    return _glob_paths_overlap(a, b)
 
 
 def _clean(repo: Path) -> bool:
@@ -361,6 +275,17 @@ class TaskManager:
         self.key_file = hmac_key_file
         self.manifest = Path(manifest).expanduser().resolve() if manifest else None
         self.pid = pid
+        explicit_root = state_root is not None or bool(os.environ.get("RIGLOCK_TASK_STATE_ROOT"))
+        self.db_path = _db_path_for(self.repo, self.root, explicit_state_root=explicit_root)
+        self._store_cache: StateStore | None = None
+
+    def _store(self) -> StateStore:
+        if self._store_cache is None:
+            store = StateStore(self.db_path)
+            legacy_dir = ledger.repo_state_dir(self.repo, self.root)
+            store.migrate_legacy_state_dir(legacy_dir, repo_path=self.repo)
+            self._store_cache = store
+        return self._store_cache
 
     # --- storage -------------------------------------------------------
     def _dir(self, task_id: str) -> Path:
@@ -371,20 +296,18 @@ class TaskManager:
 
     def load(self, task_id: str) -> dict[str, Any]:
         dispatch.validate_task_id(task_id)
-        path = self._state_path(task_id)
-        if not path.is_file():
+        if not self._has_any_state():
             raise TaskError("TASK_NOT_FOUND", f"No task state for {task_id} in {self.repo}")
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise TaskError("STATE_CORRUPT", f"Could not read task state {path}: {exc}") from exc
-        if not isinstance(data, dict) or data.get("task_id") != task_id:
+        data = self._store().get_task(task_id)
+        if data is None:
+            raise TaskError("TASK_NOT_FOUND", f"No task state for {task_id} in {self.repo}")
+        if data.get("task_id") != task_id:
             raise TaskError("STATE_CORRUPT", f"Task state does not match task id {task_id}")
         return data
 
     def save(self, state: dict[str, Any]) -> None:
         state["updated_at"] = _now()
-        _write_json(self._state_path(state["task_id"]), state)
+        self._store().put_task(state["task_id"], self.repo, state)
 
     def _append_ledger(self, state: dict[str, Any], **record: Any) -> Path:
         record.setdefault("task_id", state["task_id"])
@@ -402,21 +325,12 @@ class TaskManager:
         )
 
     def _all_states(self) -> list[dict[str, Any]]:
-        base = ledger.repo_state_dir(self.repo, self.root)
-        if not base.is_dir():
+        if not self._has_any_state():
             return []
-        states: list[dict[str, Any]] = []
-        for path in sorted(base.glob("*/state.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(data, dict) and data.get("task_id"):
-                states.append(data)
-        return states
+        return self._store().list_tasks(repo_path=self.repo)
 
     def _guard(self) -> AbstractContextManager[None]:
-        return _repo_guard(self.repo, self.root)
+        return _repo_guard(self.repo, self.root, db_path=self.db_path)
 
     # --- locks ---------------------------------------------------------
     def _release_lock(self, state: dict[str, Any]) -> None:
@@ -505,7 +419,15 @@ class TaskManager:
                 "paths": lock.get("paths", []), "acquired_at": lock.get("acquired_at", ""),
                 "stale": bool(lock.get("stale"))}
 
+    def _has_any_state(self) -> bool:
+        if self.db_path.is_file():
+            return True
+        legacy_dir = ledger.repo_state_dir(self.repo, self.root)
+        return legacy_dir.is_dir() and any(legacy_dir.glob("*/state.json"))
+
     def stale_locks(self) -> list[dict[str, Any]]:
+        if not self._has_any_state():
+            return []
         with self._guard():
             return self._stale_locks_locked()
 

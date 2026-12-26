@@ -9,7 +9,7 @@ RigLock is organized into three decoupled layers so host conventions, model rout
 The commands below run from a source checkout. Replace `project`, its manifest path and the example feature with your own paths and ID. Installed host instructions supply the harness directory. From that directory you can run each script directly with Python.
 
 ```sh
-python -B -m riglock.harnesses.ped_dispatch --manifest project/.riglock/manifest.json --role BUILD
+python -B -m riglock solve --providers openai anthropic
 python -B -m riglock.harnesses.context_slice --repo project --validate-map
 python -B -m riglock.harnesses.context_slice --repo project --feature checkout --compact
 python -B -m riglock.harnesses.context_slice --repo project --feature checkout

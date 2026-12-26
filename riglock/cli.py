@@ -360,6 +360,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench = sub.add_parser("benchmark", help="Step 11 reproducible multi-feature closed-loop benchmark")
     p_bench.add_argument("--json", action="store_true", help="Emit JSON result")
     p_bench.add_argument("--keep", action="store_true", help="Keep the temporary benchmark repository")
+
+    p_policy = sub.add_parser("policy", help="Manage signed policy/test edit authorization tickets")
+    pol_sub = p_policy.add_subparsers(dest="policy_command", required=True)
+    p_pol_auth = pol_sub.add_parser("authorize", help="Issue a signed single-use HMAC authorization ticket")
+    p_pol_auth.add_argument("--edit", action="store_true", required=True, help="Authorize editing protected/test paths")
+    p_pol_auth.add_argument("--paths", nargs="+", required=True, help="Relative path(s) or glob(s) to authorize")
+    p_pol_auth.add_argument("--ttl", default="10m", help="Ticket lifetime (e.g., 10m, 30s, 1h; default: 10m)")
+    p_pol_auth.add_argument("--scope", choices=["policy_edit", "test_edit", "both"], default="both")
+    p_pol_auth.add_argument("--repo", default=".", help="Target Git repository")
+    p_pol_auth.add_argument("--hmac-key-file", default=None, help="External coordinator HMAC key file")
+    p_pol_auth.add_argument("--json", action="store_true", help="Emit JSON result")
     return parser
 
 
@@ -613,6 +624,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 offline=bool(getattr(args, "offline", False)),
                 dry_run=bool(getattr(args, "dry_run", False)),
             )
+
+    if args.command == "policy":
+        from riglock.policy.authorization import issue_authorization_ticket
+
+        try:
+            ticket = issue_authorization_ticket(
+                args.repo,
+                paths=list(args.paths),
+                scope=args.scope,
+                ttl=args.ttl,
+                key_file=args.hmac_key_file,
+            )
+        except Exception as exc:
+            return _emit_json({"status": "fail", "code": "POLICY_AUTH_ERROR", "error": str(exc)})
+        payload = {"status": "pass", "ticket": ticket, "path": str((Path(args.repo).resolve() / ".riglock" / "authorization.json"))}
+        if args.json:
+            return _emit_json(payload)
+        print(f"Authorized {ticket['paths']} until {ticket['expires_at']} (head={ticket['head_sha'][:12]})")
+        return 0
 
     if args.command == "task":
         return _run_task_command(args)

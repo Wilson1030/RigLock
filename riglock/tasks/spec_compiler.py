@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from riglock.harnesses import context_slice
+from riglock.policy.assertions import is_trivial_py_assert, is_trivial_unittest_assert
+from riglock.policy.env import parse_command_argv, scrubbed_env
+from riglock.policy.risk import paths_overlap as _policy_paths_overlap
 from riglock.tasks._paths import _is_junction
-from riglock.tasks import proof
-from riglock.tasks.state import parse_command_argv, scrubbed_env
 
 FEATURE_MAP_REL = context_slice.FEATURE_MAP_REL
 CASE_CATEGORIES = ("happy", "edge", "error")
@@ -119,7 +120,7 @@ class _AssertionCounter(ast.NodeVisitor):
         return
 
     def visit_Assert(self, node: ast.Assert) -> None:  # noqa: N802
-        if not proof._is_trivial_py_assert(node):
+        if not is_trivial_py_assert(node):
             self.count += 1
 
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
@@ -127,7 +128,7 @@ class _AssertionCounter(ast.NodeVisitor):
         if isinstance(fn, ast.Attribute):
             attr = fn.attr
             if attr.startswith("assert") or attr == "raises":
-                if not proof._is_trivial_unittest_assert(attr, node):
+                if not is_trivial_unittest_assert(attr, node):
                     self.count += 1
         elif isinstance(fn, ast.Name) and fn.id == "raises":
             self.count += 1
@@ -1191,10 +1192,8 @@ def validate_closed_loop_contract(repo: str | Path) -> dict[str, Any]:
 
 
 def _paths_overlap(left: str, right: str) -> bool:
-    from riglock.tasks.state import paths_overlap
-
     try:
-        return bool(paths_overlap(left, right))
+        return bool(_policy_paths_overlap(left, right))
     except Exception:
         return context_slice._norm(left) == context_slice._norm(right)
 

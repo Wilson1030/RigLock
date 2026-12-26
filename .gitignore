@@ -1,6 +1,9 @@
 __pycache__/
 *.py[cod]
 node_modules/
+.riglock/state.db
+.riglock/state.db-wal
+.riglock/state.db-shm
 dist/
 dist-release/
 .riglock_secrets/
