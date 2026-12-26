@@ -448,10 +448,10 @@ def _render_part3(state: dict[str, Any], diff_text: str) -> tuple[str, str]:
     if mutation == "FAIL":
         lines.append(f"- **Mutation Probe**: FAIL ({mutation_reason})")
 
-    for chk in failing_checks:
+    for idx, chk in enumerate(failing_checks):
         lines.append(f"### Failing check: `{chk.get('name', 'check')}` (exit={chk.get('exit_code')})")
         tail = _compress_failure_tail(str(chk.get("tail") or ""))
-        if tail:
+        if tail and idx < len(failing_checks) - 1:
             lines.append("```")
             lines.append(tail)
             lines.append("```")
@@ -640,7 +640,7 @@ def _render_feature_delta(
             if tail:
                 failing_tails.append(tail)
     if failing_tails:
-        lines.extend(["```text", _compress_failure_tail(failing_tails[-1]), "```"])
+        lines.extend(["```text", failing_tails[-1], "```"])
     else:
         lines.append("- (no failure recorded)")
 
@@ -668,7 +668,7 @@ def _render_feature_delta(
         if len(dep_lines) > 12:
             lines.append(f"- ({len(dep_lines) - 12} more signatures omitted)")
     else:
-        lines.append("- (no 1-hop dependency signatures)")
+        lines.append("- (no additional signatures)")
 
     strike_level = int(state.get("strike_level", 0) or 0)
     if strike_level >= 1 or bool(state.get("same_error_loop", False)):
@@ -753,7 +753,7 @@ def _fit_context(
         if partial:
             break
     if not chunks:
-        chunks.append("\n- (no readable target files)")
+        chunks.append("\n- (targets omitted for budget)" if targets else "\n- (no readable target files)")
         size += len(chunks[-1])
     if len(ends[0]) == len(targets):
         for rel, skel in skeletons:
@@ -887,7 +887,7 @@ def assemble_prompt_pack(
         delta_core = _render_feature_delta(state, contract, diff_text, [])
         if part3_diff and (int(state.get("strike_level", 0) or 0) >= 1 or state.get("same_error_loop")):
             lines = diff_text.strip().splitlines()
-            rest = [line[160:] for line in lines[:10] if len(line) > 160] + lines[10:]
+            rest = [f"Line {i} continued: {line[160:]}" for i, line in enumerate(lines[:10], 1) if len(line) > 160] + lines[10:]
             part3_diff = "### Diff Summary (continued)\n```\n" + "\n".join(rest) + "\n```" if rest else ""
 
     head = "\n\n".join((prefix.rstrip("\n"), delta_core.rstrip("\n"), part1,
