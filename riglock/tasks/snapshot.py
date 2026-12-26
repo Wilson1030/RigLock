@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -42,11 +43,11 @@ def _violation(rule_id: str, reason: str, *, file: str = FEATURE_MAP_REL, featur
 
 def _resolve_out(root: Path, out_path: str | Path | None) -> Path:
     if out_path is None or str(out_path).strip() == "":
-        return (root / DEFAULT_SNAPSHOT_REL).resolve()
+        return root / DEFAULT_SNAPSHOT_REL
     candidate = Path(out_path).expanduser()
     if not candidate.is_absolute():
         candidate = root / candidate
-    return candidate.resolve()
+    return candidate.parent.resolve() / candidate.name
 
 
 def verify_snapshot_file(path: str | Path) -> dict[str, Any]:
@@ -59,7 +60,7 @@ def verify_snapshot_file(path: str | Path) -> dict[str, Any]:
         return {"status": "fail", "code": "SNAPSHOT_MISSING", "error": f"Snapshot not found: {target}"}
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return {"status": "fail", "code": "SNAPSHOT_CORRUPT", "error": str(exc)}
     if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
         return {"status": "fail", "code": "SNAPSHOT_SCHEMA", "error": f"Expected schema {SNAPSHOT_SCHEMA!r}."}
@@ -127,6 +128,23 @@ def _confirmation_view(
         "automatic_defaults": automatic_defaults,
         "questions_closed_after_confirmation": questions_closed,
     }
+
+
+def _publish_snapshot(target: Path, snapshot: Mapping[str, Any]) -> bool:
+    """Publish only complete bytes. A competing writer owns an existing name."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            json.dump(snapshot, tmp, indent=2, sort_keys=True, ensure_ascii=False)
+            tmp.write("\n")
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def build_confirmation_snapshot(
@@ -251,56 +269,38 @@ def build_confirmation_snapshot(
             "error": f"Refusing to write a snapshot through a symlink: {target}",
             "violations": [_violation("SNAPSHOT_PATH_UNSAFE", f"Snapshot path is a symlink: {target}")],
         }
-    if target.is_file():
-        existing = verify_snapshot_file(target)
-        existing_sha = str((existing.get("snapshot") or {}).get("snapshot_sha256") or "")
-        if existing.get("status") == "pass" and existing_sha == snapshot["snapshot_sha256"]:
-            return {
-                "status": "pass",
-                "code": "SNAPSHOT_UNCHANGED",
-                "snapshot_path": str(target),
-                "snapshot_sha256": snapshot["snapshot_sha256"],
-                "snapshot": snapshot,
-                "checks": {
-                    "contract": contract_res["status"],
-                    "red_baseline": red_res["status"],
-                    "rendered_docs": render_check["status"],
-                },
-            }
-        return {
-            "status": "fail",
-            "code": "SNAPSHOT_IMMUTABLE",
-            "error": (
-                "An existing confirmation snapshot differs from this contract; snapshots are immutable. "
-                f"Remove {target} explicitly before re-confirming."
-            ),
-            "snapshot_path": str(target),
-            "existing_sha256": existing_sha,
-            "new_sha256": snapshot["snapshot_sha256"],
-            "violations": [_violation(
-                "SNAPSHOT_IMMUTABLE",
-                f"Existing snapshot {existing_sha[:12]} cannot be replaced by {snapshot['snapshot_sha256'][:12]}.",
-                file=renderer.DEFAULT_OUT_DIR_REL,
-            )],
-        }
-
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
-        tmp.write_text(
-            json.dumps(snapshot, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp, target)
+        published = _publish_snapshot(target, snapshot)
     except OSError as exc:
         return {
             "status": "fail", "code": "SNAPSHOT_WRITE_FAILED", "error": str(exc),
             "violations": [_violation("SNAPSHOT_WRITE_FAILED", str(exc))],
         }
 
+    if not published:
+        existing = verify_snapshot_file(target)
+        existing_sha = existing.get("snapshot_sha256", "")
+        if existing_sha != snapshot["snapshot_sha256"]:
+            return {
+                "status": "fail",
+                "code": "SNAPSHOT_IMMUTABLE",
+                "error": (
+                    "An existing confirmation snapshot differs from this contract; snapshots are immutable. "
+                    f"Remove {target} explicitly before re-confirming."
+                ),
+                "snapshot_path": str(target),
+                "existing_sha256": existing_sha,
+                "new_sha256": snapshot["snapshot_sha256"],
+                "violations": [_violation(
+                    "SNAPSHOT_IMMUTABLE",
+                    f"Existing snapshot {existing_sha[:12]} cannot be replaced by {snapshot['snapshot_sha256'][:12]}.",
+                    file=renderer.DEFAULT_OUT_DIR_REL,
+                )],
+            }
+
     return {
         "status": "pass",
-        "code": "CONFIRMED",
+        "code": "CONFIRMED" if published else "SNAPSHOT_UNCHANGED",
         "snapshot_path": str(target),
         "snapshot_sha256": snapshot["snapshot_sha256"],
         "snapshot": snapshot,

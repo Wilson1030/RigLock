@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import multiprocessing
 import re
 import shutil
 import subprocess
@@ -1261,7 +1262,55 @@ class TestItem7Prompt(unittest.TestCase):
             self.assertNotIn("line 0: failure detail", shot1["prompt"])
 
 
+def _publish_snapshot(repo, target, barrier, results):
+    from unittest.mock import patch
+
+    publish = snapshot.os.link
+    replace = snapshot.os.replace
+
+    def synchronized(fn):
+        def write(src, dst):
+            if Path(dst) == target:
+                barrier.wait(timeout=30)
+            return fn(src, dst)
+        return write
+
+    with patch.object(snapshot.os, "link", synchronized(publish)), patch.object(
+        snapshot.os, "replace", synchronized(replace)
+    ):
+        result = snapshot.build_confirmation_snapshot(repo, out_path=target)
+        results.put((result["code"], result.get("snapshot_sha256")))
+
+
 class TestItem8SnapshotConfirm(unittest.TestCase):
+    def test_concurrent_publish(self):
+        ctx = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            first = _prepared_repo(root / "a")
+            other = _prepared_repo(root / "b")
+            path = other / ".project/FEATURE_MAP.json"
+            contract = json.loads(path.read_text(encoding="utf-8"))
+            contract["goal"] = "A different confirmation contract."
+            path.write_text(json.dumps(contract), encoding="utf-8")
+            renderer.render_and_write(other)
+            for second, expected in [(first, "SNAPSHOT_UNCHANGED"), (other, "SNAPSHOT_IMMUTABLE")]:
+                with self.subTest(expected=expected):
+                    target = root / (expected + ".json")
+                    barrier, results = ctx.Barrier(2), ctx.Queue()
+                    workers = [ctx.Process(target=_publish_snapshot, args=(r, target, barrier, results))
+                               for r in (first, second)]
+                    for worker in workers:
+                        worker.start()
+                    for worker in workers:
+                        worker.join(45)
+                        self.assertEqual(worker.exitcode, 0)
+                    rows = [results.get(timeout=5) for _ in workers]
+                    self.assertCountEqual([code for code, _ in rows], ["CONFIRMED", expected])
+                    self.assertEqual(snapshot.verify_snapshot_file(target)["snapshot_sha256"], dict(rows)["CONFIRMED"])
+                    self.assertFalse(list(root.glob("*.tmp")))
+
+
     def test_confirm_writes_immutable_snapshot_with_hashes_and_confirmation_view(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = _prepared_repo(Path(td))
