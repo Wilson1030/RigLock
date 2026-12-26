@@ -667,36 +667,36 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
         self.assertEqual(self._check("interpolation-block.js", block_comment), [])
 
     def test_jsx_text_and_expression_comments_in_scanner_and_staged_gate(self):
-        display = 'const view = <><div title="// CHANGED: attribute">// CHANGED: displayed text</div></>;\n'
-        comments = (
+        assigned = 'const view = <><div title="// CHANGED: attribute">// CHANGED: displayed text</div></>;\n'
+        expression = (
             "const view = <div>{/* CHANGED: expression block */}\n"
             "  {value // CHANGED: expression line\n"
             "  }<Nested />\n"
             "</div>; // CHANGED: outside\n"
         )
         for suffix in ("jsx", "tsx"):
-            name = f"view.{suffix}"
-            with self.subTest(file=name), tempfile.TemporaryDirectory() as tmp:
-                repo = Path(tmp)
-                _init_repo(repo, {"README.md": "base\n"})
-                self.assertEqual(self._check(name, display), [])
-                display = "export default <div>// CHANGED: displayed text</div>;\n"
-                comments = comments.replace("const view = ", "export default ")
-                self.assertEqual(self._check(name, display), [])
-                for expr in ("value.default / n", "<T,>(x: T) => x"):
-                    self.assertTrue(self._check(name, expr + " // CHANGED: marker"))
-                self.assertEqual(sqg.detect_comment_noise(name, [(10, display.rstrip("\n"))]), [])
-                added = list(enumerate(comments.splitlines(), 10))
-                self.assertEqual([v["line"] for v in sqg.detect_comment_noise(name, added)], [10, 11, 13])
-                _write_files(repo, {name: display})
-                _git(repo, "add", name)
-                self.assertEqual(_pre_commit(repo)[0], 0)
-                self.assertEqual([v["line"] for v in self._check(name, comments)], [1, 2, 4])
-                _write_files(repo, {name: comments})
-                _git(repo, "add", name)
-                rc, payload = _pre_commit(repo)
-                self.assertEqual(rc, 1)
-                self.assertEqual([v["line"] for v in payload["violations"]], [1, 2, 4])
+            for declaration in ("const view = ", "export default "):
+                name = f"view.{suffix}"
+                display = assigned if declaration == "const view = " else "export default <div>// CHANGED: displayed text</div>;\n"
+                comments = expression.replace("const view = ", declaration)
+                with self.subTest(file=name, declaration=declaration), tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    _init_repo(repo, {"README.md": "base\n"})
+                    self.assertEqual(self._check(name, display), [])
+                    for expr in ("value.default / n", "<T,>(x: T) => x"):
+                        self.assertTrue(self._check(name, expr + " // CHANGED: marker"))
+                    self.assertEqual(sqg.detect_comment_noise(name, [(10, display.rstrip("\n"))]), [])
+                    added = list(enumerate(comments.splitlines(), 10))
+                    self.assertEqual([v["line"] for v in sqg.detect_comment_noise(name, added)], [10, 11, 13])
+                    _write_files(repo, {name: display})
+                    _git(repo, "add", name)
+                    self.assertEqual(_pre_commit(repo)[0], 0)
+                    self.assertEqual([v["line"] for v in self._check(name, comments)], [1, 2, 4])
+                    _write_files(repo, {name: comments})
+                    _git(repo, "add", name)
+                    rc, payload = _pre_commit(repo)
+                    self.assertEqual(rc, 1)
+                    self.assertEqual([v["line"] for v in payload["violations"]], [1, 2, 4])
 
     def test_js_lexical_cases_blocked_by_staged_gate(self):
         cases = {
