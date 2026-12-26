@@ -365,6 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _emit_json(payload: object) -> int:
     print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if isinstance(payload, dict) and "status" in payload:
+        status_raw = str(payload.get("status") or "").strip().lower()
+        if status_raw in {"fail", "blocked", "error", "audit_required"}:
+            from riglock.gate.envelope import exit_code_for_status
+
+            return exit_code_for_status(status_raw)
     return 0
 
 
@@ -573,7 +579,11 @@ def _run_task_command(args: argparse.Namespace) -> int:
                          indent=2, ensure_ascii=False))
         return 1
     print(json.dumps(out, indent=2, ensure_ascii=False))
-    return 0 if out.get("status") != "fail" else 1
+    if out.get("status") in {"fail", "blocked", "error", "audit_required"}:
+        from riglock.gate.envelope import exit_code_for_status
+
+        return exit_code_for_status(str(out["status"]))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -621,8 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({"status": "fail", "code": "CI_VERIFY_ERROR", "error": str(exc)},
                              indent=2, ensure_ascii=False))
             return 1
-        _emit_json(out)
-        return 0 if out["status"] == "pass" else 1
+        return _emit_json(out)
 
     if args.command == "verify-batch":
         from riglock.tasks.verdict_collection import verify_verdict_collection
@@ -640,8 +649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 label, disp, path_str = f"verifier_{idx + 1}", fallback_disp, raw_artifact
             entries.append((label, disp, path_str))
         out = verify_verdict_collection(entries)
-        _emit_json(out)
-        return 0 if out["status"] == "pass" else 1
+        return _emit_json(out)
 
     if args.command == "promote":
         from riglock.tasks.promote import promote_failure_pattern, render_promote_text
@@ -666,8 +674,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit_json(out)
             return 0
         out = check_ratchet(args.repo)
-        _emit_json(out)
-        return 0 if out["status"] == "pass" else 1
+        return _emit_json(out)
 
     if args.command == "render":
         from riglock.tasks import renderer
@@ -720,8 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit_json(out)
             return 0 if out["status"] == "pass" else 1
         out = check_invariants(args.repo)
-        _emit_json(out)
-        return 0 if out["status"] == "pass" else 1
+        return _emit_json(out)
 
     if args.command == "queue":
         from riglock.tasks.queue import QueueRunner, load_executor, queue_status, render_queue_text

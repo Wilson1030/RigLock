@@ -21,14 +21,30 @@ from typing import Any
 
 from riglock import dispatch
 from riglock.adapters import file_lock
+from riglock.gate.contract import CheckOutcome
+from riglock.gate.engine import (
+    UnifiedGateEngine,
+    run_invariants_outcome,
+    run_public_signature_lock_outcome,
+    run_ratchet_outcome,
+)
+from riglock.gate.envelope import build_envelope
 from riglock.harnesses import git_gate
+from riglock.policy.env import scrubbed_env as scrubbed_env
+from riglock.policy.risk import (
+    HARD_POLICY_FILES,
+    RISK_RANK,
+    classify_risk,
+    is_protected_decision,
+    load_policy_bundle,
+    main_feature_risk,
+    numstat_totals,
+)
 from riglock.solver import solve_tiers
 import riglock.tasks.ledger as ledger
 
 SCHEMA = "riglock-task-v1"
 ACTIVE_STATES = {"approved", "strike_1", "strike_2", "gated", "ready_to_merge"}
-HARD_POLICY_FILES = {git_gate.POLICY, git_gate.VERIFY, "RISK_POLICY.json", "VERIFY_COMMANDS.json"}
-RISK_RANK = git_gate.RISK_RANK
 DEFAULT_PROVIDER = "local"
 _GUARD_RLOCK = threading.RLock()
 _GUARD_DEPTH: dict[str, int] = {}
@@ -69,27 +85,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-_SAFE_ENV_KEYS = frozenset({
-    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
-    "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "PYTHONPATH",
-    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "NODE_PATH",
-    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-    "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
-    "PROCESSOR_ARCHITECTURE", "TERM", "COLORTERM", "USER", "USERNAME",
-    "LOGNAME", "SHELL", "PWD", "SHLVL",
-})
-_SAFE_ENV_PREFIXES = ("LC_", "GIT_")
-_SECRET_ENV_SUFFIXES = (
-    "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD",
-    "_CREDENTIAL", "_CREDENTIALS",
-)
-_SECRET_ENV_PREFIXES = (
-    "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "DEEPSEEK_", "XAI_", "GROK_",
-    "AZURE_OPENAI_", "GOOGLE_API_", "RIGLOCK_HMAC_", "HF_TOKEN",
-    "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "GIT_ASKPASS",
-    "GIT_CONFIG_VALUE_", "GIT_HTTP_EXTRAHEADER",
-)
-
 _FP_ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
 _FP_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b")
 _FP_DUR_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|min|mins)\b", re.IGNORECASE)
@@ -99,44 +94,6 @@ _FP_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
 _FP_ERROR_HINT_RE = re.compile(
     r"(?:FAIL|ERROR|Error|Exception|Assertion|Assert|Traceback|SyntaxError|TypeError|ValueError|ModuleNotFoundError|ImportError|KeyError|AttributeError|exit[= ]+[1-9])"
 )
-
-
-def _is_secret_env_name(name: str) -> bool:
-    upper = name.upper()
-    if upper in {"GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN"}:
-        return True
-    if any(upper.startswith(prefix) for prefix in _SECRET_ENV_PREFIXES):
-        return True
-    if any(upper.endswith(suffix) for suffix in _SECRET_ENV_SUFFIXES):
-        return True
-    return False
-
-
-def scrubbed_env(
-    allow_env: Sequence[str] = (),
-    *,
-    extra: Mapping[str, str] | None = None,
-    base: Mapping[str, str] | None = None,
-) -> dict[str, str]:
-    """Return a clean-room environment dict with only safe OS/runtime/git vars plus allow_env."""
-    source = os.environ if base is None else base
-    allow_upper = {str(k).strip().upper() for k in allow_env if str(k).strip()}
-    cleaned: dict[str, str] = {}
-    for key, value in source.items():
-        if value is None:
-            continue
-        upper = key.upper()
-        if upper in allow_upper:
-            cleaned[key] = str(value)
-            continue
-        if _is_secret_env_name(upper):
-            continue
-        if upper in _SAFE_ENV_KEYS or any(upper.startswith(p) for p in _SAFE_ENV_PREFIXES):
-            cleaned[key] = str(value)
-    if extra:
-        for key, value in extra.items():
-            cleaned[key] = str(value)
-    return cleaned
 
 
 def parse_command_argv(cmd: str | Sequence[str], *, python_exe: str | None = None) -> list[str]:
@@ -614,44 +571,34 @@ class TaskManager:
 
     def _load_policy(self, main_sha: str, state: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Load risk policy and verification commands strictly from pinned baseline snapshot or git object."""
-        try:
-            policy = {**git_gate.DEFAULT_POLICY, **git_gate.main_json(self.repo, git_gate.POLICY, main_sha)}
-        except git_gate.GateError:
-            policy = dict(git_gate.DEFAULT_POLICY)
-        if isinstance(state, Mapping):
-            pinned = state.get("pinned_verify_commands")
-            pinned_base = str(state.get("pinned_verify_base_sha") or "")
-            if isinstance(pinned, list) and pinned and pinned_base == main_sha:
-                return policy, [dict(item) for item in pinned if isinstance(item, Mapping)]
-        try:
-            commands = git_gate.main_json(self.repo, git_gate.VERIFY, main_sha).get("commands", [])
-        except git_gate.GateError:
-            commands = []
-        if not isinstance(commands, list) or not commands:
-            commands = list(git_gate.DEFAULT_VERIFY["commands"])
-        return policy, [dict(item) for item in commands if isinstance(item, Mapping)]
+        pinned = state.get("pinned_verify_commands") if isinstance(state, Mapping) else None
+        pinned_base = str(state.get("pinned_verify_base_sha") or "") if isinstance(state, Mapping) else ""
+        return load_policy_bundle(
+            self.repo,
+            main_sha,
+            pinned_commands=pinned if isinstance(pinned, list) else None,
+            pinned_base_sha=pinned_base,
+        )
 
     def _risk_from_decision(self, state: dict[str, Any], decision: dict[str, Any],
                             policy: dict[str, Any] | None = None, override: str | None = None,
-                            main_sha: str | None = None) -> tuple[str, bool]:
-        files = set(decision.get("changed_files", []))
-        protected = bool(
-            decision.get("protected_hits") or decision.get("policy_touched")
-            or decision.get("tests_edited") or (files & HARD_POLICY_FILES)
-        )
-        computed = "high" if protected else ("standard" if decision.get("reasons") else "fast")
+                            main_sha: str | None = None, *, assertion_preserved: bool = True) -> tuple[str, bool]:
+        protected = is_protected_decision(decision) or (not assertion_preserved)
         feature_risk = ""
         if main_sha:
             try:
-                feature_risk = str(git_gate._main_feature_risk(
-                    self.repo, str(state.get("feature") or ""), main_sha) or "").lower()
+                feature_risk = main_feature_risk(self.repo, str(state.get("feature") or ""), main_sha)
             except Exception:
                 feature_risk = ""
-        candidates = [computed, str((policy or {}).get("risk_tier") or "").lower(), feature_risk,
-                      str(state.get("requested_risk") or "").lower(),
-                      str(state.get("risk") or "").lower(), str(override or "").lower()]
-        valid = [c for c in candidates if c in RISK_RANK]
-        risk = max(valid, key=lambda c: RISK_RANK[c]) if valid else "fast"
+        # Deliberately omit previous state["risk"] so fixing a risky diff unsticks risk tier.
+        risk = classify_risk(
+            decision,
+            policy=policy,
+            feature_risk=feature_risk,
+            requested_risk=str(state.get("requested_risk") or ""),
+            override_risk=str(override or ""),
+            assertion_preserved=assertion_preserved,
+        )
         return risk, protected
 
     # --- worktree ------------------------------------------------------
@@ -992,43 +939,198 @@ class TaskManager:
         state["pinned_verify_base_sha"] = main_sha
         state["pinned_verify_commands"] = [dict(item) for item in commands]
         revision = f"{main_sha}..{head}"
-        totals = git_gate._numstat_totals(worktree, revision)
+        totals = numstat_totals(worktree, revision)
         decision = git_gate.classify(worktree, policy, totals, revision)
-        computed_risk, protected = self._risk_from_decision(state, decision, policy, risk, main_sha)
 
         assert_res = proof.check_assertion_preservation(worktree, main_sha, head)
         state["assertion_preserved"] = assert_res["assertion_preserved"]
         state["assertion_issues"] = assert_res["issues"]
-        if not assert_res["assertion_preserved"]:
-            computed_risk = "high"
-            protected = True
+        computed_risk, protected = self._risk_from_decision(
+            state, decision, policy, risk, main_sha,
+            assertion_preserved=bool(assert_res["assertion_preserved"]),
+        )
 
         state["risk"] = computed_risk
         state["head_sha"], state["main_sha"] = head, main_sha
         state["gate_attempts"] = int(state.get("gate_attempts", 0)) + 1
         attempt = state["gate_attempts"]
 
+        # Capture tree fingerprint before executing checks for tree_stability verification.
+        pre_fp = git_gate.compute_tree_fingerprint(worktree)
+
         ok, checks, log_path = self._run_checks(worktree, commands, timeout, attempt, allow_env=allow_env)
-        inv_res = invariants.check_invariants(worktree)
-        state["invariants_passed"] = (inv_res["status"] == "pass")
-        if inv_res["status"] != "pass":
+        engine = UnifiedGateEngine()
+
+        def _assert_outcome() -> CheckOutcome:
+            passed = bool(assert_res.get("assertion_preserved", True))
+            viols = tuple(
+                {"code": "ASSERTION_NOT_PRESERVED", "file": str(i.get("file", ".")), "detail": str(i.get("detail", ""))}
+                for i in (assert_res.get("issues") or ())
+            )
+            return CheckOutcome(id="assertion_preservation", status="pass" if passed else "fail",
+                                violations=viols, evidence={"files_checked": assert_res.get("files_checked", [])})
+
+        def _static_quality_outcome() -> CheckOutcome:
+            sq_viols, sq_status = git_gate._run_static_quality_check(
+                worktree, policy, decision.get("changed_files", []),
+                main_rules=git_gate._pinned_boundary_rules(self.repo, main_sha),
+                local_root=self.repo,
+            )
+            st_raw = str(sq_status.get("status", "PASS")).lower()
+            st_cov = "skipped" if st_raw == "skip" else ("pass" if st_raw == "pass" else "fail")
+            viols = tuple(
+                {"code": str(v.get("rule_id", "STATIC_QUALITY_FAIL")), "file": str(v.get("file", ".")),
+                 "detail": str(v.get("reason", "Static quality gate violation."))}
+                for v in sq_viols
+            )
+            return CheckOutcome(id="static_quality_gate", status=st_cov, violations=viols, evidence=dict(sq_status))
+
+        def _tree_stability_outcome() -> CheckOutcome:
+            post_fp = git_gate.compute_tree_fingerprint(worktree)
+            is_clean = _clean(worktree)
+            stable = (pre_fp["head"] == head and post_fp == pre_fp and is_clean)
+            viols = () if stable else (
+                {"code": "TREE_UNSTABLE", "file": ".", "detail": "Task HEAD or worktree changed during gate verification."},
+            )
+            return CheckOutcome(
+                id="tree_stability",
+                status="pass" if stable else "fail",
+                violations=viols,
+                evidence={"head": post_fp["head"], "diff_sha256": post_fp["diff_sha256"], "clean": is_clean},
+            )
+
+        def _verify_cmd_outcome() -> CheckOutcome:
+            failing = [c for c in checks if int(c.get("exit_code", 0) or 0) != 0]
+            viols = tuple(
+                {"code": "GATE_COMMAND_FAILED", "file": ".", "detail": f"{c.get('name')}: exit={c.get('exit_code')}"}
+                for c in failing
+            )
+            return CheckOutcome(id="verify_commands", status="pass" if ok else "fail",
+                                violations=viols, evidence={"commands": len(checks)})
+
+        def _hmac_gate_outcome() -> CheckOutcome:
+            if not ok:
+                return CheckOutcome(id="hmac_verification", status="skipped", evidence={"reason": "checks failed"})
+            signed_payload = {
+                "task_id": task_id,
+                "head_sha": head,
+                "main_sha": main_sha,
+                "diff_sha256": pre_fp["diff_sha256"],
+                "risk": computed_risk,
+                "author_dispatch_id": current_dispatch,
+            }
+            sig = dispatch.sign_record(
+                signed_payload, key_file=self.key_file, repo_root=self.repo, kind="gate"
+            )
+            verified = dispatch.verify_record(
+                signed_payload, sig, key_file=self.key_file, repo_root=self.repo, kind="gate"
+            )
+            receipt_file = self._dir(task_id) / "gate_receipt.json"
+            receipt_file.parent.mkdir(parents=True, exist_ok=True)
+            receipt_record = {**signed_payload, "hmac_sha256": sig}
+            receipt_file.write_text(json.dumps(receipt_record, indent=2) + "\n", encoding="utf-8")
+            state["gate_hmac_sha256"] = sig if verified else ""
+            state["gate_hmac_verified"] = bool(verified)
+            return CheckOutcome(
+                id="hmac_verification",
+                status="pass" if verified else "fail",
+                violations=() if verified else ({"code": "GATE_HMAC_INVALID", "file": ".", "detail": "Gate receipt HMAC verification failed."},),
+                evidence={"hmac_sha256": sig[:16] if verified else "", "verified": bool(verified)},
+            )
+
+        changed_py_files = [
+            f for f in decision.get("changed_files", [])
+            if str(f).endswith(".py") and (worktree / str(f)).is_file()
+        ]
+        if not ok:
+            mutation, mutation_reason = ("SKIP", "gate checks failed")
+        elif not changed_py_files:
+            mutation, mutation_reason = ("SKIP", "no Python files changed")
+        else:
+            mutation, mutation_reason = ("SKIP", f"risk_tier is {computed_risk}")
+
+        def _mutation_outcome() -> CheckOutcome:
+            nonlocal mutation, mutation_reason
+            if not ok:
+                return CheckOutcome(id="mutation_probe", status="skipped", evidence={"reason": mutation_reason})
+            mutation, mutation_reason = self._run_mutation(
+                worktree, decision.get("changed_files", []), computed_risk, policy, commands, main_sha, timeout,
+                allow_env=allow_env,
+            )
+            if mutation == "FAIL":
+                return CheckOutcome(
+                    id="mutation_probe",
+                    status="fail",
+                    violations=({"code": "MUTATION_FAILED", "file": ".", "detail": mutation_reason},),
+                    evidence={"status": mutation, "reason": mutation_reason},
+                )
+            st = "skipped" if mutation == "SKIP" else "pass"
+            return CheckOutcome(id="mutation_probe", status=st, evidence={"status": mutation, "reason": mutation_reason})
+
+        # Run core unified checks via UnifiedGateEngine.
+        outcomes = engine.run(
+            engine="task_gate",
+            risk_tier=computed_risk,
+            handlers={
+                "assertion_preservation": _assert_outcome,
+                "invariants": lambda: run_invariants_outcome(worktree),
+                "ratchet": lambda: run_ratchet_outcome(worktree),
+                "static_quality_gate": _static_quality_outcome,
+                "public_signature_lock": lambda: run_public_signature_lock_outcome(worktree),
+                "tree_stability": _tree_stability_outcome,
+                "verify_commands": _verify_cmd_outcome,
+                "mutation_probe": _mutation_outcome,
+                "hmac_verification": _hmac_gate_outcome,
+            },
+        )
+        outcome_map = {o.id: o for o in outcomes}
+        inv_outcome = outcome_map.get("invariants")
+        state["invariants_passed"] = (inv_outcome is None or inv_outcome.status in {"pass", "skipped"})
+        if inv_outcome and inv_outcome.status == "fail":
             ok = False
             checks.append({
                 "name": "invariants",
                 "cmd": "riglock invariant check",
                 "exit_code": 1,
-                "tail": "\n".join(v.get("detail", "") for v in inv_res["violations"][:10])[-3000:],
+                "tail": "\n".join(str(v.get("detail", "")) for v in inv_outcome.violations[:10])[-3000:],
             })
-        rat_res = ratchet.check_ratchet(worktree)
-        state["ratchet_passed"] = (rat_res["status"] == "pass")
-        if rat_res["status"] != "pass":
+        rat_outcome = outcome_map.get("ratchet")
+        state["ratchet_passed"] = (rat_outcome is None or rat_outcome.status in {"pass", "skipped"})
+        if rat_outcome and rat_outcome.status == "fail":
             ok = False
             checks.append({
                 "name": "ratchet",
                 "cmd": "riglock ratchet check",
                 "exit_code": 1,
-                "tail": "\n".join(v.get("detail", "") for v in rat_res["violations"][:10])[-3000:],
+                "tail": "\n".join(str(v.get("detail", "")) for v in rat_outcome.violations[:10])[-3000:],
             })
+        sq_outcome = outcome_map.get("static_quality_gate")
+        state["static_quality_passed"] = (sq_outcome is None or sq_outcome.status in {"pass", "skipped"})
+        if sq_outcome and sq_outcome.status == "fail":
+            ok = False
+            checks.append({
+                "name": "static_quality_gate",
+                "cmd": "riglock static_quality_gate",
+                "exit_code": 1,
+                "tail": "\n".join(str(v.get("detail", "")) for v in sq_outcome.violations[:10])[-3000:],
+            })
+        tree_outcome = outcome_map.get("tree_stability")
+        if tree_outcome and tree_outcome.status == "fail":
+            ok = False
+            checks.append({
+                "name": "tree_stability",
+                "cmd": "riglock tree stability check",
+                "exit_code": 1,
+                "tail": "\n".join(str(v.get("detail", "")) for v in tree_outcome.violations[:10])[-3000:],
+            })
+        mut_outcome = outcome_map.get("mutation_probe")
+        if mut_outcome and mut_outcome.status == "fail":
+            ok = False
+        hmac_outcome = outcome_map.get("hmac_verification")
+        if hmac_outcome and hmac_outcome.status == "fail":
+            ok = False
+            state["gate_hmac_verified"] = False
+
         boundary_failures = self._boundary_probe_failures(worktree, state)
         state["boundary_probe_passed"] = not boundary_failures
         if boundary_failures:
@@ -1055,16 +1157,10 @@ class TaskManager:
             if snapshot_failures:
                 ok = False
                 checks.extend(snapshot_failures)
-        mutation, mutation_reason = ("SKIP", "gate checks failed")
-        if ok:
-            mutation, mutation_reason = self._run_mutation(
-                worktree, decision.get("changed_files", []), computed_risk, policy, commands, main_sha, timeout,
-                allow_env=allow_env,
-            )
-            if mutation == "FAIL":
-                ok = False
         state["checks"] = checks
         state["mutation"], state["mutation_reason"] = mutation, mutation_reason
+        coverage = engine.coverage_map(outcomes)
+        all_viols = engine.all_violations(outcomes)
 
         if not ok:
             fingerprint = compute_failure_fingerprint(checks, mutation=mutation, mutation_reason=mutation_reason)
@@ -1098,6 +1194,7 @@ class TaskManager:
                     self._release_lock(state)
             state["provider_used"] = str(state_provider).strip().lower()
             state["hmac_verified"] = False
+            state["gate_hmac_verified"] = False
             if same_error_loop:
                 error = f"Same-error loop detected (fingerprint {fingerprint[:12]}); escalated to strike_2 (TIER_AUDIT)."
             else:
@@ -1109,8 +1206,15 @@ class TaskManager:
                                 hmac_verified=False, mutation=mutation, mutation_reason=mutation_reason,
                                 failure_fingerprint=fingerprint, same_error_loop=same_error_loop,
                                 head_sha=head, main_sha=main_sha, error=error)
+            env = build_envelope(
+                status="fail",
+                head=head,
+                coverage=coverage,
+                data={"task": task_id, "risk": computed_risk, "checks": [o.to_dict() for o in outcomes]},
+                violations=all_viols,
+            )
             payload = self.summary(state)
-            payload.update({"status": "fail", "code": "GATE_FAILED", "error": error,
+            payload.update({**env, "code": "GATE_FAILED", "error": error,
                             "mutation": mutation, "mutation_reason": mutation_reason,
                             "failure_fingerprint": fingerprint, "same_error_loop": same_error_loop,
                             "checks": checks, "log_path": str(log_path)})
@@ -1119,7 +1223,8 @@ class TaskManager:
         state["same_error_loop"] = False
         state["state"] = "ready_to_merge" if computed_risk == "fast" else "gated"
         state["oracle_direct"] = computed_risk == "fast" and not protected
-        state["hmac_verified"] = False
+        gate_hmac_ok = bool(state.get("gate_hmac_verified", False))
+        state["hmac_verified"] = gate_hmac_ok
         state["verifier_dispatch_id"] = ""
         state["verifier_provider"] = ""
         state["verifier_worktree"] = ""
@@ -1128,7 +1233,7 @@ class TaskManager:
         self._append_ledger(state, event="gate", verdict="PASS", risk=computed_risk,
                             strike_level=state.get("strike_level", 0), role=state["role"],
                             provider=state["provider"], author_dispatch_id=current_dispatch,
-                            verifier_dispatch_id="", hmac_verified=False, mutation=mutation,
+                            verifier_dispatch_id="", hmac_verified=gate_hmac_ok, mutation=mutation,
                             mutation_reason=mutation_reason, failure_fingerprint="",
                             same_error_loop=False,
                             head_sha=head, main_sha=main_sha,
@@ -1138,8 +1243,16 @@ class TaskManager:
                 task_id, verifier_dispatch_id=verifier_dispatch_id, verifier_provider=verifier_provider,
                 verifier_worktree=verifier_worktree, verdict=verdict,
             )
+        env = build_envelope(
+            status="pass",
+            head=head,
+            coverage=coverage,
+            data={"task": task_id, "risk": computed_risk, "checks": [o.to_dict() for o in outcomes]},
+            violations=[],
+        )
         payload = self.summary(state)
-        payload.update({"checks": checks, "log_path": str(log_path)})
+        payload.update({**env, "status": "ok", "checks": checks, "log_path": str(log_path),
+                        "gate_hmac_verified": gate_hmac_ok})
         return payload
 
     def _run_checks(self, worktree: Path, commands: list[dict[str, Any]], timeout: float,
@@ -1436,7 +1549,7 @@ class TaskManager:
 
         policy, commands = self._load_policy(main_sha, state)
         revision = f"{main_sha}..{head}"
-        decision = git_gate.classify(worktree, policy, git_gate._numstat_totals(worktree, revision), revision)
+        decision = git_gate.classify(worktree, policy, numstat_totals(worktree, revision), revision)
         computed_risk, _protected = self._risk_from_decision(state, decision, policy, risk, main_sha)
         if RISK_RANK.get(computed_risk, 2) > RISK_RANK.get(str(state.get("risk") or "fast"), 0):
             with self._guard():

@@ -27,7 +27,6 @@ from pathlib import Path
 HARNESS_DIR = Path(__file__).resolve().parent
 GIT_GATE = HARNESS_DIR / "git_gate.py"
 CONTEXT_SLICE = HARNESS_DIR / "context_slice.py"
-ARTIFACT_CHECKS = HARNESS_DIR / "artifact_checks.py"
 DEFAULT_BITELOCK_EXE = Path.home() / ".cargo" / "bin" / ("bitelock.exe" if sys.platform == "win32" else "bitelock")
 _CAPABILITY_CACHE: dict[tuple[str, int, int], set[str]] = {}
 _KNOWN_BITELOCK_SUBCMDS = ("init", "gate", "check", "eval", "promote", "doctor")
@@ -39,7 +38,6 @@ PYTHON_DISPATCH = {
     "pre-commit-check": GIT_GATE,
     "hook-sync": GIT_GATE,
     "slice": CONTEXT_SLICE,
-    "artifact": ARTIFACT_CHECKS,
 }
 
 
@@ -96,8 +94,6 @@ class PythonSpine(GateSpine):
             cmd = [sys.executable, "-B", str(GIT_GATE), subcmd, *args]
         elif subcmd == "slice":
             cmd = [sys.executable, "-B", str(CONTEXT_SLICE), *args]
-        elif subcmd == "artifact":
-            cmd = [sys.executable, "-B", str(ARTIFACT_CHECKS), *args]
         else:
             return {
                 "backend": self.backend,

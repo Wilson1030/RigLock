@@ -24,19 +24,62 @@ const CANDIDATES: PythonCandidate[] =
 
 let cachedPython: PythonCandidate | null = null;
 
-function buildPythonEnv(): NodeJS.ProcessEnv {
+const SAFE_ENV_KEYS = new Set([
+  "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+  "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "PYTHONPATH",
+  "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "NODE_PATH",
+  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+  "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE", "TERM", "COLORTERM", "USER", "USERNAME",
+  "LOGNAME", "SHELL", "PWD", "SHLVL",
+  "RIGLOCK_HOME", "RIGLOCK_WORKTREE_ROOT", "RIGLOCK_PARENT_PID",
+  "RIGLOCK_ORCA_PROVENANCE", "RIGLOCK_TELEMETRY", "ORCA_CLI_COMMAND",
+]);
+const SAFE_ENV_PREFIXES = ["LC_", "GIT_"];
+const SECRET_ENV_SUFFIXES = [
+  "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD",
+  "_CREDENTIAL", "_CREDENTIALS",
+];
+const SECRET_ENV_PREFIXES = [
+  "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "DEEPSEEK_", "XAI_", "GROK_",
+  "AZURE_OPENAI_", "GOOGLE_API_", "RIGLOCK_HMAC_", "HF_TOKEN",
+  "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "GIT_ASKPASS",
+  "GIT_CONFIG_VALUE_", "GIT_HTTP_EXTRAHEADER",
+];
+
+function isSecretEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (upper === "GITHUB_TOKEN" || upper === "GH_TOKEN" || upper === "NPM_TOKEN") {
+    return true;
+  }
+  if (SECRET_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+    return true;
+  }
+  if (SECRET_ENV_SUFFIXES.some((suffix) => upper.endsWith(suffix))) {
+    return true;
+  }
+  return false;
+}
+
+export function buildPythonEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const sep = process.platform === "win32" ? ";" : ":";
-  const env = Object.fromEntries(
-    Object.keys(process.env).map((name) => [name, /_API_KEY$/i.test(name) ? "" : process.env[name]])
-  );
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (isSecretEnvName(upper)) continue;
+    if (SAFE_ENV_KEYS.has(upper) || SAFE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      env[key] = value;
+    }
+  }
   return {
     ...env,
     PYTHONUTF8: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONDONTWRITEBYTECODE: "1",
-    RIGLOCK_PARENT_PID: process.env.RIGLOCK_PARENT_PID || String(process.ppid),
-    PYTHONPATH: process.env.PYTHONPATH
-      ? `${PACKAGE_ROOT}${sep}${process.env.PYTHONPATH}`
+    RIGLOCK_PARENT_PID: source.RIGLOCK_PARENT_PID || String(process.ppid),
+    PYTHONPATH: source.PYTHONPATH
+      ? `${PACKAGE_ROOT}${sep}${source.PYTHONPATH}`
       : PACKAGE_ROOT,
   };
 }

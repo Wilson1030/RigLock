@@ -16,7 +16,22 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from riglock.gate.contract import CheckOutcome
+from riglock.gate.engine import (
+    UnifiedGateEngine,
+    run_invariants_outcome,
+    run_public_signature_lock_outcome,
+    run_ratchet_outcome,
+)
+from riglock.gate.envelope import build_envelope
 from riglock.harnesses import git_gate
+from riglock.policy.env import scrubbed_env
+from riglock.policy.risk import (
+    HARD_POLICY_FILES,
+    RISK_RANK,
+    classify_risk,
+    numstat_totals,
+)
 import riglock.tasks.invariants as invariants
 import riglock.tasks.ratchet as ratchet
 from riglock.tasks.verdict_collection import (
@@ -27,8 +42,6 @@ from riglock.tasks.verdict_collection import (
 )
 
 PROOF_SCHEMA = "riglock-proof-v1"
-HARD_POLICY_FILES = {git_gate.POLICY, git_gate.VERIFY, "RISK_POLICY.json", "VERIFY_COMMANDS.json"}
-RISK_RANK = git_gate.RISK_RANK
 TS_JS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 
 _TS_ASSERT_RE = re.compile(r"""(?<![\w$])(?:expect\s*\(|assert\s*\(|assert\.[A-Za-z_$][\w$]*\s*\()""")
@@ -47,8 +60,6 @@ _PY_SKIP_DECORATOR_NAMES = frozenset({
 
 
 def _run_git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    from riglock.tasks.state import scrubbed_env
-
     proc = subprocess.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True,
         encoding="utf-8", errors="replace", check=False, env=scrubbed_env(),
@@ -64,8 +75,6 @@ def _git_show_optional(repo: Path, rev: str, rel_path: str) -> str | None:
 
 
 def _git_show_bytes(repo: Path, rev: str, rel_path: str) -> bytes | None:
-    from riglock.tasks.state import scrubbed_env
-
     proc = subprocess.run(
         ["git", "show", f"{rev}:{rel_path}"], cwd=str(repo),
         capture_output=True, check=False, env=scrubbed_env(),
@@ -535,7 +544,7 @@ def check_assertion_preservation(
 # --- Red -> Green Differential Proof -----------------------------------
 
 def _run_test_cmd(cwd: Path, test_cmd: str | Sequence[str], *, timeout: float, allow_env: Sequence[str] = ()) -> tuple[int, str]:
-    from riglock.tasks.state import parse_command_argv, scrubbed_env
+    from riglock.tasks.state import parse_command_argv
 
     env = scrubbed_env(allow_env, extra={"PED_REPO_ROOT": str(cwd)})
     try:
@@ -911,20 +920,15 @@ def ci_verify(
     violations.extend(policy_violations)
     policy_ok = not policy_violations
 
-    totals = git_gate._numstat_totals(root, revision)
+    totals = numstat_totals(root, revision)
     decision = git_gate.classify(root, policy, totals, revision)
-    changed_files = set(decision.get("changed_files", []))
-    protected = bool(
-        decision.get("protected_hits")
-        or decision.get("policy_touched")
-        or decision.get("tests_edited")
-        or (changed_files & HARD_POLICY_FILES)
-    )
-    risk = "high" if protected else ("standard" if decision.get("reasons") else "fast")
-
     assert_res = check_assertion_preservation(root, resolved_base, resolved_head)
+    risk = classify_risk(
+        decision,
+        policy=policy if policy_ok else None,
+        assertion_preserved=bool(assert_res["assertion_preserved"]),
+    )
     if not assert_res["assertion_preserved"]:
-        risk = "high"
         for issue in assert_res["issues"]:
             violations.append({
                 "code": "ASSERTION_NOT_PRESERVED",
@@ -932,166 +936,230 @@ def ci_verify(
                 "detail": issue["detail"],
             })
 
+    engine = UnifiedGateEngine()
     inv_summary: dict[str, Any] = {"status": "SKIP", "present": False, "checked": 0}
     ratchet_summary: dict[str, Any] = {"status": "SKIP", "present": False}
     sq_summary: dict[str, Any] = {"status": "SKIP", "files_scanned": 0, "violations": 0, "tool_checks": []}
+    proof_checked = False
+    proof_valid = False
+    proof_classification = "oracle_direct" if risk == "fast" else "unmeasured"
+
     with tempfile.TemporaryDirectory(prefix="riglock-civerify-") as tmp:
         snapshot = Path(tmp) / "head"
         git_gate.snapshot_revision(root, resolved_head, snapshot)
 
-        inv_res = invariants.check_invariants(snapshot)
-        inv_summary = {"status": inv_res["status"], "present": inv_res["present"], "checked": inv_res["checked"]}
-        if inv_res["status"] != "pass":
-            for v in inv_res["violations"]:
-                violations.append({
-                    "code": "INVARIANT_VIOLATION",
-                    "file": str(v.get("file", "")),
-                    "detail": str(v.get("detail", "Invariant violation.")),
-                })
+        def _assert_outcome() -> CheckOutcome:
+            passed = bool(assert_res["assertion_preserved"])
+            viols = tuple(
+                {"code": "ASSERTION_NOT_PRESERVED", "file": str(i["file"]), "detail": str(i["detail"])}
+                for i in assert_res["issues"]
+            )
+            return CheckOutcome(id="assertion_preservation", status="pass" if passed else "fail",
+                                violations=viols, evidence={"files_checked": assert_res.get("files_checked", [])})
 
-        rat_res = ratchet.check_ratchet(snapshot)
-        ratchet_summary = {"status": rat_res["status"], "present": rat_res["present"]}
-        if rat_res["status"] != "pass":
-            for v in rat_res["violations"]:
-                violations.append({
-                    "code": str(v.get("rule_id", "RATCHET_REGRESSION")),
-                    "file": str(v.get("location", "")),
-                    "detail": str(v.get("detail", "Ratchet regression.")),
-                })
+        def _inv_outcome() -> CheckOutcome:
+            nonlocal inv_summary
+            outcome = run_invariants_outcome(snapshot)
+            ev = outcome.evidence or {}
+            inv_summary = {
+                "status": "pass" if outcome.status in {"pass", "skipped"} else "fail",
+                "present": bool(ev.get("present", False)),
+                "checked": int(ev.get("checked", 0)),
+            }
+            return outcome
 
-        sq_policy = policy if policy_ok else {}
-        sq_violations, sq_summary = _static_quality_section(
-            snapshot, sq_policy, typecheck=typecheck, require_tools=require_tools, local_root=root,
-        )
-        violations.extend(sq_violations)
+        def _ratchet_outcome() -> CheckOutcome:
+            nonlocal ratchet_summary
+            outcome = run_ratchet_outcome(snapshot)
+            ev = outcome.evidence or {}
+            ratchet_summary = {
+                "status": "pass" if outcome.status in {"pass", "skipped"} else "fail",
+                "present": bool(ev.get("present", False)),
+            }
+            return outcome
+
+        def _sq_outcome() -> CheckOutcome:
+            nonlocal sq_summary
+            sq_policy = policy if policy_ok else {}
+            sq_violations, sq_sum = _static_quality_section(
+                snapshot, sq_policy, typecheck=typecheck, require_tools=require_tools, local_root=root,
+            )
+            sq_summary = sq_sum
+            st = str(sq_sum.get("status", "PASS")).lower()
+            st_cov = "skipped" if st == "skip" else ("pass" if st == "pass" else "fail")
+            return CheckOutcome(
+                id="static_quality_gate",
+                status=st_cov,
+                violations=tuple(sq_violations),
+                evidence=dict(sq_sum),
+            )
 
         diff_text = git_gate.git(root, "diff", "--unified=0", "--no-color", revision).stdout
+        sq_policy = policy if policy_ok else {}
         violations.extend(_diff_rule_violations(snapshot, sq_policy, diff_text))
 
-    proof_checked = False
-    proof_valid = False
-    proof_classification = "oracle_direct" if risk == "fast" else "unmeasured"
-    if risk in {"standard", "high"}:
-        proof_checked = True
-        if not proof_path:
-            violations.append({
-                "code": "PROOF_REQUIRED",
-                "file": "",
-                "detail": f"Risk tier '{risk}' requires a valid Proof Envelope (--proof <path>).",
-            })
-        else:
-            p = Path(proof_path).expanduser().resolve()
-            if not p.is_file():
-                violations.append({
-                    "code": "PROOF_MISSING",
-                    "file": str(proof_path),
-                    "detail": f"Proof Envelope file not found: {proof_path}",
+        def _proof_outcome() -> CheckOutcome:
+            nonlocal proof_checked, proof_valid, proof_classification
+            proof_viols: list[dict[str, str]] = []
+            if risk not in {"standard", "high"}:
+                return CheckOutcome(id="proof_envelope", status="skipped", evidence={"required": False})
+            proof_checked = True
+            if not proof_path:
+                proof_viols.append({
+                    "code": "PROOF_REQUIRED",
+                    "file": "",
+                    "detail": f"Risk tier '{risk}' requires a valid Proof Envelope (--proof <path>).",
                 })
             else:
-                try:
-                    env_data = json.loads(p.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    violations.append({
-                        "code": "PROOF_INVALID_JSON",
+                p = Path(proof_path).expanduser().resolve()
+                if not p.is_file():
+                    proof_viols.append({
+                        "code": "PROOF_MISSING",
                         "file": str(proof_path),
-                        "detail": f"Invalid Proof Envelope JSON: {exc}",
+                        "detail": f"Proof Envelope file not found: {proof_path}",
                     })
-                    env_data = None
-                if env_data is not None:
-                    ok_hash, hash_errors = verify_proof_envelope(env_data)
-                    if not ok_hash:
-                        for err in hash_errors:
-                            violations.append({"code": "PROOF_TAMPERED", "file": str(proof_path), "detail": err})
-                    env_base = str(env_data.get("base_sha") or "")
-                    env_head = str(env_data.get("head_sha") or "")
-                    env_tree = str(env_data.get("tree_sha") or "")
-                    if env_base != resolved_base:
-                        violations.append({
-                            "code": "PROOF_BASE_MISMATCH",
+                else:
+                    try:
+                        env_data = json.loads(p.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        proof_viols.append({
+                            "code": "PROOF_INVALID_JSON",
                             "file": str(proof_path),
-                            "detail": f"Proof base_sha {env_base[:12]} != {resolved_base[:12]}.",
+                            "detail": f"Invalid Proof Envelope JSON: {exc}",
                         })
-                    if env_head != resolved_head:
-                        violations.append({
-                            "code": "PROOF_HEAD_MISMATCH",
-                            "file": str(proof_path),
-                            "detail": f"Proof head_sha {env_head[:12]} != {resolved_head[:12]}.",
-                        })
-                    if env_tree != tree_sha:
-                        violations.append({
-                            "code": "PROOF_TREE_MISMATCH",
-                            "file": str(proof_path),
-                            "detail": f"Proof tree_sha {env_tree[:12]} != {tree_sha[:12]}.",
-                        })
-                    author = str(env_data.get("author_dispatch_id") or "").strip()
-                    verifier = str(env_data.get("verifier_dispatch_id") or "").strip()
-                    if not author or not verifier:
-                        violations.append({
-                            "code": "PROOF_MISSING_DISPATCH_IDS",
-                            "file": str(proof_path),
-                            "detail": "Proof requires non-empty author_dispatch_id and verifier_dispatch_id.",
-                        })
-                    elif author == verifier:
-                        violations.append({
-                            "code": "PROOF_SELF_APPROVAL",
-                            "file": str(proof_path),
-                            "detail": f"Self-approval rejected: author_dispatch_id == verifier_dispatch_id ({author}).",
-                        })
-                    known_providers = list(providers) if providers is not None else _load_repo_providers(root)
-                    author_prov = str(env_data.get("author_provider") or "").strip().lower()
-                    verifier_prov = str(env_data.get("verifier_provider") or "").strip().lower()
-                    if len(known_providers) >= 2 and author_prov and verifier_prov and author_prov == verifier_prov:
-                        violations.append({
-                            "code": "PROOF_PROVIDER_CONFLICT",
-                            "file": str(proof_path),
-                            "detail": f"Multi-provider repo requires distinct verifier_provider ({verifier_prov} == {author_prov}).",
-                        })
-                    if not env_data.get("assertion_preserved", False):
-                        violations.append({
-                            "code": "PROOF_ASSERTION_FAILED",
-                            "file": str(proof_path),
-                            "detail": "Proof reports assertion_preserved is false.",
-                        })
-                    if not env_data.get("spec_tests_intact", False):
-                        violations.append({
-                            "code": "SPEC_TEST_MODIFIED",
-                            "file": str(proof_path),
-                            "detail": "Proof reports spec_tests_intact is false.",
-                        })
-                    if env_data.get("oracle_direct", False):
-                        violations.append({
-                            "code": "PROOF_ORACLE_DIRECT_FORBIDDEN",
-                            "file": str(proof_path),
-                            "detail": f"Oracle-Direct envelope cannot satisfy risk tier '{risk}'.",
-                        })
-                    mut_status = _mutation_status(env_data.get("mutation"))
-                    if mut_status in {"", "SKIP", "FAIL", "UNMEASURED"}:
-                        violations.append({
-                            "code": "PROOF_MUTATION_UNMEASURED",
-                            "file": str(proof_path),
-                            "detail": f"Behavior-proven envelope requires measured passing mutation status, got {mut_status or 'MISSING'!r} (classified as unmeasured).",
-                        })
-                    r2g = env_data.get("red_to_green")
-                    r2g_verified = isinstance(r2g, Mapping) and (r2g.get("verified") is True)
-                    if not r2g_verified:
-                        violations.append({
-                            "code": "PROOF_RED_TO_GREEN_UNVERIFIED",
-                            "file": str(proof_path),
-                            "detail": "Behavior-proven envelope requires red_to_green.verified == true (classified as unmeasured).",
-                        })
-                    proof_valid = ok_hash and not any(
-                        v["code"].startswith("PROOF_")
-                        or v["code"] == "SPEC_TEST_MODIFIED"
-                        or v["code"] in {COLLISION_CODE, EMPTY_CODE, UNREADABLE_CODE}
-                        for v in violations
-                    )
-                    proof_classification = "behavior_proven" if proof_valid else "unmeasured"
+                        env_data = None
+                    if env_data is not None:
+                        ok_hash, hash_errors = verify_proof_envelope(env_data)
+                        if not ok_hash:
+                            for err in hash_errors:
+                                proof_viols.append({"code": "PROOF_TAMPERED", "file": str(proof_path), "detail": err})
+                        env_base = str(env_data.get("base_sha") or "")
+                        env_head = str(env_data.get("head_sha") or "")
+                        env_tree = str(env_data.get("tree_sha") or "")
+                        if env_base != resolved_base:
+                            proof_viols.append({
+                                "code": "PROOF_BASE_MISMATCH",
+                                "file": str(proof_path),
+                                "detail": f"Proof base_sha {env_base[:12]} != {resolved_base[:12]}.",
+                            })
+                        if env_head != resolved_head:
+                            proof_viols.append({
+                                "code": "PROOF_HEAD_MISMATCH",
+                                "file": str(proof_path),
+                                "detail": f"Proof head_sha {env_head[:12]} != {resolved_head[:12]}.",
+                            })
+                        if env_tree != tree_sha:
+                            proof_viols.append({
+                                "code": "PROOF_TREE_MISMATCH",
+                                "file": str(proof_path),
+                                "detail": f"Proof tree_sha {env_tree[:12]} != {tree_sha[:12]}.",
+                            })
+                        author = str(env_data.get("author_dispatch_id") or "").strip()
+                        verifier = str(env_data.get("verifier_dispatch_id") or "").strip()
+                        if not author or not verifier:
+                            proof_viols.append({
+                                "code": "PROOF_MISSING_DISPATCH_IDS",
+                                "file": str(proof_path),
+                                "detail": "Proof requires non-empty author_dispatch_id and verifier_dispatch_id.",
+                            })
+                        elif author == verifier:
+                            proof_viols.append({
+                                "code": "PROOF_SELF_APPROVAL",
+                                "file": str(proof_path),
+                                "detail": f"Self-approval rejected: author_dispatch_id == verifier_dispatch_id ({author}).",
+                            })
+                        known_providers = list(providers) if providers is not None else _load_repo_providers(root)
+                        author_prov = str(env_data.get("author_provider") or "").strip().lower()
+                        verifier_prov = str(env_data.get("verifier_provider") or "").strip().lower()
+                        if len(known_providers) >= 2 and author_prov and verifier_prov and author_prov == verifier_prov:
+                            proof_viols.append({
+                                "code": "PROOF_PROVIDER_CONFLICT",
+                                "file": str(proof_path),
+                                "detail": f"Multi-provider repo requires distinct verifier_provider ({verifier_prov} == {author_prov}).",
+                            })
+                        if not env_data.get("assertion_preserved", False):
+                            proof_viols.append({
+                                "code": "PROOF_ASSERTION_FAILED",
+                                "file": str(proof_path),
+                                "detail": "Proof reports assertion_preserved is false.",
+                            })
+                        if not env_data.get("spec_tests_intact", False):
+                            proof_viols.append({
+                                "code": "SPEC_TEST_MODIFIED",
+                                "file": str(proof_path),
+                                "detail": "Proof reports spec_tests_intact is false.",
+                            })
+                        if env_data.get("oracle_direct", False):
+                            proof_viols.append({
+                                "code": "PROOF_ORACLE_DIRECT_FORBIDDEN",
+                                "file": str(proof_path),
+                                "detail": f"Oracle-Direct envelope cannot satisfy risk tier '{risk}'.",
+                            })
+                        mut_status = _mutation_status(env_data.get("mutation"))
+                        if mut_status in {"", "SKIP", "FAIL", "UNMEASURED"}:
+                            proof_viols.append({
+                                "code": "PROOF_MUTATION_UNMEASURED",
+                                "file": str(proof_path),
+                                "detail": f"Behavior-proven envelope requires measured passing mutation status, got {mut_status or 'MISSING'!r} (classified as unmeasured).",
+                            })
+                        r2g = env_data.get("red_to_green")
+                        r2g_verified = isinstance(r2g, Mapping) and (r2g.get("verified") is True)
+                        if not r2g_verified:
+                            proof_viols.append({
+                                "code": "PROOF_RED_TO_GREEN_UNVERIFIED",
+                                "file": str(proof_path),
+                                "detail": "Behavior-proven envelope requires red_to_green.verified == true (classified as unmeasured).",
+                            })
+                        proof_valid = ok_hash and not any(
+                            v["code"].startswith("PROOF_")
+                            or v["code"] == "SPEC_TEST_MODIFIED"
+                            or v["code"] in {COLLISION_CODE, EMPTY_CODE, UNREADABLE_CODE}
+                            for v in [*violations, *proof_viols]
+                        )
+                        proof_classification = "behavior_proven" if proof_valid else "unmeasured"
+            return CheckOutcome(
+                id="proof_envelope",
+                status="pass" if not proof_viols else "fail",
+                violations=tuple(proof_viols),
+                evidence={"required": True, "valid": proof_valid, "classification": proof_classification},
+            )
+
+        outcomes = engine.run(
+            engine="ci_verify",
+            risk_tier=risk,
+            handlers={
+                "assertion_preservation": _assert_outcome,
+                "invariants": _inv_outcome,
+                "ratchet": _ratchet_outcome,
+                "static_quality_gate": _sq_outcome,
+                "public_signature_lock": lambda: run_public_signature_lock_outcome(snapshot),
+                "proof_envelope": _proof_outcome,
+            },
+        )
+        coverage = engine.coverage_map(outcomes)
+        for o in outcomes:
+            if o.id == "assertion_preservation":
+                continue
+            for v in o.violations:
+                violations.append({
+                    "code": str(v.get("code", "CHECK_FAILED")),
+                    "file": str(v.get("file", ".")),
+                    "detail": str(v.get("detail", "")),
+                })
 
     artifact_invalid = any(
         v["code"] in {COLLISION_CODE, EMPTY_CODE, UNREADABLE_CODE} for v in violations
     )
+    status = "fail" if violations else "pass"
+    env = build_envelope(
+        status=status,
+        head=resolved_head,
+        coverage=coverage,
+        data={"risk": risk, "checks": [o.to_dict() for o in outcomes]},
+        violations=violations,
+    )
     return {
-        "status": "fail" if violations else "pass",
+        **env,
         "risk": risk,
         "base_sha": resolved_base,
         "head_sha": resolved_head,

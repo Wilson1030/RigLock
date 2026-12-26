@@ -952,15 +952,63 @@ def detect_comment_noise(
 
 
 
+def _git_visible_files(repo: Path) -> list[Path] | None:
+    """Return .gitignore-respecting file paths via git ls-files, or None if not a git repo."""
+    if not (repo / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    files: list[Path] = []
+    for raw in proc.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel_str = os.fsdecode(raw)
+        rel = Path(rel_str)
+        parts = rel.parts
+        if any(p in IGNORED_DIRS for p in parts):
+            continue
+        if len(parts) >= 2 and parts[0] == ".project" and parts[1] == "03_EVIDENCE":
+            continue
+        full = repo / rel
+        if full.is_file():
+            files.append(full)
+    return files
+
+
 def _walk_repo_files(
     repo: Path,
     *,
     include_py: bool = True,
     include_ts_js: bool = True,
 ) -> tuple[list[Path], list[Path]]:
-    """Walk repo once with in-place directory pruning and return sorted (py_files, ts_js_files)."""
+    """List repo source files respecting .gitignore when inside a git repo, with os.walk fallback."""
     py_files: list[Path] = []
     ts_js_files: list[Path] = []
+
+    git_files = _git_visible_files(repo)
+    if git_files is not None:
+        for path in git_files:
+            name = path.name
+            if include_py and name.endswith(".py"):
+                py_files.append(path)
+            elif (
+                include_ts_js
+                and name.endswith(TS_JS_EXTENSIONS)
+                and not name.endswith(TS_JS_DECLARATION_SUFFIXES)
+            ):
+                ts_js_files.append(path)
+        py_files.sort()
+        ts_js_files.sort()
+        return py_files, ts_js_files
 
     for dirpath, dirnames, filenames in os.walk(repo):
         rel_dir = Path(dirpath).relative_to(repo)

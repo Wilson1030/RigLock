@@ -134,24 +134,19 @@ class HookQuotingTests(unittest.TestCase):
         hostile_install = Path('/tmp/ri glock $(touch pwn) `x` \'q\' "d"')
         hostile_python = Path('/tmp/py thon $(id) "q" \'s\'')
         with patch.object(sys, "executable", str(hostile_python)), \
-                patch("riglock.adapters.PACKAGE_ROOT", hostile_install), \
-                patch.object(git_gate, "__file__", str(hostile_install / "git_gate.py")):
+                patch("riglock.adapters.PACKAGE_ROOT", hostile_install):
             block = build_riglock_hook_block()
-            gate_hook = git_gate._expected_pre_commit_bytes().decode("utf-8")
 
         self.assertIn(shlex.quote(hostile_python.as_posix()), block)
         self.assertIn(f'PYTHONPATH="{_double_quote_escape(hostile_install.as_posix())}', block)
-        gate_path = Path(str(hostile_install / "git_gate.py")).resolve().as_posix()
-        self.assertIn(shlex.quote(gate_path), gate_hook)
         self.assertNotIn(f'"{hostile_python.as_posix()}"', block)
         if not sh_bin:
             self.skipTest("POSIX shell unavailable")
         with tempfile.TemporaryDirectory() as tmp:
-            for name, script in (("riglock_hook", block), ("gate_hook", gate_hook)):
-                path = Path(tmp) / name
-                path.write_text("#!/bin/sh\n" + script, encoding="utf-8")
-                syntax = subprocess.run([sh_bin, "-n", str(path)], capture_output=True, text=True, check=False)
-                self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            path = Path(tmp) / "riglock_hook"
+            path.write_text("#!/bin/sh\n" + block, encoding="utf-8")
+            syntax = subprocess.run([sh_bin, "-n", str(path)], capture_output=True, text=True, check=False)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
 
 class DispatchTaskIdTests(unittest.TestCase):
@@ -180,7 +175,7 @@ class GitGateHarness(unittest.TestCase):
         repo.mkdir()
         _git(repo, "init", "-b", "main")
         (repo / "tests").mkdir()
-        (repo / "tests" / "test_existing.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+        (repo / "tests" / "test_existing.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
         env = {**os.environ, "RIGLOCK_WORKTREE_ROOT": str(base / "wt"),
                "PED_HMAC_KEY_FILE": str(base / "secrets" / "hmac.key")}
         init = self._gate(repo, env, "init-repo", "--repo", str(repo))
@@ -244,9 +239,9 @@ class MergeAuditTests(GitGateHarness):
             self._commit_file(wt, "app.py", "def f() -> int:\n    return 1\n")
             gated = self._gate(repo, env, "gate", "--repo", str(repo), "--task", "t1", "--requested-mode", "fast")
             self.assertEqual(gated.returncode, 0, gated.stderr)
-            merged = self._gate(repo, env, "merge", "--repo", str(repo), "--task", "t1")
+            merged = self._gate(repo, env, "merge", "--repo", str(repo), "--task", "t1", "--format", "json")
             self.assertEqual(merged.returncode, 0, merged.stderr)
-            audit = json.loads(merged.stdout)
+            audit = json.loads(merged.stdout)["data"]
             self.assertIs(audit["hmac_verified"], False)
             saved = json.loads((Path(audit["evidence_path"]) / "merge_audit.json").read_text(encoding="utf-8"))
             self.assertIs(saved["hmac_verified"], False)
@@ -258,7 +253,7 @@ class MergeAuditTests(GitGateHarness):
             cases = (
                 ("t_prot", "db.py", "VALUE = 1\n"),
                 ("t_test", "tests/test_existing.py",
-                 "def test_ok():\n    assert True\n\ndef test_extra():\n    assert 'ab'.upper() == 'AB'\n"),
+                 "def test_ok():\n    assert 1 + 1 == 2\n\ndef test_extra():\n    assert 'ab'.upper() == 'AB'\n"),
             )
             for task, path, content in cases:
                 with self.subTest(task=task):
@@ -303,9 +298,10 @@ class MergeAuditTests(GitGateHarness):
             self.assertEqual(bound.returncode, 0, bound.stderr)
             merged = self._gate(repo, env, "merge", "--repo", str(repo), "--task", "t1",
                                 "--verifier-dispatch-id", "disp_verifier",
-                                "--provenance-cmd", f"{sys.executable} {fake}")
+                                "--provenance-cmd", f"{sys.executable} {fake}",
+                                "--format", "json")
             self.assertEqual(merged.returncode, 0, merged.stderr)
-            audit = json.loads(merged.stdout)
+            audit = json.loads(merged.stdout)["data"]
             self.assertIs(audit["hmac_verified"], True)
             self.assertIs(audit["provenance_verified"], True)
 

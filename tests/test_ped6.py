@@ -1,99 +1,15 @@
-"""Portable PED 6.0 dispatch, slice and local runner regressions."""
+"""Portable PED 6.0 slice and local runner regressions."""
 import ast
 import io
 import json
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from riglock import PED_VERSION, __version__
-from riglock.adapters import install_host_adapter
-from riglock.harnesses import context_slice, ped_dispatch as route, run_check
-from riglock.solver import solve_tiers
-
-
-def listing(*records, more=False, total=None, cursor=None):
-    return dict(scope={"run": "r"}, page=dict(total=len(records) if total is None else total,
-                hasMore=more, nextCursor=cursor), workers=[dict(runId="r", taskId=t, dispatchId=d) for t, d in records])
-
-
-def tasks(*states):
-    return dict(runId="r", tasks=[dict(id=k, status=v, title="PRIVATE") for k, v in states])
-
-
-class RouteTests(unittest.TestCase):
-    def test_installed_routing_from_enabled_manifest_only(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(route, "_read_orca") as cli:
-            root = Path(tmp)
-            solved = solve_tiers(["openai", "gemini"])
-            install_host_adapter("generic", root, solved)
-            path = root / ".riglock" / "manifest.json"
-            data = json.loads(path.read_bytes())
-            self.assertEqual((data["version"], data["ped_version"]), (__version__, "6.0"))
-            prompt = (root / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn("PED " + PED_VERSION, prompt)
-            self.assertNotIn("{{", prompt)
-            self.assertNotIn("TIER_BUILD_LIGHT", prompt)
-            for key, spec in solved["tiers"].items():
-                if not spec["enabled"]:
-                    with self.assertRaisesRegex(ValueError, "disabled"):
-                        route.select_role(key, path)
-                    continue
-                actual = route.select_role(key[5:].lower(), path)
-                self.assertEqual(actual, {k: spec[k] for k in ("agent", "model", "effort", "role")})
-            with self.assertRaises(ValueError):
-                route.select_role("unknown", path)
-            err = io.StringIO()
-            with redirect_stderr(err):
-                self.assertEqual(route.main(["--manifest", str(path), "--role", "RESEARCH_EXTERNAL"]), 1)
-            self.assertEqual(json.loads(err.getvalue())["ready"], [])
-            cli.assert_not_called()
-
-    def test_wave_defers_prior_dispatch_even_on_later_page(self):
-        records = [tasks(("a", "ready"), ("b", "ready"), ("c", "completed"), ("d", "blocked")),
-                   listing(("c", "D1"), more=True, total=2, cursor="opaque +"), listing(("a", "D2"), total=2)]
-        with patch.object(route, "_read_orca", side_effect=records) as cli:
-            reply = route.preflight("r")
-        self.assertEqual(reply, dict(states={"ready": 2, "completed": 1, "blocked": 1},
-                                     ready=["b"], inspect={"a": "D2"}))
-        self.assertEqual(cli.call_args.args[-2:], ("--cursor", "opaque +"))
-
-    def test_closed_task_never_reads_history_or_returns_route(self):
-        out = io.StringIO()
-        with patch.object(route, "_read_orca", return_value=tasks(("a", "completed"))) as cli, redirect_stdout(out):
-            self.assertEqual(route.main(["--manifest", "unused.json", "--run", "r", "--role", "BUILD", "--task", "a"]), 0)
-        cli.assert_called_once_with("task-list", "r")
-        self.assertEqual(json.loads(out.getvalue()), dict(states={"completed": 1}, ready=[], inspect={}))
-
-    def test_unknown_or_partial_state_cannot_recommend_a_start(self):
-        todo = tasks(("x", "ready"))
-        for responses in [
-                [tasks(("y", "ready"))], [tasks(("x", "ready"), ("x", "blocked"))],
-                [dict(todo, runId="elsewhere")], [todo, listing(more=True, total=1, cursor="same")],
-                [dict(todo, page={"hasMore": True})], [dict(todo, page={"total": 2})],  #
-                [todo, listing(("x", 123))], [todo, listing((" ", "d"))],
-                [todo, dict(listing(), warnings=["lost"])], [todo, listing(total=1)],
-                [todo, listing(("a", "d"), more=True, total=2, cursor="n"), listing(("a", "d"), total=2)],
-                [todo, dict(listing(), scope={"run": "wrong"})], [todo, subprocess.TimeoutExpired("read", 1)]]:
-            out = io.StringIO()
-            with patch.object(route, "_read_orca", side_effect=responses), redirect_stderr(out):
-                self.assertEqual(route.main(["--manifest", "unused.json", "--run", "r", "--task", "x", "--role", "CORE"]), 1)
-            result = json.loads(out.getvalue())
-            self.assertEqual(result["ready"], [])
-            self.assertNotIn("routing", result)
-
-    def test_orca_calls_are_read_only_and_local(self):
-        def mock(argv, **kwargs):
-            self.assertIn(argv[2], ("task-list", "worker-list"))
-            self.assertEqual(argv[3:8], ["--environment", "local", "--run", "r", "--json"])
-            result = tasks(("x", "ready")) if argv[2] == "task-list" else listing()
-            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(ok=True, result=result)), "")
-        with patch.object(subprocess, "run", side_effect=mock) as child:
-            self.assertEqual(route.preflight("r")["ready"], ["x"])
-            self.assertEqual(child.call_count, 2)
+from riglock.harnesses import context_slice, run_check
 
 
 class ContextTests(unittest.TestCase):

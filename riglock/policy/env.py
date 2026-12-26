@@ -1,0 +1,66 @@
+"""Unified strict whitelist environment builder for all RigLock subprocesses."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping, Sequence
+
+SAFE_ENV_KEYS: frozenset[str] = frozenset({
+    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+    "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "PYTHONPATH",
+    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "NODE_PATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "TERM", "COLORTERM", "USER", "USERNAME",
+    "LOGNAME", "SHELL", "PWD", "SHLVL",
+})
+SAFE_ENV_PREFIXES: tuple[str, ...] = ("LC_", "GIT_")
+SECRET_ENV_SUFFIXES: tuple[str, ...] = (
+    "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD",
+    "_CREDENTIAL", "_CREDENTIALS",
+)
+SECRET_ENV_PREFIXES: tuple[str, ...] = (
+    "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "DEEPSEEK_", "XAI_", "GROK_",
+    "AZURE_OPENAI_", "GOOGLE_API_", "RIGLOCK_HMAC_", "HF_TOKEN",
+    "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "GIT_ASKPASS",
+    "GIT_CONFIG_VALUE_", "GIT_HTTP_EXTRAHEADER",
+)
+
+
+def is_secret_env_name(name: str) -> bool:
+    """Return True if an environment variable name resembles a credential or token."""
+    upper = name.upper()
+    if upper in {"GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN"}:
+        return True
+    if any(upper.startswith(prefix) for prefix in SECRET_ENV_PREFIXES):
+        return True
+    if any(upper.endswith(suffix) for suffix in SECRET_ENV_SUFFIXES):
+        return True
+    return False
+
+
+def scrubbed_env(
+    allow_env: Sequence[str] = (),
+    *,
+    extra: Mapping[str, str] | None = None,
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a clean-room environment dict with only safe OS/runtime/git vars plus allow_env."""
+    source = os.environ if base is None else base
+    allow_upper = {str(k).strip().upper() for k in allow_env if str(k).strip()}
+    cleaned: dict[str, str] = {}
+    for key, value in source.items():
+        if value is None:
+            continue
+        upper = key.upper()
+        if upper in allow_upper:
+            cleaned[key] = str(value)
+            continue
+        if is_secret_env_name(upper):
+            continue
+        if upper in SAFE_ENV_KEYS or any(upper.startswith(p) for p in SAFE_ENV_PREFIXES):
+            cleaned[key] = str(value)
+    if extra:
+        for key, value in extra.items():
+            cleaned[key] = str(value)
+    return cleaned

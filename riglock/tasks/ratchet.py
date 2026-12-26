@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from riglock.harnesses.git_gate import _cyclomatic_complexity, normalize_posix_path
+from riglock.policy.risk import cyclomatic_complexity as _cyclomatic_complexity, normalize_posix_path
 from riglock.tasks._paths import _is_junction
 
 SCHEMA = "riglock-ratchet-v1"

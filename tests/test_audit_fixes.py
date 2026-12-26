@@ -337,7 +337,7 @@ class PreCommitIndexSnapshotTests(unittest.TestCase):
             _git(repo, "add", ".project/RISK_POLICY.json")
             (repo / ".project/RISK_POLICY.json").write_text(self.GOOD_POLICY, encoding="utf-8")
             rc, payload = _pre_commit(repo)
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             self.assertEqual([v["rule_id"] for v in payload["violations"]], ["POLICY_INVALID"])
             _git(repo, "reset", "-q", "HEAD", ".project/RISK_POLICY.json")
 

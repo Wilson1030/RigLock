@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from riglock.harnesses.git_gate import glob_match, normalize_posix_path
+from riglock.policy.risk import glob_match, normalize_posix_path
 from riglock.tasks._paths import _is_junction
 
 SCHEMA = "riglock-invariant-v1"

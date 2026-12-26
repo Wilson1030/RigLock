@@ -268,7 +268,7 @@ class TestVerdictCollisionGuard(unittest.TestCase):
             args = ["verify-batch", "--artifact", f"AA:one:{a}", "--artifact", f"BB:two:{b}", "--json"]
             py, node = [subprocess.run(cmd + args, cwd=root, capture_output=True)
                         for cmd in ([sys.executable, "-m", "riglock"], ["node", "bin/riglock.js"])]
-            self.assertEqual(py.returncode, 0 if content == b"different" else 1)
+            self.assertEqual(py.returncode, 0 if content == b"different" else 2)
             self.assertEqual(node.returncode, py.returncode, node.stderr)
             self.assertEqual(json.loads(node.stdout), json.loads(py.stdout))
 
@@ -289,7 +289,7 @@ class TestVerdictCollisionGuard(unittest.TestCase):
             "--verifier-artifact", str(b), "--verifier-dispatch-id", "disp_2",
             "--json",
         )
-        self.assertEqual(rc_fail, 1)
+        self.assertEqual(rc_fail, 2)
         data_fail = json.loads(out_fail)
         self.assertEqual(data_fail["status"], "fail")
         self.assertIn(COLLISION_CODE, [v["code"] for v in data_fail["violations"]])
@@ -301,7 +301,7 @@ class TestVerdictCollisionGuard(unittest.TestCase):
             "--artifact", f"G3:disp_3:{b}",
             "--json",
         )
-        self.assertEqual(rc_batch_fail, 1)
+        self.assertEqual(rc_batch_fail, 2)
         self.assertEqual(json.loads(out_batch_fail)["status"], "fail")
 
         rc_batch_pass, out_batch_pass = _run_cli(

@@ -34,10 +34,41 @@ from typing import Any, Callable, Iterator, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from riglock.adapters import chain_pre_commit_hook, resolve_git_hooks_dir
 from riglock.dispatch import (
     DispatchError, apply_windows_key_acl, decode_hmac_key, record_mac, resolve_hmac_key_file,
     validate_hmac_key, validate_task_id,
 )
+from riglock.gate.contract import CheckOutcome
+from riglock.gate.engine import (
+    UnifiedGateEngine,
+    run_assertion_preservation_outcome,
+    run_invariants_outcome,
+    run_public_signature_lock_outcome,
+    run_ratchet_outcome,
+)
+from riglock.gate.envelope import EXIT_FAIL, build_envelope, exit_code_for_status
+from riglock.policy.env import scrubbed_env
+from riglock.policy.risk import (
+    DEFAULT_POLICY as DEFAULT_POLICY,
+    DEFAULT_VERIFY as DEFAULT_VERIFY,
+    FEATURE_MAP_REL,
+    HARD_PROTECTED_POLICY_PATHS as HARD_PROTECTED_POLICY_PATHS,
+    POLICY_REL,
+    RISK_RANK as RISK_RANK,
+    TESTS as TESTS,
+    VERIFY_REL,
+    classify_risk,
+    cyclomatic_complexity as _cyclomatic_complexity,
+    glob_match as glob_match,
+    glob_to_regex as glob_to_regex,
+    main_feature_risk,
+    normalize_posix_path as normalize_posix_path,
+)
+
+POLICY: str = POLICY_REL
+VERIFY: str = VERIFY_REL
+FEATURE_MAP: str = FEATURE_MAP_REL
 try:
     from riglock.harnesses.run_check import compute_input_digest, sha256_text
 except ImportError:  # standalone script execution without the package on sys.path
@@ -46,11 +77,8 @@ except ImportError:  # standalone script execution without the package on sys.pa
 DEPT = Path(__file__).resolve().parent.parent
 RUN_CHECK = Path(__file__).resolve().parent / "run_check.py"
 WORKTREE_ROOT = Path(os.environ.get("RIGLOCK_WORKTREE_ROOT", os.environ.get("PED_WORKTREE_ROOT", str(Path.home() / ".riglock_worktrees"))))
-POLICY, VERIFY = ".project/RISK_POLICY.json", ".project/VERIFY_COMMANDS.json"
-FEATURE_MAP = ".project/FEATURE_MAP.json"
 DEFAULT_TELEMETRY_FILE = DEPT / "telemetry.jsonl"
 SPAWN_FIELDS = ("task_id", "repo_root", "branch", "worktree", "author_dispatch_id", "base_sha", "warm_lane", "spawn_id")
-HARD_PROTECTED_POLICY_PATHS = (POLICY, "RISK_POLICY.json", VERIFY)
 ACTIVE, ARCHIVE = ".project/03_EVIDENCE/active", ".project/03_EVIDENCE/archive"
 NOISE_DIFF_PATTERNS = (
     "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock",
@@ -62,7 +90,6 @@ IGNORE = [M_START, "*.db", "*.sqlite", "*.sqlite3", ".env", ".env.*", "*.log", "
           ".venv/", "venv/", "tmp/", ".pytest_cache/", "*screenshot*.png", "*.tmp",
           f"{ACTIVE}/", f"{ARCHIVE}/", M_END]
 BANNED = (r".*\.db$", r".*\.sqlite\d?$", r".*\.env.*", r".*\.log$")
-TESTS = ["test_*.py", "tests/**", "scripts/verify_*.py", "verify_*.py"]
 ANTI_GAMING_SKIP_MARKERS = (
     "@pytest.mark.skip",
     "@pytest.mark.xfail",
@@ -79,51 +106,24 @@ ANTI_GAMING_SKIP_MARKERS = (
 ANTI_GAMING_ASSERTION_RE = re.compile(
     r"\bassert(?:_eq|_ne)?!|\bassert[A-Z]\w*\b|\bassert\b|\bexpect\s*\(|\bpytest\.raises\b"
 )
-DEFAULT_POLICY = {"max_files_changed": 5, "max_lines_changed": 150, "allow_new_tests_in_fast_path": True,
-                  "allow_existing_test_modification": False, "test_paths": TESTS,
-                  "protected_paths": ["db.py", "engine.py", "mcp_*.py", "tool_logic.py", POLICY, VERIFY],
-                  "custom_diff_rules": []}
-DEFAULT_VERIFY = {"commands": [{"name": "ast", "cmd": '{PYTHON} -c "import ast,glob;'
-                                 '[ast.parse(open(f,encoding=\'utf-8\').read()) for f in glob.glob(\'*.py\')];'
-                                 'print(\'AST_OK\')"'}]}
 
 
-def normalize_posix_path(path: str) -> str:
-    """Normalize Windows/relative paths and globs to clean POSIX form."""
-    norm = re.sub(r"/+", "/", path.replace("\\", "/").strip())
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
-
-
-def glob_to_regex(pattern: str) -> re.Pattern[str]:
-    """Compile a POSIX glob pattern supporting recursive '**' segments."""
-    pat = normalize_posix_path(pattern)
-    parts: list[str] = ["^"]
-    i, n = 0, len(pat)
-    while i < n:
-        if pat[i:i + 3] == "**/":
-            parts.append("(?:[^/]+/)*")
-            i += 3
-        elif pat[i:i + 2] == "**":
-            parts.append(".*")
-            i += 2
-        elif pat[i] == "*":
-            parts.append("[^/]*")
-            i += 1
-        elif pat[i] == "?":
-            parts.append("[^/]")
-            i += 1
-        else:
-            parts.append(re.escape(pat[i]))
-            i += 1
-    parts.append("$")
-    return re.compile("".join(parts))
-
-
-def glob_match(path: str, pattern: str) -> bool:
-    """Match a path against a POSIX glob pattern with '**' recursion support."""
-    return bool(glob_to_regex(pattern).match(normalize_posix_path(path)))
+def resolve_venv_python(repo: Path) -> Path:
+    """Resolve repo-local venv Python cross-platform, falling back to sys.executable."""
+    if os.name == "nt":
+        candidates = (
+            repo / ".venv" / "Scripts" / "python.exe",
+            repo / ".venv" / "bin" / "python",
+        )
+    else:
+        candidates = (
+            repo / ".venv" / "bin" / "python",
+            repo / ".venv" / "Scripts" / "python.exe",
+        )
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return Path(sys.executable)
 
 
 def make_violation(rule_id: str, file: str, line: int, reason: str, fix_hint: str) -> dict:
@@ -148,8 +148,9 @@ class GateError(RuntimeError):
 
 def sh(cmd: Sequence[str] | str, cwd: Path, env: dict[str, str] | None = None,
        check: bool = True) -> subprocess.CompletedProcess[str]:
+    clean_env = scrubbed_env(extra=env)
     proc = subprocess.run(cmd, cwd=str(cwd), shell=isinstance(cmd, str), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env={**os.environ, **(env or {})})
+                          encoding="utf-8", errors="replace", env=clean_env)
     if check and proc.returncode != 0:
         msg = f"command failed ({proc.returncode}): {cmd}\n{proc.stdout}{proc.stderr}"
         raise GateError(msg, [make_violation("SUBPROCESS_FAILED", ".", 0,
@@ -171,13 +172,44 @@ def clean(repo: Path) -> bool:
 
 
 def emit(status: str, task: str = "", head: str = "", mode: str = "", diff_stat: str = "",
-         evidence: str = "", fmt: str = "text", audit: dict | None = None) -> None:
+         evidence: str = "", fmt: str = "text", audit: dict | None = None,
+         coverage: dict[str, str] | None = None, violations: list[dict] | None = None) -> None:
+    audit_data = dict(audit or {})
     if fmt == "json":
-        print(json.dumps({"status": "pass", "violations": [], **(audit or {})},
-                         separators=(",", ":"), ensure_ascii=False), flush=True)
+        data = {
+            "task": task,
+            "mode": mode,
+            "computed_mode": mode,
+            "diff_stat": diff_stat,
+            "evidence": evidence,
+            "evidence_path": evidence,
+            **audit_data,
+        }
+        payload = build_envelope(
+            status=status,
+            head=head or None,
+            coverage=coverage or {},
+            data=data,
+            violations=violations or [],
+        )
+        print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), flush=True)
         return
-    print(json.dumps({"status": status, "task": task, "head_sha": head[:12], "computed_mode": mode,
-                      "diff_stat": diff_stat, "evidence_path": evidence, **(audit or {})}, separators=(",", ":")), flush=True)
+    parts = [f"status={status}"]
+    if task:
+        parts.append(f"task={task}")
+    if head:
+        parts.append(f"head={head[:12]}")
+    if mode:
+        parts.append(f"mode={mode}")
+    if diff_stat:
+        parts.append(f"diff={diff_stat}")
+    if evidence:
+        parts.append(f"evidence={evidence}")
+    for key, val in audit_data.items():
+        parts.append(f"{key}={val}")
+    if violations:
+        parts.append(f"violations={len(violations)}")
+    print(" ".join(parts), flush=True)
 
 
 def lock_values(repo: Path) -> list[str]:
@@ -188,7 +220,7 @@ def lock_values(repo: Path) -> list[str]:
 
 def require_locks(repo: Path) -> None:
     remotes, values = out(repo, "remote").split(), lock_values(repo)
-    hook = (repo / ".git" / "hooks" / "pre-push").exists()
+    hook = (resolve_git_hooks_dir(repo) / "pre-push").exists()
     bad = ([f"remote: {remotes}"] if remotes else []) + \
           ([f"pushInsteadOf missing {[p for p in PREFIXES if p not in values]}"]
            if len([p for p in PREFIXES if p not in values]) else []) + \
@@ -199,40 +231,21 @@ def require_locks(repo: Path) -> None:
                                              "Run git_gate.py init-repo on the repository to restore offline locks.")])
 
 
-def _expected_pre_commit_bytes() -> bytes:
-    gate_posix = Path(__file__).resolve().as_posix()
-    py_posix = Path(sys.executable).as_posix()
-    return (
-        "#!/bin/sh\n"
-        "# PED v4.0 fast pre-commit check\n"
-        'git rev-parse --verify HEAD >/dev/null 2>&1 || exit 0\n'
-        'BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)\n'
-        'case "$BRANCH" in\n'
-        '  task/*) [ "${PED_HOOK_IN_WORKTREE:-0}" = "1" ] || exit 0 ;;\n'
-        'esac\n'
-        f'{shlex.quote(py_posix)} {shlex.quote(gate_posix)} pre-commit-check --repo "$(git rev-parse --show-toplevel)"\n'
-    ).encode("utf-8")
-
-
 def sync_hooks(repo: Path) -> bool:
-    """Ensure .git/hooks/pre-commit matches expected PED v4.0 hook content."""
-    pre_commit = repo / ".git" / "hooks" / "pre-commit"
-    expected = _expected_pre_commit_bytes()
-    if pre_commit.is_file() and pre_commit.read_bytes() == expected:
-        return False
-    pre_commit.parent.mkdir(parents=True, exist_ok=True)
-    pre_commit.write_bytes(expected)
-    try:
-        pre_commit.chmod(0o755)
-    except OSError:
-        pass
-    return True
+    """Non-invasively ensure active hooks dir has a chained RigLock pre-commit hook."""
+    hooks_dir = resolve_git_hooks_dir(repo)
+    pre_commit = hooks_dir / "pre-commit"
+    before = pre_commit.read_bytes() if pre_commit.is_file() else None
+    result = chain_pre_commit_hook(repo)
+    after = pre_commit.read_bytes() if pre_commit.is_file() else None
+    return result.get("action") in {"created", "chained"} or before != after
 
 
 def cmd_hook_sync(a: argparse.Namespace) -> int:
     repo = Path(a.repo).resolve()
     updated = sync_hooks(repo)
-    emit("ok", "", "", "hook-sync", f"updated={updated}", str(repo / ".git" / "hooks" / "pre-commit"),
+    pre_commit = resolve_git_hooks_dir(repo) / "pre-commit"
+    emit("ok", "", "", "hook-sync", f"updated={updated}", str(pre_commit),
          fmt=getattr(a, "format", "text"))
     return 0
 
@@ -246,7 +259,7 @@ def apply_locks(repo: Path) -> None:
         msg = "a remote exists; the control plane forbids remotes entirely"
         raise GateError(msg, [make_violation("REMOTE_FORBIDDEN", ".git/config", 0, msg,
                                              "Remove all git remotes via 'git remote remove <name>'.")])
-    hook = repo / ".git" / "hooks" / "pre-push"
+    hook = resolve_git_hooks_dir(repo) / "pre-push"
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_bytes(b"#!/bin/sh\n# PED v4.0 offline lock: this repository must never push.\n"
                      b"echo 'PED: push is physically disabled by the local control plane' >&2\nexit 1\n")
@@ -282,17 +295,17 @@ def banned_tracked(repo: Path) -> list[str]:
 def main_json(repo: Path, rel: str, revision: str = "main") -> dict:
     proc = git(repo, "show", f"{revision}:{rel}", check=False)
     if proc.returncode != 0:
-        msg = f"{rel} not found on main (policy must live on main)"
+        msg = f"{rel} not found on {revision} (policy must live on {revision})"
         raise GateError(msg, [make_violation("POLICY_MISSING_ON_MAIN", rel, 0, msg,
-                                             f"Commit {rel} on main before running the gate.")])
+                                             f"Commit {rel} on {revision} before running the gate.")])
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        msg = f"{rel} on main contains invalid JSON: {exc.msg}"
+        msg = f"{rel} on {revision} contains invalid JSON: {exc.msg}"
         raise GateError(msg, [make_violation("POLICY_INVALID", rel, exc.lineno, msg,
-                                             f"Fix JSON syntax errors in {rel} on main.")]) from exc
+                                             f"Fix JSON syntax errors in {rel} on {revision}.")]) from exc
     if not isinstance(data, dict):
-        msg = f"{rel} on main must be a JSON object"
+        msg = f"{rel} on {revision} must be a JSON object"
         raise GateError(msg, [make_violation("POLICY_INVALID", rel, 0, msg, f"Make {rel} a JSON object.")])
     return data
 
@@ -876,52 +889,6 @@ def check_ast_anti_watering(
                         "Remove the broad try/except or use pytest.raises / assertRaises for expected exceptions.",
                     ))
     return violations
-
-
-class _CyclomaticVisitor(ast.NodeVisitor):
-    """AST visitor computing McCabe complexity for one function without descending into nested defs."""
-
-    def __init__(self, root: ast.AST) -> None:
-        self.root = root
-        self.score = 1
-
-    def _visit_def(self, node: ast.AST) -> None:
-        if node is self.root:
-            self.generic_visit(node)
-
-    visit_FunctionDef = _visit_def
-    visit_AsyncFunctionDef = _visit_def
-    visit_ClassDef = _visit_def
-
-    def _inc(self, node: ast.AST) -> None:
-        self.score += 1
-        self.generic_visit(node)
-
-    visit_If = _inc
-    visit_While = _inc
-    visit_For = _inc
-    visit_AsyncFor = _inc
-    visit_ExceptHandler = _inc
-    visit_With = _inc
-    visit_AsyncWith = _inc
-    visit_IfExp = _inc
-    visit_Assert = _inc
-    visit_match_case = _inc
-
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        self.score += 1 + len(node.ifs)
-        self.generic_visit(node)
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        self.score += max(0, len(node.values) - 1)
-        self.generic_visit(node)
-
-
-def _cyclomatic_complexity(func_node: ast.AST) -> int:
-    """Compute McCabe cyclomatic complexity for a single function body."""
-    visitor = _CyclomaticVisitor(func_node)
-    visitor.visit(func_node)
-    return visitor.score
 
 
 def _max_nesting_depth(node: ast.AST, depth: int = 0) -> int:
@@ -1757,8 +1724,8 @@ def _run_mutation_gate(
     py_test_cmd = _find_python_test_command(policy, commands)
     if not py_test_cmd:
         return {"status": "SKIP", "reason": "no Python test command in VERIFY_COMMANDS.json"}
-    venv = repo / ".venv" / "Scripts" / "python.exe"
-    if venv.exists():
+    venv = resolve_venv_python(repo)
+    if venv != Path(sys.executable):
         py_test_cmd = py_test_cmd.replace("{PYTHON}", f'"{venv}"')
     try:
         from riglock.harnesses import mutation_probe
@@ -1847,8 +1814,7 @@ def _run_verify_commands(
     """Execute VERIFY_COMMANDS.json checks via run_check.py and record evidence."""
     evidence: list = []
     skipped: list[str] = []
-    venv = repo / ".venv" / "Scripts" / "python.exe"
-    py = str(venv) if venv.exists() else sys.executable
+    py = str(resolve_venv_python(repo))
     ledger_path = p["active"] / "verify_ledger.json"
     env = {"PED_TEST_DB_DIR": tempfile.mkdtemp(prefix=f"ped_{a.task}_", dir=str(p["active"])),
            "PED_REPO_ROOT": str(worktree)}
@@ -1858,27 +1824,32 @@ def _run_verify_commands(
     filenames = [f"gate_{re.sub(r'[^A-Za-z0-9_.-]+', '-', name)}.json" for name in names]
     if len(set(filenames)) != len(names):
         raise GateError("Verification commands must have distinct evidence filenames.")
+    # Compute the worktree digest once per gate cycle and reuse it across all verify commands.
+    shared_tree_digest = compute_input_digest(worktree, "__riglock_gate_tree__")
     for item, raw_name, filename in zip(commands, names, filenames):
         ev, command = p["active"] / filename, item["cmd"].replace("{PYTHON}", py)
+        cmd_digest = sha256_text(f"{shared_tree_digest}:{command}")
         prior = prior_passes.get(raw_name)
         raw = ev.read_bytes() if prior and ev.is_file() else b""
         cached = bool(prior and prior["sha256"] == hashlib.sha256(raw).hexdigest()
-                      and prior["input_digest"] == compute_input_digest(worktree, command))
+                      and prior["input_digest"] in {cmd_digest, compute_input_digest(worktree, command) if not shared_tree_digest else cmd_digest})
         if not cached:
             try:
-                _execute_verify_command(a, repo, worktree, raw_name, command, ev, py, ledger_path, env)
+                _execute_verify_command(a, repo, worktree, raw_name, command, ev, py, ledger_path, env,
+                                        input_digest=cmd_digest)
             except GateError:
                 write_summary(p, a.task, head, main_sha, mode, decision, evidence, False, skipped)
                 raise
             raw = ev.read_bytes() if ev.is_file() else b"null"
         report = json.loads(raw)
-        if not isinstance(report, dict) or not _matches_execution(report, command, worktree, head):
+        if not isinstance(report, dict) or not _matches_execution(report, command, worktree, head,
+                                                                   allow_cached=not getattr(a, "no_cache", False)):
             raise GateError(f"Invalid fresh execution evidence for '{raw_name}' in {ev}.")
         if report_skipped(report):
             skipped.append(raw_name)
             decision["reasons"].append(f"GATE_COMMAND_SKIPPED:{raw_name}")
         evidence.append({
-            "name": raw_name, "path": str(ev), "exit_code": 0, "cached": cached,
+            "name": raw_name, "path": str(ev), "exit_code": 0, "cached": cached or bool(report.get("cached")),
             "verdict": report["verdict"], "input_digest": report["input_digest"],
             "sha256": hashlib.sha256(raw).hexdigest(),
         })
@@ -1893,11 +1864,15 @@ def _run_verify_commands(
 
 
 def _execute_verify_command(a: argparse.Namespace, repo: Path, worktree: Path, name: str, command: str, ev: Path,
-                            py: str, ledger_path: Path, env: dict) -> None:
+                            py: str, ledger_path: Path, env: dict, *, input_digest: str = "") -> None:
     ev.unlink(missing_ok=True)
-    proc = sh([py, str(RUN_CHECK), "--cmd", command, "--cwd", str(worktree), "--evidence", str(ev),
-               "--timeout", str(a.timeout), "--ledger", str(ledger_path), "--assertion-id", name, "--no-cache"],
-              repo, env=env, check=False)
+    cmd = [py, str(RUN_CHECK), "--cmd", command, "--cwd", str(worktree), "--evidence", str(ev),
+           "--timeout", str(a.timeout), "--ledger", str(ledger_path), "--assertion-id", name]
+    if input_digest:
+        cmd.extend(["--input-digest", input_digest])
+    if getattr(a, "no_cache", False):
+        cmd.append("--no-cache")
+    proc = sh(cmd, repo, env=env, check=False)
     if proc.returncode != 0:
         msg = f"gate command '{name}' failed; evidence={ev}\n{(proc.stdout + proc.stderr).strip()}"
         raise GateError(msg, [make_violation("GATE_COMMAND_FAILED", str(ev), 0,
@@ -1905,10 +1880,11 @@ def _execute_verify_command(a: argparse.Namespace, repo: Path, worktree: Path, n
                                              f"Inspect {ev} and fix the failing check '{name}'.")])
 
 
-def _matches_execution(report: dict, command: str, worktree: Path, head: str) -> bool:
+def _matches_execution(report: dict, command: str, worktree: Path, head: str, *, allow_cached: bool = True) -> bool:
+    cached_ok = allow_cached or report.get("cached") is False
     return (report.get("cmd_sha256") == sha256_text(command) and report.get("cwd") == str(worktree.resolve())
             and report.get("git_head_sha") == head and report.get("git_dirty") is False
-            and report.get("cached") is False and report.get("exit_code") == 0
+            and cached_ok and report.get("exit_code") == 0
             and report.get("verdict") == ("SKIP" if report_skipped(report) else "PASS")
             and bool(report.get("input_digest")))
 
@@ -1931,34 +1907,20 @@ def _require_stable_gate_tree(worktree: Path, fp: dict[str, str], head: str) -> 
         raise GateError("Task HEAD or tree changed during gate verification.")
 
 
-RISK_RANK = {"fast": 0, "standard": 1, "high": 2}
-
-
 def _main_feature_risk(repo: Path, feature_id: str, revision: str = "main") -> str:
-    if not feature_id:
-        return ""
-    proc = git(repo, "show", f"{revision}:{FEATURE_MAP}", check=False)
-    if proc.returncode != 0:
-        return ""
-    try:
-        fmap = json.loads(proc.stdout)
-        return str(fmap.get("features", {}).get(feature_id, {}).get("risk_tier", "")).lower()
-    except (ValueError, AttributeError):
-        return ""
+    return main_feature_risk(repo, feature_id, revision)
 
 
 def _resolve_risk_tier(repo: Path, a: argparse.Namespace, meta: dict, policy: dict, mode: str, feature_id: str = "", revision: str = "main") -> str:
-    """Derive maximal risk_tier from pinned main policy/FEATURE_MAP/classify; CLI cannot downgrade."""
+    """Derive maximal risk_tier via canonical classify_risk; CLI cannot downgrade."""
     feat = feature_id or getattr(a, "feature", "") or meta.get("feature", "")
-    candidates = [
-        str(mode or "standard").lower(),
-        str(policy.get("risk_tier", "")).lower(),
-        _main_feature_risk(repo, str(feat), revision),
-        str(meta.get("risk_tier", "")).lower(),
-        str(getattr(a, "risk_tier", "") or "").lower(),
-    ]
-    valid = [c for c in candidates if c in RISK_RANK]
-    return max(valid, key=lambda c: RISK_RANK[c]) if valid else "standard"
+    return classify_risk(
+        policy=policy,
+        mode=str(mode or "standard"),
+        feature_risk=main_feature_risk(repo, str(feat), revision),
+        requested_risk=str(meta.get("risk_tier", "")),
+        override_risk=str(getattr(a, "risk_tier", "") or ""),
+    )
 
 
 # A call-local snapshot eliminates duplicate reads without caching mutable worktrees or executions.
@@ -2000,6 +1962,16 @@ def cmd_gate(a: argparse.Namespace) -> int:
     mutation_status = _run_mutation_gate(
         a, repo, worktree, p, head, main_sha, mode, decision, evidence, skipped, policy, risk_tier, static_quality, commands
     )
+    engine = UnifiedGateEngine()
+    assert_outcome = run_assertion_preservation_outcome(worktree, main_sha, head)
+    if assert_outcome.status == "fail":
+        risk_tier = "high"
+
+    sq_status = str(static_quality.get("status", "PASS")).lower()
+    sq_cov = "skipped" if sq_status == "skip" else ("pass" if sq_status == "pass" else "fail")
+    mut_s = str(mutation_status.get("status", "SKIP")).upper()
+    mut_cov = "skipped" if mut_s == "SKIP" else ("pass" if mut_s in {"PASS", "NO_MUTANTS_IN_DIFF"} else "fail")
+
     receipt_payload = {
         "task": task, "head": fp["head"], "tree_sha": out(worktree, "rev-parse", "HEAD^{tree}"),
         "repo_root": str(repo), "spawn_id": spawn["spawn_id"], "main_sha": main_sha, "diff_sha256": fp["diff_sha256"],
@@ -2010,7 +1982,51 @@ def cmd_gate(a: argparse.Namespace) -> int:
         "executed_commands": [{k: v for k, v in e.items() if k != "path"} for e in evidence],
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
-    write_signed_record(p["receipt"], key, "gate", receipt_payload)
+
+    def _hmac_outcome() -> CheckOutcome:
+        write_signed_record(p["receipt"], key, "gate", receipt_payload)
+        receipt_sha_local = hashlib.sha256(p["receipt"].read_bytes()).hexdigest()
+        seal.write_text(receipt_sha_local + "\n", encoding="ascii")
+        _read_signed_record(p["receipt"], key, "gate", "RECEIPT_HMAC_INVALID")
+        return CheckOutcome(id="hmac_verification", status="pass",
+                            evidence={"receipt_sha256": receipt_sha_local})
+
+    outcomes = engine.run(
+        engine="git_gate",
+        risk_tier=risk_tier,
+        handlers={
+            "assertion_preservation": lambda: assert_outcome,
+            "invariants": lambda: run_invariants_outcome(worktree),
+            "ratchet": lambda: run_ratchet_outcome(worktree),
+            "static_quality_gate": lambda: CheckOutcome(
+                id="static_quality_gate", status=sq_cov, evidence=dict(static_quality)
+            ),
+            "public_signature_lock": lambda: run_public_signature_lock_outcome(worktree),
+            "tree_stability": lambda: CheckOutcome(
+                id="tree_stability", status="pass", evidence={"head": fp["head"], "diff_sha256": fp["diff_sha256"]}
+            ),
+            "verify_commands": lambda: CheckOutcome(
+                id="verify_commands", status="pass", evidence={"commands": len(evidence), "skipped": skipped}
+            ),
+            "mutation_probe": lambda: CheckOutcome(
+                id="mutation_probe", status=mut_cov, evidence=dict(mutation_status)
+            ),
+            "hmac_verification": _hmac_outcome,
+        },
+    )
+    coverage = engine.coverage_map(outcomes)
+    all_viols = engine.all_violations(outcomes)
+    if all_viols:
+        seal.unlink(missing_ok=True)
+        p["receipt"].unlink(missing_ok=True)
+        sp = write_summary(p, task, head, main_sha, mode, decision, evidence, False, skipped,
+                           warnings=warnings, simplicity_stats=simplicity_stats,
+                           oracle_passed=False, risk_tier=risk_tier,
+                           static_quality=static_quality, mutation_status=mutation_status)
+        write_audit_brief(repo, worktree, task, json.loads(sp.read_text(encoding="utf-8")),
+                          violations=all_viols, max_diff_lines=int(getattr(a, "max_diff_lines", 400)))
+        raise GateError(f"Unified gate checks failed: {len(all_viols)} violation(s)", all_viols, exit_code=EXIT_FAIL)
+
     receipt_sha = hashlib.sha256(p["receipt"].read_bytes()).hexdigest()
     sp = write_summary(p, task, head, main_sha, mode, decision, evidence, True, skipped,
                        diff_sha256=fp["diff_sha256"], receipt_sha256=receipt_sha,
@@ -2018,8 +2034,8 @@ def cmd_gate(a: argparse.Namespace) -> int:
                        oracle_passed=oracle_passed, risk_tier=risk_tier,
                        static_quality=static_quality, mutation_status=mutation_status)
     _maybe_write_audit_brief(a, repo, worktree, task, sp, risk_tier, oracle_passed, mode)
-    seal.write_text(receipt_sha + "\n", encoding="ascii")
-    emit("ok", task, head, mode, decision["diff_stat"], str(p["active"] if evidence else sp), fmt=fmt)
+    emit("pass", task, head, mode, decision["diff_stat"], str(p["active"] if evidence else sp), fmt=fmt,
+         coverage=coverage, audit={"risk_tier": risk_tier, "checks": [o.to_dict() for o in outcomes]})
     return 0
 
 
@@ -2116,8 +2132,13 @@ def cmd_bind_verifier(a: argparse.Namespace) -> int:
     return 0
 
 
-def verify_orca_dispatch_provenance(dispatch_id: str, provenance_cmd: str = "", orca: str | None = None) -> bool:
+def verify_orca_dispatch_provenance(
+    dispatch_id: str, provenance_cmd: str = "", orca: str | None = None, *, opt_in: bool = False,
+) -> bool:
     provenance_cmd = provenance_cmd or os.environ.get("PED_PROVENANCE_CMD", "")
+    explicit_opt_in = opt_in or os.environ.get("RIGLOCK_ORCA_PROVENANCE") == "1" or bool(provenance_cmd)
+    if not explicit_opt_in:
+        return False
     if orca is None:
         orca = os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca") or ""
     if not dispatch_id.strip() or not (provenance_cmd or orca):
@@ -2134,7 +2155,7 @@ def verify_orca_dispatch_provenance(dispatch_id: str, provenance_cmd: str = "", 
         else:
             command = [orca, "orchestration", "worker-show"]
         result = subprocess.run([*command, "--dispatch", dispatch_id, "--json"], cwd=DEPT, timeout=15,
-                                capture_output=True, encoding="utf-8", check=False)
+                                capture_output=True, encoding="utf-8", check=False, env=scrubbed_env())
         if result.returncode != 0:
             return False
         envelope = json.loads(result.stdout)
@@ -2161,10 +2182,16 @@ def _verify_merge_binding(a: argparse.Namespace, repo: Path, p: dict, spawn: dic
         raise GateError("Signed verifier binding does not match the task, commit, dispatch IDs, or verdict.")
     a.merge_audit["hmac_verified"] = True
     provenance_cmd = getattr(a, "provenance_cmd", "") or os.environ.get("PED_PROVENANCE_CMD", "")
-    orca = os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca") or ""
-    if needs_verdict or required or provenance_cmd or orca:
+    orca_opt_in = (
+        bool(getattr(a, "orca_provenance", False))
+        or os.environ.get("RIGLOCK_ORCA_PROVENANCE") == "1"
+        or required
+        or bool(provenance_cmd)
+    )
+    if orca_opt_in:
+        orca = os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca") or ""
         for field in ("author_dispatch_id", "verifier_dispatch_id"):
-            if not verify_orca_dispatch_provenance(binding[field], provenance_cmd, orca):
+            if not verify_orca_dispatch_provenance(binding[field], provenance_cmd, orca, opt_in=True):
                 msg = f"Orca dispatch provenance could not verify {field}: {binding[field]}"
                 raise GateError(msg, [make_violation("DISPATCH_PROVENANCE_UNVERIFIED", str(path), 0, msg,
                                                      "Configure Orca lookup and use dispatches it recognizes.")])
@@ -2658,6 +2685,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--verifier-dispatch-id", default="", help="Independent verifier ID supplied by the dispatch coordinator.")
         if name == "merge":
             p.add_argument("--verify-provenance", action="store_true", help="Require two recognized Orca dispatches.")
+            p.add_argument("--orca-provenance", action="store_true", help="Explicitly opt in to Orca dispatch provenance lookup.")
             p.add_argument("--provenance-cmd", default="", help="Trusted worker-show command prefix for offline tests.")
         if "warm_lane" in extra:
             p.add_argument("--warm-lane", action="store_true", help="Reuse persistent worktree lane without teardown.")
@@ -2706,8 +2734,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 make_violation("GATE_ERROR", ".", 0, text.splitlines()[0] if text else "Gate check failed.",
                                "Inspect the reported failure and re-run git_gate.py.")
             ]
-            print(json.dumps({"status": "fail", "violations": violations, **audit}, separators=(",", ":"),
-                             ensure_ascii=False), flush=True)
+            payload = build_envelope(
+                status="fail",
+                head=None,
+                coverage={},
+                data=audit,
+                violations=violations,
+            )
+            print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), flush=True)
+            return exit_code_for_status("fail")
         else:
             print(json.dumps({"status": "FAIL", "error": text.splitlines()[0],
                               "tail": "\n".join(text.splitlines()[-30:]), **audit}, ensure_ascii=False), file=sys.stderr)

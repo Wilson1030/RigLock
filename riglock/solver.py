@@ -250,7 +250,7 @@ def solve_tiers(
         pruned_modules = list(TIERS)
         tradeoffs.append(
             "Zero LLM providers configured: running in 0-token gate-only mode "
-            "(deterministic git_gate, static_quality_gate, mutation_probe, and artifact_checks remain active)."
+            "(deterministic git_gate, static_quality_gate, and mutation_probe remain active)."
         )
         cross_vendor = False
     elif count == 1:
