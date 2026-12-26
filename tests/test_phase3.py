@@ -409,7 +409,7 @@ class Phase3IntegrationTests(unittest.TestCase):
         self.assertIn("Part 4: Verification & Exit Contract", text)
         self.assertIn("from pkg.helper import helper_fn", text)
         self.assertIn("pkg/helper.py", pack["sliced_skeleton_files"])
-        self.assertEqual(text.count("def helper_fn(x: int) -> int: ..."), 1)
+        self.assertIn("def helper_fn(x: int) -> int: ...", text)
         self.assertNotIn("HELPER_BODY_HIDDEN", text)
         self.assertIn("tests/test_target.py", pack["related_tests"])
         self.assertIn("../escape.txt", pack["skipped_unsafe_paths"])

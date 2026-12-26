@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -275,16 +276,9 @@ def extract_ts_js_signature_skeleton(source: str) -> str:
     return "\n".join(out) if out else "// (no top-level exported or declared signatures)"
 
 
-def _build_1hop_neighbors(
-    worktree_root: Path,
-    target_rels: list[str],
-    py_files: list[tuple[str, Path]],
-    ts_js_files: list[tuple[str, Path]],
-    skipped_unsafe: set[str],
-    source_cache: dict[str, str],
-) -> list[str]:
-    """Build 1-hop dependency-graph neighbor list (imports and reverse-imports) and source cache."""
-    target_set = set(target_rels)
+def _module_index(
+    worktree_root: Path, py_files: list[tuple[str, Path]],
+) -> tuple[dict[str, str], dict[str, str], list[tuple[str, str, bool]]]:
     has_src_pkg = (worktree_root / "src").is_dir() and not (worktree_root / "src" / "__init__.py").exists()
 
     alias_to_canonical: dict[str, str] = {}
@@ -297,51 +291,62 @@ def _build_1hop_neighbors(
         for alias in aliases:
             alias_to_canonical[alias] = canonical
         py_meta.append((rel, canonical, is_init))
+    return alias_to_canonical, canonical_to_rel, py_meta
 
-    ts_js_set = {rel for rel, _ in ts_js_files}
-    edges: dict[str, set[str]] = {rel: set() for rel in [r for r, _ in py_files] + [r for r, _ in ts_js_files]}
-    reverse_edges: dict[str, set[str]] = {rel: set() for rel in edges}
 
-    for rel, canonical, is_init in py_meta:
-        src = source_cache.get(rel)
-        if src is None:
+def _connect_ts(worktree_root: Path, ts_js_files: list[tuple[str, Path]], source: Callable[[str], str | None],
+                connect: Callable[[str, str | None], None]) -> None:
+    if ts_js_files:
+        paths = {path for path, _ in ts_js_files}
+        base_url, tsconfig_paths = sqg._load_tsconfig_paths(worktree_root)
+        for rel, _ in ts_js_files:
+            src = source(rel)
+            if src is not None:
+                for spec, _lineno, _type in sqg._extract_ts_js_imports(src):
+                    connect(rel, sqg._resolve_ts_js_specifier(spec, rel, paths, base_url, tsconfig_paths))
+
+
+def _build_1hop_neighbors(
+    worktree_root: Path,
+    target_rels: list[str],
+    py_files: list[tuple[str, Path]],
+    ts_js_files: list[tuple[str, Path]],
+    skipped_unsafe: set[str],
+    source_cache: dict[str, str],
+) -> list[str]:
+    """Build 1-hop dependency-graph neighbor list (imports and reverse-imports) and source cache."""
+    targets = set(target_rels)
+    neighbors: set[str] = set()
+
+    def connect(rel: str, dep: str | None) -> None:
+        if dep and dep in targets:
+            neighbors.add(rel)
+        if dep and rel in targets:
+            neighbors.add(dep)
+
+    def source(rel: str) -> str | None:
+        if rel not in source_cache:
             src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
+            if src is None:
+                return None
+            source_cache[rel] = src
+        return source_cache[rel]
+
+    aliases, modules, metadata = _module_index(worktree_root, py_files)
+    for rel, canonical, is_init in metadata:
+        src = source(rel)
         if src is None:
             continue
-        source_cache[rel] = src
         try:
             tree = ast.parse(src, filename=rel)
         except SyntaxError:
             continue
-        for mod_name, _lineno, _is_runtime in sqg._collect_imports(tree, canonical, is_init):
-            tgt_canon = alias_to_canonical.get(mod_name)
-            if tgt_canon is not None:
-                tgt_rel = canonical_to_rel.get(tgt_canon)
-                if tgt_rel and tgt_rel != rel:
-                    edges[rel].add(tgt_rel)
-                    reverse_edges[tgt_rel].add(rel)
+        for mod, _lineno, _runtime in sqg._collect_imports(tree, canonical, is_init):
+            if mod in aliases:
+                connect(rel, modules.get(aliases[mod]))
 
-    if ts_js_files:
-        base_url, tsconfig_paths = sqg._load_tsconfig_paths(worktree_root)
-        for rel, _ in ts_js_files:
-            src = source_cache.get(rel)
-            if src is None:
-                src, _ = _safe_read_text(worktree_root, rel, skipped_unsafe)
-            if src is None:
-                continue
-            source_cache[rel] = src
-            for spec, _lineno, _is_type in sqg._extract_ts_js_imports(src):
-                resolved = sqg._resolve_ts_js_specifier(spec, rel, ts_js_set, base_url, tsconfig_paths)
-                if resolved and resolved != rel:
-                    edges[rel].add(resolved)
-                    reverse_edges[resolved].add(rel)
-
-    neighbors: set[str] = set()
-    for tgt in target_set:
-        neighbors.update(edges.get(tgt, set()))
-        neighbors.update(reverse_edges.get(tgt, set()))
-    neighbors.difference_update(target_set)
-    return sorted(neighbors)
+    _connect_ts(worktree_root, ts_js_files, source, connect)
+    return sorted(neighbors - targets)
 
 
 def _find_related_tests(
@@ -418,17 +423,31 @@ def _render_part1(state: dict[str, Any], goal: str) -> str:
     return "\n".join(lines)
 
 
+def _failing_checks(state: dict[str, Any]) -> list[dict[str, Any]]:
+    checks = state.get("checks") or []
+    failing_checks = [c for c in checks if isinstance(c, dict) and int(c.get("exit_code", 0) or 0) != 0]
+    return failing_checks
+
+
+def _failure_details(lines: list[str], failing_checks: list[dict[str, Any]]) -> None:
+    for idx, chk in enumerate(failing_checks):
+        lines.append(f"### Failing check: `{chk.get('name', 'check')}` (exit={chk.get('exit_code')})")
+        tail = _compress_failure_tail(str(chk.get("tail") or ""))
+        if tail and idx < len(failing_checks) - 1:
+            lines.append("```")
+            lines.append(tail)
+            lines.append("```")
+
+
 def _render_part3(state: dict[str, Any], diff_text: str) -> tuple[str, str]:
     """Return (failure_proof_text, diff_section_text)."""
     strike_level = int(state.get("strike_level", 0) or 0)
-    last_fp = str(state.get("last_failure_fingerprint") or "")
+    last_fp = str(state.get("last_failure_fingerprint", ""))
     same_loop = bool(state.get("same_error_loop", False))
     mutation = str(state.get("mutation") or "SKIP")
-    mutation_reason = str(state.get("mutation_reason") or "")
-    checks = state.get("checks") or []
-    failing_checks = [c for c in checks if isinstance(c, dict) and int(c.get("exit_code", 0) or 0) != 0]
-
-    has_failure = bool(strike_level > 0 or last_fp or same_loop or failing_checks or mutation == "FAIL")
+    mutation_reason = str(state.get("mutation_reason", ""))
+    failing_checks = _failing_checks(state)
+    has_failure = any((strike_level > 0, last_fp, same_loop, failing_checks, mutation == "FAIL"))
     if not has_failure:
         return "", ""
 
@@ -448,14 +467,7 @@ def _render_part3(state: dict[str, Any], diff_text: str) -> tuple[str, str]:
     if mutation == "FAIL":
         lines.append(f"- **Mutation Probe**: FAIL ({mutation_reason})")
 
-    for idx, chk in enumerate(failing_checks):
-        lines.append(f"### Failing check: `{chk.get('name', 'check')}` (exit={chk.get('exit_code')})")
-        tail = _compress_failure_tail(str(chk.get("tail") or ""))
-        if tail and idx < len(failing_checks) - 1:
-            lines.append("```")
-            lines.append(tail)
-            lines.append("```")
-
+    _failure_details(lines, failing_checks)
     diff_section = ""
     if diff_text.strip():
         diff_section = "### Diff Summary\n```\n" + diff_text.strip() + "\n```"
@@ -582,39 +594,25 @@ def _render_part4(state: dict[str, Any]) -> str:
     ])
 
 
-def _render_feature_delta(
-    state: dict[str, Any],
-    contract: dict[str, Any] | None,
-    diff_text: str,
-    skeleton_blocks: list[tuple[str, str]],
-) -> str:
-    """Render the per-feature delta: locked command, failure location, allowed files, deps, shot-2 diff."""
-    fid = str(state.get("feature") or "").strip()
-    features = (contract or {}).get("features") or {}
-    feat = features.get(fid) if isinstance(features, dict) and isinstance(features.get(fid), dict) else {}
-    skeleton = (contract or {}).get("skeleton") or {}
-
-    raw_cmd = feat.get("fast_test_cmd") if isinstance(feat, dict) else None
+def _locked_command(feat: dict[str, Any]) -> str:
+    raw_cmd = feat.get("fast_test_cmd")
     if isinstance(raw_cmd, str):
         locked_command = raw_cmd.strip()
     elif isinstance(raw_cmd, list):
         locked_command = " ".join(str(part) for part in raw_cmd)
     else:
         locked_command = ""
-    locked_command = locked_command or "(not locked in contract)"
+    return locked_command or "(not locked in contract)"
 
-    owned = [str(p) for p in ((feat.get("owned_files") if isinstance(feat, dict) else None) or []) if str(p).strip()]
+
+def _allowed_files(feat: dict[str, Any], state: dict[str, Any]) -> list[str]:
+    owned = [str(p) for p in (feat.get("owned_files") or []) if str(p).strip()]
     if not owned:
         owned = [str(p) for p in (state.get("paths") or []) if str(p).strip()]
+    return owned
 
-    lines: list[str] = [
-        f"{PER_FEATURE_DELTA_MARKER} (feature-specific; deterministic)",
-        f"- **Feature**: `{fid or 'none'}`",
-        f"- **Locked Command**: `{locked_command}`",
-        f"- **Allowed Owned Files**: {', '.join(f'`{p}`' for p in owned) if owned else '(none declared)'}",
-        "",
-        "### Target Stub",
-    ]
+
+def _target_stubs(lines: list[str], owned: list[str], skeleton: Any) -> None:
     stub_blocks: list[tuple[str, str]] = []
     if isinstance(skeleton, dict):
         for rel in owned:
@@ -632,21 +630,17 @@ def _render_feature_delta(
     else:
         lines.append("- (no locked stub declared for the allowed files)")
 
-    lines.extend(["", f"### Failure Location (compressed <= {FAILURE_LOCATION_MAX_LINES} lines)"])
-    failing_tails: list[str] = []
-    for chk in state.get("checks") or []:
-        if isinstance(chk, dict) and int(chk.get("exit_code", 0) or 0) != 0:
-            tail = _compress_failure_tail(str(chk.get("tail") or ""))
-            if tail:
-                failing_tails.append(tail)
-    if failing_tails:
-        lines.extend(["```text", failing_tails[-1], "```"])
-    else:
-        lines.append("- (no failure recorded)")
 
-    lines.extend(["", "### 1-Hop Dependency Signatures"])
+def _failure_location(lines: list[str], state: dict[str, Any]) -> None:
+    lines.extend(["", f"### Failure Location (compressed <= {FAILURE_LOCATION_MAX_LINES} lines)"])
+    failing_tails = [_compress_failure_tail(str(chk.get("tail") or "")) for chk in _failing_checks(state)]
+    last = next((tail for tail in reversed(failing_tails) if tail), "")
+    lines.extend(["```text", last, "```"] if last else ["- (no failure recorded)"])
+
+
+def _prerequisite_signatures(feat: dict[str, Any], features: Any) -> list[str]:
     dep_lines: list[str] = []
-    raw_prereqs = feat.get("prerequisites") if isinstance(feat, dict) else None
+    raw_prereqs = feat.get("prerequisites")
     prereqs: list[Any] = raw_prereqs if isinstance(raw_prereqs, list) else []
     for dep in prereqs:
         dep_feat = features.get(str(dep)) if isinstance(features, dict) else None
@@ -655,6 +649,12 @@ def _render_feature_delta(
                 text = str(sig).strip()
                 if text:
                     dep_lines.append(text)
+    return dep_lines
+
+
+def _dependency_signatures(lines: list[str], feat: dict[str, Any], features: Any, skeleton_blocks: list[tuple[str, str]]) -> None:
+    lines.extend(["", "### 1-Hop Dependency Signatures"])
+    dep_lines = _prerequisite_signatures(feat, features)
     for rel, skel in skeleton_blocks:
         for line in skel.splitlines():
             stripped = line.strip()
@@ -670,6 +670,8 @@ def _render_feature_delta(
     else:
         lines.append("- (no additional signatures)")
 
+
+def _retry_summary(lines: list[str], state: dict[str, Any], diff_text: str) -> None:
     strike_level = int(state.get("strike_level", 0) or 0)
     if strike_level >= 1 or bool(state.get("same_error_loop", False)):
         lines.extend(["", "### Minimal Diff From Shot 1"])
@@ -678,6 +680,37 @@ def _render_feature_delta(
             lines.extend(["```text", *diff_lines, "```"])
         else:
             lines.append("- (no diff against base)")
+
+
+def _render_feature_delta(
+    state: dict[str, Any],
+    contract: dict[str, Any] | None,
+    diff_text: str,
+    skeleton_blocks: list[tuple[str, str]],
+) -> str:
+    """Render the per-feature delta: locked command, failure location, allowed files, deps, shot-2 diff."""
+    fid = str(state.get("feature") or "").strip()
+    contract = contract or {}
+    features = contract.get("features", {})
+    feat = features.get(fid) if isinstance(features, dict) else None
+    if not isinstance(feat, dict):
+        feat = {}
+    skeleton = contract.get("skeleton", {})
+
+    locked_command = _locked_command(feat)
+    owned = _allowed_files(feat, state)
+    lines: list[str] = [
+        f"{PER_FEATURE_DELTA_MARKER} (feature-specific; deterministic)",
+        f"- **Feature**: `{fid or 'none'}`",
+        f"- **Locked Command**: `{locked_command}`",
+        f"- **Allowed Owned Files**: {', '.join(f'`{p}`' for p in owned) if owned else '(none declared)'}",
+        "",
+        "### Target Stub",
+    ]
+    _target_stubs(lines, owned, skeleton)
+    _failure_location(lines, state)
+    _dependency_signatures(lines, feat, features, skeleton_blocks)
+    _retry_summary(lines, state, diff_text)
     return "\n".join(lines) + "\n"
 
 
@@ -730,6 +763,27 @@ def _render_verify_part4(state: dict[str, Any]) -> str:
     ])
 
 
+def _fit_neighbors(skeletons: list[tuple[str, str]], tests: list[str], remaining: int,
+                   chunks: list[str], ends: list[list[tuple[str, int]]], size: int) -> None:
+    for rel, skel in skeletons:
+        header = "" if ends[1] else "\n### 1-Hop Dependency Skeletons"
+        block = f"{header}\n#### `{rel}` (signatures only)\n```\n{skel}\n```"
+        if size + len(block) > remaining:
+            break
+        chunks.append(block)
+        size += len(block)
+        ends[1].append((rel, size))
+    else:
+        for rel in tests:
+            header = "" if ends[2] else "\n### Related Tests"
+            block = f"{header}\n- `{rel}`"
+            if size + len(block) > remaining:
+                break
+            chunks.append(block)
+            size += len(block)
+            ends[2].append((rel, size))
+
+
 def _fit_context(
     targets: list[tuple[str, str]], skeletons: list[tuple[str, str]], tests: list[str], remaining: int,
 ) -> tuple[str, list[list[tuple[str, int]]]]:
@@ -756,24 +810,142 @@ def _fit_context(
         chunks.append("\n- (targets omitted for budget)" if targets else "\n- (no readable target files)")
         size += len(chunks[-1])
     if len(ends[0]) == len(targets):
-        for rel, skel in skeletons:
-            header = "" if ends[1] else "\n### 1-Hop Dependency Skeletons"
-            block = f"{header}\n#### `{rel}` (signatures only)\n```\n{skel}\n```"
-            if size + len(block) > remaining:
-                break
-            chunks.append(block)
-            size += len(block)
-            ends[1].append((rel, size))
-        else:
-            for rel in tests:
-                header = "" if ends[2] else "\n### Related Tests"
-                block = f"{header}\n- `{rel}`"
-                if size + len(block) > remaining:
-                    break
-                chunks.append(block)
-                size += len(block)
-                ends[2].append((rel, size))
+        _fit_neighbors(skeletons, tests, remaining, chunks, ends, size)
     return "".join(chunks), ends
+
+
+def _resolve_targets(root: Path, norm: str, all_files: list[str], skipped: set[str]) -> list[str]:
+    path, reason, label = _check_safe_regular_file(root, norm)
+    if path is not None:
+        if _is_refused_prompt_path(label):
+            skipped.add(label)
+            return []
+        return [norm]
+    if reason in {"symlink", "outside_worktree", "invalid_path"}:
+        skipped.add(label)
+        return []
+    prefix = norm.rstrip("/") + "/"
+    matches = [f for f in all_files if f.startswith(prefix)]
+    if not matches and reason == "non_regular_file" and not (root / norm).is_dir():
+        skipped.add(label)
+    return matches
+
+
+def _target_list(state: dict[str, Any], worktree_root: Path, all_files: list[str], skipped_unsafe: set[str]) -> list[str]:
+    target_rels: list[str] = []
+    seen: set[str] = set()
+    for raw in state.get("paths") or []:
+        norm = _normalize_rel_posix(raw)
+        if norm is None or _is_refused_prompt_path(norm):
+            skipped_unsafe.add(str(raw) if norm is None else norm)
+        elif norm not in seen:
+            for rel in _resolve_targets(worktree_root, norm, all_files, skipped_unsafe):
+                if rel not in seen:
+                    seen.add(rel)
+                    target_rels.append(rel)
+    return target_rels
+
+
+def _neighbor_blocks(neighbors: list[str], source_cache: dict[str, str]) -> list[tuple[str, str]]:
+    skeleton_blocks: list[tuple[str, str]] = []
+    for rel in neighbors:
+        src = source_cache.get(rel)
+        if src is None:
+            continue
+        if rel.endswith(".py"):
+            skel = extract_python_signature_skeleton(src)
+        elif rel.endswith(sqg.TS_JS_EXTENSIONS):
+            skel = extract_ts_js_signature_skeleton(src)
+        else:
+            continue
+        skeleton_blocks.append((rel, skel))
+    return skeleton_blocks
+
+
+def _prompt_context(state: dict[str, Any], worktree_root: Path, skipped_unsafe: set[str],
+                    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+    py_files: list[tuple[str, Path]] = []
+    ts_js_files: list[tuple[str, Path]] = []
+    all_files: list[str] = []
+    if worktree_root.is_dir() and not worktree_root.is_symlink() and not _is_junction(worktree_root):
+        py_files, ts_js_files, all_files = _safe_walk_worktree(worktree_root, skipped_unsafe)
+
+    target_rels = _target_list(state, worktree_root, all_files, skipped_unsafe)
+    # Read target file full contents safely.
+    target_blocks: list[tuple[str, str]] = []
+    for rel in target_rels:
+        content, label = _safe_read_text(worktree_root, rel, skipped_unsafe)
+        if content is not None:
+            target_blocks.append((label, content))
+
+    # Build 1-hop dependency-graph skeletons.
+    source_cache = dict(target_blocks)
+    neighbors = _build_1hop_neighbors(
+        worktree_root, target_rels, py_files, ts_js_files, skipped_unsafe, source_cache
+    )
+    skeleton_blocks = _neighbor_blocks(neighbors, source_cache)
+    related_tests = _find_related_tests(target_rels, neighbors, all_files)
+    return target_blocks, skeleton_blocks, related_tests
+
+
+def _remaining_diff(state: dict[str, Any], diff_text: str, part3_diff: str) -> str:
+    if part3_diff and (int(state.get("strike_level", 0) or 0) >= 1 or state.get("same_error_loop")):
+        lines = diff_text.strip().splitlines()
+        rest = [f"Line {i} continued: {line[160:]}" for i, line in enumerate(lines[:10], 1) if len(line) > 160] + lines[10:]
+        part3_diff = "### Diff Summary (continued)\n```\n" + "\n".join(rest) + "\n```" if rest else ""
+    return part3_diff
+
+
+def _role_sections(norm_role: str, state: dict[str, Any], contract: dict[str, Any] | None,
+                   diff_text: str) -> tuple[str, str, str, str]:
+    if norm_role == "verify":
+        part3_core = ""
+        part3_diff = ("### Diff Summary\n```\n" + diff_text.strip() + "\n```") if diff_text.strip() else ""
+        part4 = _render_verify_part4(state)
+        delta_core = _render_verify_delta(state, contract)
+    else:
+        part3_core, part3_diff = _render_part3(state, diff_text)
+        part4 = _render_part4(state)
+        delta_core = _render_feature_delta(state, contract, diff_text, [])
+        part3_diff = _remaining_diff(state, diff_text, part3_diff)
+    return delta_core, part3_core, part3_diff, part4
+
+
+def _prompt_sections(
+    state: dict[str, Any], worktree_root: Path, goal: str, norm_role: str, budget: int, include_diff: bool,
+    target_blocks: list[tuple[str, str]], skeleton_blocks: list[tuple[str, str]], related_tests: list[str],
+) -> tuple[str, str, str, list[list[tuple[str, int]]]]:
+    # Build sections: byte-stable immutable prefix first, per-feature delta second.
+    contract = _load_prompt_contract(state, worktree_root)
+    prefix = _render_immutable_prefix(contract)
+    part1 = _render_part1(state, goal)
+    diff_text = _git_diff_summary(worktree_root, str(state.get("base_sha") or "")) if include_diff else ""
+    delta_core, part3_core, part3_diff, part4 = _role_sections(norm_role, state, contract, diff_text)
+    head = "\n\n".join((prefix.rstrip("\n"), delta_core.rstrip("\n"), part1,
+                         "## Part 2: Target Context, 1-Hop Skeletons & Related Tests\n### Target Files"))
+    tail = "\n\n".join(["", *filter(None, (part3_core, part3_diff, part4))]) + "\n"
+    blocks, ends = _fit_context(target_blocks, skeleton_blocks, related_tests, budget * 4 - len(head) - len(tail))
+    if norm_role == "build":
+        dropped = skeleton_blocks[len(ends[1]):]
+        if dropped:
+            delta = _render_feature_delta(state, contract, diff_text, dropped)
+            extra = len(delta) - len(delta_core)
+            if len(head) + extra + len(blocks) + len(tail) <= budget * 4:
+                head = head.replace(delta_core.rstrip("\n"), delta.rstrip("\n"), 1)
+    if part3_diff and len(head) + len(tail) > budget * 4:
+        tail = "\n\n".join(["", *filter(None, (part3_core, part4))]) + "\n"
+    return head, blocks, tail, ends
+
+
+def _visible_context(rendered: str, head: str, ends: list[list[tuple[str, int]]]) -> list[list[str]]:
+    # Compare exact section offsets, never filenames that can also occur in the prefix or source.
+    visible = len(rendered) - len(head)
+    for marker in ("\n... [truncated to byte cap]", "\n... [truncated to token budget]"):
+        if rendered.endswith(marker):
+            visible -= len(marker)
+    return [
+        [rel for rel, end in group if end <= visible] for group in ends
+    ]
 
 
 def assemble_prompt_pack(
@@ -797,126 +969,13 @@ def assemble_prompt_pack(
     worktree_root = Path(worktree_raw) if worktree_raw else Path(str(state.get("repo_root") or "."))
     skipped_unsafe: set[str] = set()
 
-    py_files: list[tuple[str, Path]] = []
-    ts_js_files: list[tuple[str, Path]] = []
-    all_files: list[str] = []
-    if worktree_root.is_dir() and not worktree_root.is_symlink() and not _is_junction(worktree_root):
-        py_files, ts_js_files, all_files = _safe_walk_worktree(worktree_root, skipped_unsafe)
-
-    # Resolve target paths safely (expand simple directories if listed in state.paths).
-    raw_targets = list(state.get("paths") or [])
-    target_rels: list[str] = []
-    target_seen: set[str] = set()
-    for raw in raw_targets:
-        norm = _normalize_rel_posix(raw)
-        if norm is None:
-            skipped_unsafe.add(str(raw))
-            continue
-        if norm in target_seen:
-            continue
-        if _is_refused_prompt_path(norm):
-            # Refused paths are recorded even when they do not exist on disk.
-            skipped_unsafe.add(norm)
-            continue
-        # Check if raw is a file/symlink/escape first
-        path, reason, label = _check_safe_regular_file(worktree_root, norm)
-        if path is not None:
-            if _is_refused_prompt_path(label):
-                skipped_unsafe.add(label)
-                continue
-            target_seen.add(norm)
-            target_rels.append(norm)
-            continue
-        if reason in {"symlink", "outside_worktree", "invalid_path"}:
-            skipped_unsafe.add(label)
-            continue
-        # If it is a directory or glob prefix, match safe regular files under it
-        prefix = norm.rstrip("/") + "/"
-        matched_dir = [f for f in all_files if f.startswith(prefix)]
-        if matched_dir:
-            for mf in matched_dir:
-                if mf not in target_seen:
-                    target_seen.add(mf)
-                    target_rels.append(mf)
-        elif reason == "non_regular_file":
-            # Only record as unsafe if it is not a normal directory
-            cand = worktree_root / norm
-            if not cand.is_dir():
-                skipped_unsafe.add(label)
-
-    # Read target file full contents safely.
-    target_blocks: list[tuple[str, str]] = []
-    for rel in target_rels:
-        content, label = _safe_read_text(worktree_root, rel, skipped_unsafe)
-        if content is not None:
-            target_blocks.append((label, content))
-
-    # Build 1-hop dependency-graph skeletons.
-    source_cache = dict(target_blocks)
-    neighbors = _build_1hop_neighbors(
-        worktree_root, target_rels, py_files, ts_js_files, skipped_unsafe, source_cache
+    target_blocks, skeleton_blocks, related_tests = _prompt_context(state, worktree_root, skipped_unsafe)
+    head, blocks, tail, ends = _prompt_sections(
+        state, worktree_root, goal, norm_role, budget, include_diff, target_blocks, skeleton_blocks, related_tests,
     )
-    skeleton_blocks: list[tuple[str, str]] = []
-    for rel in neighbors:
-        src = source_cache.get(rel)
-        if src is None:
-            continue
-        if rel.endswith(".py"):
-            skel = extract_python_signature_skeleton(src)
-        elif rel.endswith(sqg.TS_JS_EXTENSIONS):
-            skel = extract_ts_js_signature_skeleton(src)
-        else:
-            continue
-        skeleton_blocks.append((rel, skel))
-
-    related_tests = _find_related_tests(target_rels, neighbors, all_files)
-
-    # Build sections: byte-stable immutable prefix first, per-feature delta second.
-    contract = _load_prompt_contract(state, worktree_root)
-    prefix = _render_immutable_prefix(contract)
-    part1 = _render_part1(state, goal)
-    diff_text = _git_diff_summary(worktree_root, str(state.get("base_sha") or "")) if include_diff else ""
-    if norm_role == "verify":
-        part3_core = ""
-        part3_diff = ("### Diff Summary\n```\n" + diff_text.strip() + "\n```") if diff_text.strip() else ""
-        part4 = _render_verify_part4(state)
-        delta_core = _render_verify_delta(state, contract)
-    else:
-        part3_core, part3_diff = _render_part3(state, diff_text)
-        part4 = _render_part4(state)
-        delta_core = _render_feature_delta(state, contract, diff_text, [])
-        if part3_diff and (int(state.get("strike_level", 0) or 0) >= 1 or state.get("same_error_loop")):
-            lines = diff_text.strip().splitlines()
-            rest = [f"Line {i} continued: {line[160:]}" for i, line in enumerate(lines[:10], 1) if len(line) > 160] + lines[10:]
-            part3_diff = "### Diff Summary (continued)\n```\n" + "\n".join(rest) + "\n```" if rest else ""
-
-    head = "\n\n".join((prefix.rstrip("\n"), delta_core.rstrip("\n"), part1,
-                         "## Part 2: Target Context, 1-Hop Skeletons & Related Tests\n### Target Files"))
-    tail = "\n\n".join(["", *filter(None, (part3_core, part3_diff, part4))]) + "\n"
-    blocks, ends = _fit_context(target_blocks, skeleton_blocks, related_tests, budget * 4 - len(head) - len(tail))
-    if norm_role == "build":
-        dropped = skeleton_blocks[len(ends[1]):]
-        if dropped:
-            delta = _render_feature_delta(state, contract, diff_text, dropped)
-            extra = len(delta) - len(delta_core)
-            if len(head) + extra + len(blocks) + len(tail) <= budget * 4:
-                head = head.replace(delta_core.rstrip("\n"), delta.rstrip("\n"), 1)
-    if part3_diff and len(head) + len(tail) > budget * 4:
-        tail = "\n\n".join(["", *filter(None, (part3_core, part4))]) + "\n"
-
     rendered = _truncate_to_tokens(head + blocks + tail, budget)
     rendered = _truncate_utf8_bytes(rendered, byte_cap)
-    # Compare exact section offsets, never filenames that can also occur in the prefix or source.
-    visible = len(rendered) - len(head)
-    for marker in ("\n... [truncated to byte cap]", "\n... [truncated to token budget]"):
-        if rendered.endswith(marker):
-            visible -= len(marker)
-    kept_targets, sliced_skeleton_files, kept_tests = [
-        [rel for rel, end in group if end <= visible] for group in ends
-    ]
-    skipped_list = sorted(skipped_unsafe)
-    prompt_bytes = len(rendered.encode("utf-8"))
-    est_tokens = estimate_tokens(rendered)
+    kept_targets, sliced_skeleton_files, kept_tests = _visible_context(rendered, head, ends)
     prefix_part = rendered.split(PER_FEATURE_DELTA_MARKER, 1)[0]
     prefix_bytes = prefix_part.encode("utf-8")
 
@@ -925,8 +984,8 @@ def assemble_prompt_pack(
         "task_id": state.get("task_id"),
         "role": norm_role,
         "prompt": rendered,
-        "prompt_bytes": prompt_bytes,
-        "estimated_tokens": est_tokens,
+        "prompt_bytes": len(rendered.encode("utf-8")),
+        "estimated_tokens": estimate_tokens(rendered),
         "max_tokens": budget,
         "max_bytes": byte_cap,
         "immutable_prefix_bytes": len(prefix_bytes),
@@ -934,7 +993,7 @@ def assemble_prompt_pack(
         "target_files": kept_targets,
         "sliced_skeleton_files": sliced_skeleton_files,
         "related_tests": kept_tests,
-        "skipped_unsafe_paths": skipped_list,
+        "skipped_unsafe_paths": sorted(skipped_unsafe),
         "same_error_loop": bool(state.get("same_error_loop", False)),
         "last_failure_fingerprint": str(state.get("last_failure_fingerprint") or ""),
     }

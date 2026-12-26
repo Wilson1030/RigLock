@@ -1141,6 +1141,15 @@ class TestItem6Renderer(unittest.TestCase):
 
 
 class TestItem7Prompt(unittest.TestCase):
+    def test_dependency_signature_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "a.py").write_text("import b", encoding="utf-8")
+            (repo / "b.py").write_text("def neighbor(): pass", encoding="utf-8")
+            pack = assemble_prompt_pack(_snapshot_state(repo, paths=["a.py"]), include_diff=False)
+            self.assertEqual(pack["prompt"].count("def neighbor("), 1)
+            self.assertEqual(pack["sliced_skeleton_files"], ["b.py"])
+
     def test_byte_cap_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
