@@ -430,10 +430,11 @@ def _failing_checks(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _failure_details(lines: list[str], failing_checks: list[dict[str, Any]]) -> None:
-    for idx, chk in enumerate(failing_checks):
+    tails = [_compress_failure_tail(str(chk.get("tail") or "")) for chk in failing_checks]
+    last_non_empty_idx = max((i for i, tail in enumerate(tails) if tail), default=-1)
+    for idx, (chk, tail) in enumerate(zip(failing_checks, tails)):
         lines.append(f"### Failing check: `{chk.get('name', 'check')}` (exit={chk.get('exit_code')})")
-        tail = _compress_failure_tail(str(chk.get("tail") or ""))
-        if tail and idx < len(failing_checks) - 1:
+        if tail and idx != last_non_empty_idx:
             lines.append("```")
             lines.append(tail)
             lines.append("```")

@@ -484,23 +484,34 @@ class QueueRunner:
             return dict(merge, detail=detail)
         return dict(merge, status="committed", sha=_git(self.repo, "rev-parse", "HEAD").stdout.strip())
 
+    def _ls_files(self, paths: list[str], *extra: str) -> tuple[list[str], str]:
+        proc = _git(self.repo, "ls-files", "-z", *extra, "--", *paths)
+        if proc.returncode:
+            return [], proc.stderr.strip() or "git ls-files failed."
+        return (proc.stdout.rstrip("\0").split("\0") if proc.stdout else []), ""
+
+    def _unsafe_commit_path(self, paths: list[str]) -> str:
+        for rel in paths:
+            path = _safe_join(self.repo, rel)
+            if path is None or path.is_dir():
+                return rel
+        return ""
+
     def _merge_proven(self, proven: list[str]) -> dict[str, Any]:
         merge: dict[str, Any] = {"status": "failed", "pushed": False, "features": proven}
         paths = self._commit_paths(proven)
         if error := self._index_error():
             return dict(merge, detail=error)
-        for rel in paths:
-            path = _safe_join(self.repo, rel)
-            if path is None or path.is_dir():
-                return dict(merge, detail=f"Unsafe commit path: {rel}")
+        if unsafe := self._unsafe_commit_path(paths):
+            return dict(merge, detail=f"Unsafe commit path: {unsafe}")
         changed = _git(self.repo, "diff", "--quiet", "HEAD", "--", *paths)
-        new = _git(self.repo, "ls-files", "-z", "--others", "--", *paths)
-        if changed.returncode not in (0, 1) or new.returncode:
-            return dict(merge, detail=(changed.stderr + new.stderr).strip())
-        additions = new.stdout.rstrip("\0").split("\0") if new.stdout else []
+        existing, tracked_err = self._ls_files(paths)
+        additions, new_err = self._ls_files(paths, "--others")
+        if changed.returncode not in (0, 1) or tracked_err or new_err:
+            return dict(merge, detail=(changed.stderr + tracked_err + new_err).strip())
         if not additions and not changed.returncode:
             return dict(merge, status="noop")
-        return self._commit_only(paths, additions, merge)
+        return self._commit_only(sorted(set(existing) | set(additions)), additions, merge)
 
     def _verify_rendered(self, render: Mapping[str, Any], post_drift: list[dict[str, Any]]) -> None:
         # 3) Explicit post-write byte verification against the deterministic render.

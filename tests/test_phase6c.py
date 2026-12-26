@@ -750,6 +750,72 @@ class TestQueueClosedLoop(unittest.TestCase):
             self.assertEqual(report["finalization"]["render_check"]["status"], "pass")
             self.assertEqual(report["finalization"]["merge"]["status"], "committed")
 
+    def test_merge_proven_ignores_absent_optional_owned_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rel = FEATURE_DEFS["add"]["rel"]
+            optional_rel = "src/python_lib/optional_never_created.py"
+            created_rel = "src/python_lib/created_helper.py"
+            repo = _build_repo(Path(td), ["add"])
+            snap = repo / ".project/SNAPSHOT.json"
+            data = json.loads(snap.read_text(encoding="utf-8"))
+            data["features"]["add"]["owned_files"] = [rel, optional_rel, created_rel]
+            data["snapshot_sha256"] = snapshot.snapshot_sha256(data)
+            snap.write_text(json.dumps(data), encoding="utf-8")
+            implement = _impl_writer({("add", 1): "return a + b"})
+
+            def execute(ctx):
+                (repo / created_rel).write_text("VALUE = 1\n", encoding="utf-8")
+                return implement(ctx)
+
+            runner = queue.QueueRunner(repo, manifest_path=repo / "manifest.json", executor=execute, goal="optional owned")
+            orig_commit_only = runner._commit_only
+
+            def stage_unrelated_then_commit(paths, additions, merge):
+                (repo / "unrelated.txt").write_text("keep staged\n", encoding="utf-8")
+                _git(repo, "add", "unrelated.txt")
+                return orig_commit_only(paths, additions, merge)
+
+            with patch.object(runner, "_commit_only", side_effect=stage_unrelated_then_commit):
+                report = runner.run()
+            self.assertEqual(report["status"], "pass", report.get("finalization"))
+            self.assertEqual(report["delivery"], "ready")
+            self.assertEqual(report["finalization"]["merge"]["status"], "committed")
+            self.assertIn("return a + b", _git(repo, "show", f"HEAD:{rel}"))
+            self.assertEqual(_git(repo, "show", f"HEAD:{created_rel}").strip(), "VALUE = 1")
+            self.assertFalse((repo / optional_rel).exists())
+            head_files = _git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+            self.assertNotIn("unrelated.txt", head_files)
+            self.assertIn("unrelated.txt", _git(repo, "diff", "--cached", "--name-only").splitlines())
+
+    def test_merge_proven_commits_tracked_deletion_with_absent_optional_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rel = FEATURE_DEFS["add"]["rel"]
+            obsolete_rel = "src/python_lib/obsolete.py"
+            optional_rel = "src/python_lib/optional_never_created.py"
+            repo = _build_repo(Path(td), ["add"])
+            (repo / obsolete_rel).write_text("OLD = 1\n", encoding="utf-8")
+            _git(repo, "add", obsolete_rel)
+            _git(repo, "commit", "-m", "add obsolete file")
+            snap = repo / ".project/SNAPSHOT.json"
+            data = json.loads(snap.read_text(encoding="utf-8"))
+            data["features"]["add"]["owned_files"] = [rel, obsolete_rel, optional_rel]
+            data["snapshot_sha256"] = snapshot.snapshot_sha256(data)
+            snap.write_text(json.dumps(data), encoding="utf-8")
+            implement = _impl_writer({("add", 1): "return a + b"})
+
+            def execute(ctx):
+                (repo / obsolete_rel).unlink()
+                return implement(ctx)
+
+            report = queue.QueueRunner(
+                repo, manifest_path=repo / "manifest.json", executor=execute, goal="delete tracked",
+            ).run()
+            self.assertEqual(report["status"], "pass", report.get("finalization"))
+            self.assertEqual(report["finalization"]["merge"]["status"], "committed")
+            head_files = _git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+            self.assertNotIn(obsolete_rel, head_files)
+            self.assertIn("return a + b", _git(repo, "show", f"HEAD:{rel}"))
+
 
 class TestTightenedTemplatesAndSkeleton(unittest.TestCase):
     def test_project_intake_template_outputs_red_commands_contract_fields_and_sign_off(self) -> None:

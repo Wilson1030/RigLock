@@ -1287,6 +1287,41 @@ class TestItem7Prompt(unittest.TestCase):
             self.assertIn("(no failure recorded)", shot1["prompt"])
             self.assertNotIn("line 0: failure detail", shot1["prompt"])
 
+    def test_prompt_deduplicates_last_non_empty_failure_tail_when_trailing_check_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _prepared_repo(Path(td))
+            base = _git(repo, "rev-parse", "HEAD")
+            state_two = _snapshot_state(
+                repo,
+                base_sha=base,
+                strike_level=1,
+                state="strike_1",
+                checks=[
+                    {"name": "unit", "cmd": "tests", "exit_code": 1, "tail": "AssertionError: boom1"},
+                    {"name": "lint", "cmd": "lint", "exit_code": 2, "tail": ""},
+                ],
+            )
+            text_two = assemble_prompt_pack(state_two, goal="Fix add", max_tokens=4000)["prompt"]
+            self.assertEqual(text_two.count("AssertionError: boom1"), 1)
+            self.assertIn("### Failing check: `lint` (exit=2)", text_two)
+
+            state_three = _snapshot_state(
+                repo,
+                base_sha=base,
+                strike_level=1,
+                state="strike_1",
+                checks=[
+                    {"name": "unit", "cmd": "tests", "exit_code": 1, "tail": "AssertionError: earlier_0"},
+                    {"name": "typecheck", "cmd": "mypy", "exit_code": 1, "tail": "AssertionError: last_non_empty_1"},
+                    {"name": "lint", "cmd": "lint", "exit_code": 2, "tail": "   \n  "},
+                ],
+            )
+            text_three = assemble_prompt_pack(state_three, goal="Fix add", max_tokens=4000)["prompt"]
+            self.assertEqual(text_three.count("AssertionError: earlier_0"), 1)
+            self.assertEqual(text_three.count("AssertionError: last_non_empty_1"), 1)
+            location_block = text_three.split("### Failure Location", 1)[1].split("### ", 1)[0]
+            self.assertIn("AssertionError: last_non_empty_1", location_block)
+
 
 def _publish_snapshot(repo, target, barrier, results):
     from unittest.mock import patch
