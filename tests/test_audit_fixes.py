@@ -705,6 +705,11 @@ class CommentNoiseSyntaxAwareTests(unittest.TestCase):
                 repo = Path(tmp)
                 _init_repo(repo, {"README.md": "base\n"})
                 self.assertEqual(self._check(name, display), [])
+                display = "export default <div>// CHANGED: displayed text</div>;\n"
+                comments = comments.replace("const view = ", "export default ")
+                self.assertEqual(self._check(name, display), [])
+                for expr in ("value.default / n", "<T,>(x: T) => x"):
+                    self.assertTrue(self._check(name, expr + " // CHANGED: marker"))
                 self.assertEqual(sqg.detect_comment_noise(name, [(10, display.rstrip("\n"))]), [])
                 added = list(enumerate(comments.splitlines(), 10))
                 self.assertEqual([v["line"] for v in sqg.detect_comment_noise(name, added)], [10, 11, 13])

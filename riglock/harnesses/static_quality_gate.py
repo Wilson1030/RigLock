@@ -426,7 +426,7 @@ class _JsLexer:
                 self._scan_template(jsx_expression=jsx_expression)
                 prev_char, prev_word, after_dot, pending_word = "`", "", False, ""
                 continue
-            if ch == "<" and self.jsx and _js_regex_allowed(prev_char, prev_word):
+            if ch == "<" and self.jsx and (prev_word == "default" or _js_regex_allowed(prev_char, prev_word)):
                 line, comment_count = self.line, len(self.comments)
                 if self._scan_jsx_element():
                     prev_char, prev_word, after_dot, pending_word = ")", "", False, ""
