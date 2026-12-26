@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from riglock.harnesses.git_gate import _cyclomatic_complexity, normalize_posix_path
+from riglock.tasks._paths import _is_junction
 
 SCHEMA = "riglock-ratchet-v1"
 BASELINE_REL = ".riglock/baseline.json"
@@ -57,16 +58,6 @@ def _is_safe_regular_file(repo_root: Path, path: Path) -> bool:
         return resolved.is_relative_to(repo_root) and resolved.is_file()
     except (OSError, RuntimeError):
         return False
-
-
-def _is_junction(path: Path) -> bool:
-    fn = getattr(os.path, "isjunction", None)
-    if callable(fn):
-        try:
-            return bool(fn(path))
-        except OSError:
-            return False
-    return False
 
 
 def iter_repo_source_files(repo: Path) -> list[tuple[str, Path]]:

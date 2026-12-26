@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from riglock.harnesses import static_quality_gate as sqg
+from riglock.tasks._paths import _is_junction
 import riglock.tasks.ledger as ledger
 from riglock.tasks.state import TaskManager, scrubbed_env
 
@@ -43,16 +44,6 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return (len(text) + 3) // 4
-
-
-def _is_junction(path: Path) -> bool:
-    checker = getattr(os.path, "isjunction", None)
-    if callable(checker):
-        try:
-            return bool(checker(path))
-        except OSError:
-            return False
-    return False
 
 
 def _normalize_rel_posix(raw: str) -> str | None:

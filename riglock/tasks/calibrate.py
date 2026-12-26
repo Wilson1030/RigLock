@@ -7,27 +7,15 @@ is recorded on verified merge records.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from riglock.tasks import ledger
+from riglock.tasks.ledger import _parse_utc
 
 _FAIL_STATES = frozenset({"strike_1", "strike_2", "strike_3", "failed", "blocked"})
 _PASS_STATES = frozenset({"gated", "ready_to_merge", "merged", "pass"})
-
-
-def _parse_utc(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-    except (ValueError, OverflowError):
-        return None
 
 
 def _as_real_cost(row: dict[str, Any]) -> float | None:

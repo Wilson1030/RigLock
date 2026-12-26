@@ -135,7 +135,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
 
 def _tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
     return {
-        "content": [{"type": "text", "text": json.dumps(payload, indent=2, ensure_ascii=False)}],
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
         "isError": is_error,
     }
 
@@ -362,12 +362,12 @@ def serve_stdio(
             err_stream.write(f"riglock mcp: parse error: {exc}\n")
             err_stream.flush()
             error_resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
-            out_stream.write(json.dumps(error_resp, ensure_ascii=False) + "\n")
+            out_stream.write(json.dumps(error_resp, ensure_ascii=False, separators=(",", ":")) + "\n")
             out_stream.flush()
             continue
 
         resp = server.handle_request(msg)
         if resp is not None:
-            out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            out_stream.write(json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n")
             out_stream.flush()
     return 0

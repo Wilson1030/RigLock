@@ -265,9 +265,6 @@ def install_host_adapter(
     prev_hashes: dict[str, Any] = dict(raw_prev_hashes) if isinstance(raw_prev_hashes, dict) else {}
     owned_file_hashes: dict[str, str] = {str(k): v for k, v in prev_hashes.items() if isinstance(v, str)}
 
-    def _file_sha256(path: Path) -> str:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
     def _write_managed(dest: Path, content: str) -> None:
         resolved_path = contained_owned_path(dest, root)
         if resolved_path is None:

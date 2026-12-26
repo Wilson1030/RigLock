@@ -15,6 +15,7 @@ from typing import Any
 
 from riglock.harnesses.context_audit_monitor import _inventory
 from riglock.harnesses.token_accountant import account_session_logs, default_log_dirs
+from riglock.tasks.ledger import _parse_utc
 
 _FAIL_VERDICTS = frozenset({"fail", "failed", "blocked", "rejected", "error"})
 _SPARK_UTF8 = "▁▂▃▄▅▆▇█"
@@ -45,19 +46,6 @@ def parse_since_window(since: str) -> tuple[str, int | None, datetime | None]:
     except OverflowError as exc:
         raise ValueError(f"Invalid --since window '{since}': day count out of range.") from exc
     return f"{days}d", days, cutoff
-
-
-def _parse_utc(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-    except (ValueError, OverflowError):
-        return None
 
 
 def _archive_timestamp(path: Path, row: dict[str, Any]) -> datetime | None:

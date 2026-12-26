@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from riglock.harnesses.git_gate import glob_match, normalize_posix_path
+from riglock.tasks._paths import _is_junction
 
 SCHEMA = "riglock-invariant-v1"
 INVARIANTS_DIR_REL = ".riglock/invariants"
@@ -24,16 +25,6 @@ SKIP_DIRS = frozenset({
     ".git", ".riglock", "node_modules", ".venv", "venv",
     "__pycache__", "dist", "build", "target",
 })
-
-
-def _is_junction(path: Path) -> bool:
-    fn = getattr(os.path, "isjunction", None)
-    if callable(fn):
-        try:
-            return bool(fn(path))
-        except OSError:
-            return False
-    return False
 
 
 def _validate_schema(spec: Any) -> list[str]:

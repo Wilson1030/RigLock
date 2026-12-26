@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from riglock.harnesses import context_slice
+from riglock.tasks._paths import _is_junction
 from riglock.tasks import proof
 from riglock.tasks.state import parse_command_argv, scrubbed_env
 
@@ -1206,16 +1207,6 @@ def _safe_argv(feat: Mapping[str, Any]) -> list[str]:
 
 
 # --- RED baseline verification against stubs ---------------------------
-
-def _is_junction(path: Path) -> bool:
-    checker = getattr(os.path, "isjunction", None)
-    if callable(checker):
-        try:
-            return bool(checker(path))
-        except OSError:
-            return False
-    return False
-
 
 def _copy_repo_tree(src: Path, dst: Path) -> None:
     """Copy regular files only (no symlinks/junctions) into a temp workspace."""

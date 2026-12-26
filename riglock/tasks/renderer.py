@@ -19,6 +19,7 @@ from riglock.harnesses import context_slice
 from riglock.tasks import invariants as invariants_mod
 from riglock.tasks import proof as proof_mod
 from riglock.tasks import spec_compiler
+from riglock.tasks._paths import _is_junction
 
 RENDERED_DOC_NAMES: tuple[str, ...] = (
     "PROJECT.md",
@@ -76,13 +77,6 @@ def _fast_cmd_display(raw: Any) -> str:
     if isinstance(raw, (list, tuple)):
         return " ".join(str(part) for part in raw)
     return ""
-
-
-def _argv(raw: Any) -> list[str]:
-    try:
-        return spec_compiler.parse_fast_test_cmd(raw)
-    except ValueError:
-        return [str(x) for x in raw] if isinstance(raw, (list, tuple)) else []
 
 
 def _acceptance_files(root: Path, fade: Mapping[str, Any]) -> dict[str, str | None]:
@@ -425,15 +419,7 @@ def render_docs(repo: str | Path, *, out_dir: str | Path | None = None) -> dict[
 
 
 def _is_symlink_or_junction(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    checker = getattr(os.path, "isjunction", None)
-    if callable(checker):
-        try:
-            return bool(checker(path))
-        except OSError:
-            return False
-    return False
+    return path.is_symlink() or _is_junction(path)
 
 
 def resolve_out_dir(root: Path, out_dir: str | Path | None) -> Path:

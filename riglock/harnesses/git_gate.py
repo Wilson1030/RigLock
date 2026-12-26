@@ -2451,7 +2451,7 @@ def cmd_promote(a: argparse.Namespace) -> int:
     return 0
 
 
-def _staged_policy(repo: Path) -> tuple[dict, list[dict]]:
+def _staged_policy(repo: Path) -> dict:
     """Load policy from the git index (staged view), falling back to an untracked disk file."""
     staged = git(repo, "show", f":{POLICY}", check=False)
     if staged.returncode == 0:
@@ -2461,7 +2461,7 @@ def _staged_policy(repo: Path) -> tuple[dict, list[dict]]:
         raw = (repo / POLICY).read_text(encoding="utf-8", errors="replace")
         label = POLICY
     else:
-        return {}, []
+        return {}
     try:
         policy = json.loads(raw)
     except (ValueError, json.JSONDecodeError) as exc:
@@ -2488,7 +2488,7 @@ def _staged_policy(repo: Path) -> tuple[dict, list[dict]]:
                             f"Fix the {POLICY} schema so staged checks fail closed.")
              for err in schema_errors],
         )
-    return policy, []
+    return policy
 
 
 def _staged_toolchain_violations(
@@ -2538,7 +2538,7 @@ def cmd_pre_commit_check(a: argparse.Namespace) -> int:
         if row[0][0] != "D":
             staged_files.append(normalize_posix_path(row[-1]))
     staged_files = sorted(set(staged_files))
-    policy, _policy_violations = _staged_policy(repo)
+    policy = _staged_policy(repo)
 
     staged_cache: dict[str, str] = {}
 
