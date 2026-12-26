@@ -956,6 +956,25 @@ def _collect_python_skip_violations(
     return hits
 
 
+def _literal_argv(item: ast.expr) -> Iterator[tuple[ast.expr, str]]:
+    # // CHANGED: Fold literal additions only, retaining the source span of each argument.
+    if isinstance(item, ast.Constant) and isinstance(item.value, str):
+        yield item, item.value
+    elif isinstance(item, ast.Starred):
+        yield from _literal_argv(item.value)
+    elif isinstance(item, (ast.List, ast.Tuple)):
+        for element in item.elts:
+            yield from _literal_argv(element)
+    elif isinstance(item, ast.BinOp) and isinstance(item.op, ast.Add):
+        left = list(_literal_argv(item.left))
+        right = list(_literal_argv(item.right))
+        if left and right and left[0][0] is item.left and right[0][0] is item.right:
+            yield item, left[0][1] + right[0][1]
+        else:
+            yield from left
+            yield from right
+
+
 def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
     # // CHANGED: Python folds adjacent string literals before exposing Constant values.
     flags: dict[int, str] = {}
@@ -971,7 +990,11 @@ def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
         if not isinstance(node, ast.Call):
             continue
         func = ast.unparse(node.func)
-        direct = func == "pytest.main" or func.endswith((".parse", ".parse_args"))
+        receiver, _, method = func.rpartition(".")  # // CHANGED
+        direct = func == "pytest.main" or (
+            method in {"parse", "parse_args", "parse_known_and_unknown_args"}
+            and any(part in {"_parser", "pytest", "_pytest"} for part in receiver.split("."))
+        )
         if not direct and func not in {"session.run", "os.system"} and not func.startswith("subprocess."):
             continue
         # // CHANGED: Only argv contributes flags. Ignore metadata, env and other keywords.
@@ -980,14 +1003,10 @@ def _runner_flags(source: str, runner_config: bool) -> dict[int, str]:
             continue
         first = args[0]
         elements = args if func == "session.run" else [first]
-        if isinstance(first, (ast.List, ast.Tuple)):
-            elements = first.elts
         started = direct
         pending_plugin = False
-        for item in elements:
-            if not isinstance(item, ast.Constant) or not isinstance(item.value, str):
-                continue
-            tokens = [item.value] if isinstance(first, (ast.List, ast.Tuple)) or func == "session.run" else _split_options(item.value)
+        for item, value in (pair for arg in elements for pair in _literal_argv(arg)):
+            tokens = _split_options(value) if item is first and func != "session.run" else [value]
             if not started:
                 if "pytest" not in tokens:
                     continue

@@ -12,12 +12,21 @@ from tests.test_audit_strike1 import _git, _init_repo
     ('subprocess.run([sys.executable, "-m", "pytest", "-k", "ok"], check=True)', True),
     ('@pytest.mark.parametrize("flag", ["-k", "-m"])\ndef test_flag(flag): pass', False),
     ('pytest.main(["-k", "ok"])', True),
+    # // CHANGED: literal argv composition and parser identity
+    ('pytest.main(["tests/test_selection.py"] + ["-k", "ok"])', True),
+    ('subprocess.run([sys.executable, "-m", "pytest"] + ["-k", "ok"])', True),
+    ('pytest.main(("tests/",) + (*["-" + "k", "ok"],))', True),
+    ('session.run("pytest", *["-k", "ok"])', True),
+    ('argparse.ArgumentParser().parse_args(["-m", "fast"])', False),
+    ('parser.parse_args(["-m", "fast"])', False),
+    ('config._parser.parse_known_and_unknown_args(["-k", "ok"])', True),
+    ('config.option.keyword = config._parser.parse(["-" "k", "ok"]).keyword', True),
     ('os.system("python -m pytest -k ok")', True),
     ('session.run("pytest", "tests/", env={"DATA": "-k"})', False),
 ])
 def test_pytest_arguments(tmp_path, source, blocked):
     _init_repo(tmp_path)
-    name = "tests/test_version.py"
+    name = "conftest.py" if source.startswith("config.") else "tests/test_version.py"  # // CHANGED
     (tmp_path / name).write_text(source + "\n", encoding="utf-8")
     _git(tmp_path, "add", name)
     staged = git_gate.check_anti_gaming(tmp_path, ("--cached",))
