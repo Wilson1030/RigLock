@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -29,6 +30,26 @@ class TestReleaseBuilder(unittest.TestCase):
             self.assertEqual(modes["install.sh"], 0o755)
             self.assertEqual(modes["bin/riglock.js"], 0o755)
             self.assertEqual(modes["init.py"], 0o755)
+
+    def test_extracted_skeleton_and_ci(self):
+        def initialize(root, target):
+            subprocess.run([sys.executable, "-B", "-m", "riglock", "skeleton", "init", "--target", str(target)],
+                           cwd=root, check=True, capture_output=True)
+            return {p.relative_to(target): p.read_bytes() for p in target.rglob("*") if p.is_file()}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            artifacts = build_release(output_dir=base)
+            expected = initialize(REPO_ROOT, base / "source")
+            self.assertEqual(len(expected), 11)
+            for key in ("zip", "tar_gz"):
+                with self.subTest(key=key):
+                    dest = base / key
+                    shutil.unpack_archive(artifacts[key], dest)
+                    root, = dest.iterdir()
+                    self.assertEqual(initialize(root, base / (key + "-init")), expected)
+                    ci = "riglock/templates/riglock-ci-verify.yml"
+                    self.assertEqual((root / ci).read_bytes(), (REPO_ROOT / ci).read_bytes())
 
     def test_allowlist_excludes_untracked_env_and_bytecode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

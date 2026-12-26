@@ -16,6 +16,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from riglock import __version__  # noqa: E402
 
+from riglock.tasks.skeleton import SKELETON_FILES, SKELETON_ID  # noqa: E402
+
 ARCHIVE_STEM = f"riglock-v{__version__}"
 ALLOWED_ROOT_FILES: tuple[str, ...] = (
     "LICENSE",
@@ -34,7 +36,11 @@ ALLOWED_TREE_SUFFIXES: dict[str, set[str]] = {
     "bin": {".js"},
     "scripts": {".py"},
 }
-ALLOWED_EXACT_ASSETS: set[str] = {"riglock/assets/riglock-icon.png"}
+ALLOWED_EXACT_ASSETS: set[str] = {
+    "riglock/assets/riglock-icon.png",
+    "riglock/templates/riglock-ci-verify.yml",
+    *(f"riglock/skeletons/{SKELETON_ID}/{rel}" for rel in SKELETON_FILES),
+}
 BUILT_DIST_FILES = ("dist/index.js", "dist/python.js", "dist/theme.js", "dist/wizard.js")
 EXECUTABLE_REL_PATHS: set[str] = {"install.sh", "bin/riglock.js", "init.py"}
 EXCLUDED_NAMES: set[str] = {".DS_Store", "Thumbs.db", "telemetry.jsonl"}
@@ -123,7 +129,7 @@ def verify_release(artifacts: dict[str, Path]) -> None:
         "/riglock/__init__.py",
         "/LICENSE",
         "/bin/riglock.js",
-        "/riglock/assets/riglock-icon.png",
+        *("/" + path for path in sorted(ALLOWED_EXACT_ASSETS)),
     )
     forbidden_parts = (
         "/.git/",

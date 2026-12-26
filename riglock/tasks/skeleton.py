@@ -10,6 +10,19 @@ from typing import Any
 SKELETON_SCHEMA = "riglock-skeleton-v1"
 SKELETON_ID = "python-lib"
 SKELETONS: tuple[str, ...] = ("python-lib",)
+SKELETON_FILES = frozenset({
+    ".project/FEATURE_MAP.json",
+    ".project/RISK_POLICY.json",
+    ".riglock/architecture_boundaries.json",
+    ".riglock/baseline.json",
+    ".riglock/invariants/no-bare-except.json",
+    ".riglock/invariants/no-eval.json",
+    ".riglock/invariants/no-print-in-lib.json",
+    "README.md",
+    "pyproject.toml",
+    "skeleton_tests/test_smoke.py",
+    "src/python_lib/__init__.py",
+})
 SKELETONS_DIR = Path(__file__).resolve().parent.parent / "skeletons"
 # The skeleton source stores its test layout under a non-"tests" path so release
 # archives (which forbid shipped test directories) stay clean; init materializes it.
@@ -123,6 +136,10 @@ def init_skeleton(
         return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "TARGET_NOT_DIRECTORY",
                 "error": f"Target exists and is not a directory: {dest_root}"}
     files = _iter_skeleton_files(source_root)
+    missing = SKELETON_FILES.difference(src.relative_to(source_root).as_posix() for _, src in files)
+    if missing:
+        return {"status": "fail", "schema": SKELETON_SCHEMA, "code": "SKELETON_INCOMPLETE",
+                "error": "Missing skeleton files: " + ", ".join(sorted(missing))}
     unsafe = _unsafe_link_paths(dest_root, [rel for rel, _ in files])
     if unsafe:
         return {
