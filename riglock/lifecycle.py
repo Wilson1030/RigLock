@@ -49,7 +49,7 @@ def _validate_manifest(manifest_path: Path) -> tuple[str, str, str | None]:
         return ("fail", f"Manifest missing 'model_tiers' object: {manifest_path}", "Ensure manifest follows riglock-manifest-v1.")
     missing = [t for t in TIERS if t not in data["model_tiers"]]
     if missing:
-        return ("warn", f"Manifest missing tiers: {', '.join(missing)}", "Run `riglock solve` to populate all 8 tiers.")
+        return ("warn", f"Manifest missing tiers: {', '.join(missing)}", "Run `riglock solve` to preview tier assignments, then update the manifest.")
     return ("ok", f"Valid manifest schema at {manifest_path}", None)
 
 

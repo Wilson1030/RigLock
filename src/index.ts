@@ -33,6 +33,8 @@ Commands:
   task            Task state machine (init, status, doctor, list, approve, gate, verify, merge, abort, prompt, prove)
   render          Render the 6 derived contract docs (deterministic single source, --check for byte drift)
   confirm         Validate closure and write the immutable riglock-snapshot-v1 confirmation snapshot
+  verify-batch    Check verifier artifacts for identical raw bytes
+  solve           Print deterministic tier assignments
   queue <run|status>  Closed-loop state-machine queue (deterministic ready batches, manifest-tier 2-shot ladder)
   skeleton init   Copy the single python-lib skeleton into --target
   benchmark       Run the Step 11 reproducible multi-feature closed-loop benchmark (--json, --keep)
@@ -165,7 +167,7 @@ export async function main(argv: string[]): Promise<number> {
     return runRiglockInTerminal([command, ...rest]);
   }
   if (["audit-check", "demo", "bootstrap", "stats", "upgrade", "config", "uninstall", "pre-commit", "check", "task",
-       "render", "confirm", "ci-verify", "ratchet", "invariant", "promote", "queue", "skeleton", "benchmark"].includes(command)) {
+       "render", "confirm", "ci-verify", "verify-batch", "solve", "ratchet", "invariant", "promote", "queue", "skeleton", "benchmark"].includes(command)) {
     return forwardToPython([command, ...rest]);
   }
 

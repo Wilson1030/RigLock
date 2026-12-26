@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -250,6 +252,20 @@ class TestVerdictCollisionGuard(unittest.TestCase):
         self.assertEqual(res_same["collisions"][0]["code"], COLLISION_CODE)
 
     # T11
+    @unittest.skipUnless(shutil.which("node") and (Path(__file__).resolve().parents[1] / "dist/index.js").exists(),
+                         "requires built Node CLI")
+    def test_node_batch_parity(self):
+        root = Path(__file__).resolve().parents[1]
+        a = self._write_bytes("a", b"same")
+        for content in (b"different", b"same", b" ", None):
+            b = self.tmp / "missing" if content is None else self._write_bytes("b", content)
+            args = ["verify-batch", "--artifact", f"AA:one:{a}", "--artifact", f"BB:two:{b}", "--json"]
+            py, node = [subprocess.run(cmd + args, cwd=root, capture_output=True)
+                        for cmd in ([sys.executable, "-m", "riglock"], ["node", "bin/riglock.js"])]
+            self.assertEqual(py.returncode, 0 if content == b"different" else 1)
+            self.assertEqual(node.returncode, py.returncode, node.stderr)
+            self.assertEqual(json.loads(node.stdout), json.loads(py.stdout))
+
     def test_ci_verify_exit_code_and_cli_flag_wiring(self) -> None:
         from riglock.tasks.verdict_collection import COLLISION_CODE
 

@@ -62,15 +62,18 @@ def detect_identical_byte_collisions(
     artifacts: Sequence[VerifierArtifact],
 ) -> list[dict[str, str]]:
     """Return violations for every pairwise byte-identical, meaningful, distinct artifact pair."""
+    return _collisions([(a, _digest(a.raw)) for a in artifacts if meaningful_bytes(a.raw)])
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def _collisions(valid: list[tuple[VerifierArtifact, str]]) -> list[dict[str, str]]:
     violations: list[dict[str, str]] = []
-    for a, b in combinations(artifacts, 2):
-        if not (meaningful_bytes(a.raw) and meaningful_bytes(b.raw)):
+    for (a, digest), (b, _) in combinations(valid, 2):
+        if a.path == b.path or a.raw != b.raw:
             continue
-        if a.raw != b.raw:
-            continue
-        if a.path == b.path:
-            continue
-        digest = hashlib.sha256(a.raw).hexdigest()[:12]
         violations.append({
             "code": COLLISION_CODE,
             "file": f"{a.path} == {b.path}",
@@ -89,7 +92,8 @@ def verify_verdict_collection(
     max_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
 ) -> dict[str, Any]:
     """Load a verifier artifact collection and run pairwise collision detection (fail-closed)."""
-    artifacts: list[VerifierArtifact] = []
+    artifacts: list[tuple[VerifierArtifact, str]] = []
+    valid: list[tuple[VerifierArtifact, str]] = []
     violations: list[dict[str, str]] = []
     seen_paths: set[str] = set()
     for label, dispatch_id, path in entries:
@@ -107,8 +111,11 @@ def verify_verdict_collection(
         if art.path in seen_paths:
             continue
         seen_paths.add(art.path)
-        artifacts.append(art)
-        if not meaningful_bytes(art.raw):
+        row = (art, _digest(art.raw))
+        artifacts.append(row)
+        if meaningful_bytes(art.raw):
+            valid.append(row)
+        else:
             violations.append({
                 "code": EMPTY_CODE,
                 "file": art.path,
@@ -117,7 +124,7 @@ def verify_verdict_collection(
                     f"(label {art.label!r}, dispatch_id {art.dispatch_id!r})."
                 ),
             })
-    violations.extend(detect_identical_byte_collisions(artifacts))
+    violations.extend(_collisions(valid))
     return {
         "status": "fail" if violations else "pass",
         "artifacts": [
@@ -126,9 +133,9 @@ def verify_verdict_collection(
                 "dispatch_id": a.dispatch_id,
                 "path": a.path,
                 "bytes": len(a.raw),
-                "raw_sha256_prefix": hashlib.sha256(a.raw).hexdigest()[:12],
+                "raw_sha256_prefix": digest,
             }
-            for a in artifacts
+            for a, digest in artifacts
         ],
         "collisions": [v for v in violations if v["code"] == COLLISION_CODE],
         "violations": violations,
