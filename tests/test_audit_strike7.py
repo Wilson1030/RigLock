@@ -7,6 +7,12 @@ from tests.test_audit_strike1 import _git, _init_repo
 
 
 @pytest.mark.parametrize("name,source,blocked", [
+    # // CHANGED: Direct runners remain recognizable after dynamic assignments.
+    ("run_tests.py", 'import importlib\npytest = importlib.import_module("pytest")\nraise SystemExit(pytest.main(["-k", "ok"]))', True),
+    ("run_tests.py", 'subprocess = load()\nsubprocess.run(["pytest", "-k", "ok"])', True),
+    ("run_tests.py", 'session = load()\nsession.run("pytest", "-k", "ok")', True),
+    ("run_tests.py", 'os = load()\nos.system("pytest -k ok")', True),
+    ("run_tests.py", 'import argparse\n_parser = argparse.ArgumentParser()\n_parser.parse_args(["-m", "fast"])', False),
     ("conftest.py", 'def pytest_configure(config):\n    parser = config._parser\n    config.option.keyword = parser.parse(["-" "k", "ok"]).keyword', True),
     ("tests/test_cli_args.py", 'import argparse\n_parser = argparse.ArgumentParser()\n_parser.parse_args(["-m", "fast"])', False),
     ("tests/test_cli_args.py", 'from argparse import ArgumentParser\n_parser = ArgumentParser()\n_parser.parse_args(["-m", "fast"])', False),

@@ -1037,8 +1037,9 @@ def _runner_flags(source: str, conftest: bool) -> dict[int, str]:
         return flags
     if conftest:
         flags.update(_option_writes(tree))
-    for node, func in _runner_calls(tree, {}):
-        receiver, _, method = func.rpartition(".")  # // CHANGED
+    for node, parser_name in _runner_calls(tree, {}):
+        func = ast.unparse(node.func)  # // CHANGED: Direct runners are independent of parser bindings.
+        receiver, _, method = parser_name.rpartition(".")
         direct = func == "pytest.main" or (
             method in {"parse", "parse_args", "parse_known_and_unknown_args"}
             and any(part in {"_parser", "pytest", "_pytest"} for part in receiver.split("."))
